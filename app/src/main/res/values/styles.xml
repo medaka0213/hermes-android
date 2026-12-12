@@ -1,0 +1,9 @@
+<resources>
+    <style name="Trial" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#10191F</item>
+        <item name="android:statusBarColor">#10191F</item>
+        <item name="android:navigationBarColor">#10191F</item>
+        <item name="android:colorAccent">#7EE3CA</item>
+    </style>
+</resources>

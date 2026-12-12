@@ -1,0 +1,114 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Tests, lint and trial APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Test companion (no connected device)
+        run: |
+          python -m pip install -r tools/requirements.txt
+          python -m unittest discover -s tools -v
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Prepare Android SDK and verify Gradle wrapper
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+      - name: Run Android unit tests and lint
+        run: ./gradlew --console=plain :app:testDebugUnitTest :app:lintDebug
+      - name: Build and verify debuggable trial APK
+        run: |
+          set -euo pipefail
+          ./gradlew --console=plain :app:assembleDebug
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/hermes-android-debug.apk
+          cd dist
+          "$tools/apksigner" verify hermes-android-debug.apk
+          "$tools/aapt" dump badging hermes-android-debug.apk > "$RUNNER_TEMP/badging"
+          grep -F "package: name='io.github.medaka0213.hermes.trial'" "$RUNNER_TEMP/badging"
+          grep -F 'application-debuggable' "$RUNNER_TEMP/badging"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-trial(\.[0-9]+)?$ ]]
+            grep -F "versionName='${GITHUB_REF_NAME#v}'" "$RUNNER_TEMP/badging"
+          fi
+          sha256sum hermes-android-debug.apk > SHA256SUMS
+      - name: Upload tested debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hermes-android-debug
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    name: Sign and publish trial
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: trial-release
+    permissions:
+      contents: write
+    steps:
+      # No checkout and no project scripts in this job. Sign the tested binary only.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hermes-android-debug
+          path: tested
+      - name: Verify artifact and prepare signing tools
+        run: |
+          (cd tested && sha256sum --check SHA256SUMS)
+          sdkmanager 'build-tools;35.0.0'
+      - name: Sign with the dedicated trial certificate
+        env:
+          TRIAL_KEYSTORE_B64: ${{ secrets.TRIAL_KEYSTORE_B64 }}
+          TRIAL_KEYSTORE_PASSWORD: ${{ secrets.TRIAL_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/trial.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "${TRIAL_KEYSTORE_B64:?}" | base64 -d > "$key"
+          mkdir release
+          apk="hermes-android-${GITHUB_REF_NAME#v}.apk"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$key" --ks-key-alias trial --ks-pass env:TRIAL_KEYSTORE_PASSWORD \
+            --v4-signing-enabled false --out "release/$apk" tested/hermes-android-debug.apk
+          cd release
+          "$signer" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/signer.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 1007eb2a288317257e06cc7e2ce5e7407a188a0676e979c44676b0fc33c1d791' "$RUNNER_TEMP/signer.txt"
+          sha256sum "$apk" > SHA256SUMS
+      - name: Create public prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="Android 9+ 向けの非公式検証版。APK 単体では利用できません。PC 上の Hermes Gateway、同じタグの tools/companion.py と ADB が必要です。デバッグ可能な検証用 APK です。アプリ終了中のプッシュ配信には未対応です。
+
+          [セットアップと検証手順](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/README.md) · [ソース](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA})"
+          gh release create "$GITHUB_REF_NAME" release/*.apk release/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Hermes Android ${GITHUB_REF_NAME} · ADB trial" --notes "$notes"
