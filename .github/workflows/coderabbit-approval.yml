@@ -1,0 +1,39 @@
+name: Require CodeRabbit approval
+
+# The required check stays Expected until a review is submitted. New pushes
+# need an approval for the new head, not a rerun of an old approval.
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+  pull_request:
+    branches: [main]
+    types: [reopened, ready_for_review]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: coderabbit-approval-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
+jobs:
+  approval:
+    name: CodeRabbit approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      # No checkout: the check only reads GitHub's reviews, never PR code.
+      - name: Verify the latest decision and its commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" |
+            jq -es --arg head "$HEAD_SHA" '
+              [ .[][]
+                | select(.user.id == 136622811 and .user.login == "coderabbitai[bot]" and .user.type == "Bot")
+                | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")
+              ] | last | (.state == "APPROVED" and .commit_id == $head)
+            '
