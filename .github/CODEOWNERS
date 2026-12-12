@@ -1,0 +1,6 @@
+# Changes to required checks, review policy or this file need a separate
+# author's PR and the repository owner's review, in addition to CodeRabbit.
+/.github/workflows/  @medaka0213
+/.github/CODEOWNERS  @medaka0213
+/.coderabbit.yaml    @medaka0213
+/.coderabbit.yml     @medaka0213
