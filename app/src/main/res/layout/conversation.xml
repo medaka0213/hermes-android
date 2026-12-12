@@ -1,0 +1,8 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical" android:paddingVertical="14dp" android:paddingHorizontal="4dp"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp">
+    <TextView style="@style/Body" android:id="@+id/name" android:textSize="17sp" android:textStyle="bold"
+        android:textColor="#ECF3F8" android:maxLines="2" android:ellipsize="end" />
+    <TextView style="@style/Body" android:id="@+id/preview" android:layout_marginTop="4dp"
+        android:textSize="14sp" android:maxLines="2" android:ellipsize="end" />
+</LinearLayout>

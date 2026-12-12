@@ -3,20 +3,39 @@ package io.github.medaka0213.hermes;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.os.Looper;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.TextView;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "ja-rJP-w360dp-h760dp-port")
 public class ConnectTest {
+    private static final String ORIGIN = "https://home.example.org";
+    private static final String BASIC = "{\"providers\":[{\"name\":\"basic\",\"display_name\":\"Password\",\"supports_password\":true}]}";
+
+    private void check(MainActivity a, String providers) throws Exception {
+        a.discovery = origin -> {
+            assertEquals(ORIGIN, origin);
+            return Webapp.classify(200, providers);
+        };
+        a.findViewById(R.id.connect).performClick();
+        assertNull("A saved origin is not proof of password support", shadowOf(a).getNextStartedActivity());
+        assertFalse(a.findViewById(R.id.connect).isEnabled());
+        Future<?> request = ReflectionHelpers.getField(a, "request");
+        request.get(5, TimeUnit.SECONDS); // The result is queued on the paused main looper.
+    }
+
     @Test public void pasteIsExplicitAndDoesNotDisplayPrivateLinks() {
         try (var screen = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity a = screen.get();
@@ -66,19 +85,55 @@ public class ConnectTest {
         }
     }
 
-    @Test public void opensOnlyTheCheckedWebappAndCanChangeOrForgetIt() {
+    @Test public void savedSsoOnlyServerDoesNotOfferPasswordSignIn() throws Exception {
+        try (var screen = Robolectric.buildActivity(MainActivity.class)) {
+            MainActivity a = screen.get();
+            a.getSharedPreferences("webapp", 0).edit().putString("origin", ORIGIN).apply();
+            screen.setup();
+            check(a, "{\"providers\":[{\"name\":\"oidc\",\"display_name\":\"SSO\",\"supports_password\":false}]}");
+            shadowOf(Looper.getMainLooper()).idle();
+            assertNull(shadowOf(a).getNextStartedActivity());
+            assertTrue(a.findViewById(R.id.feedback).isShown());
+            assertEquals(a.getString(R.string.no_login), ((TextView)a.findViewById(R.id.feedback)).getText().toString());
+            assertTrue(a.findViewById(R.id.connect).isEnabled());
+            assertEquals(a.getString(R.string.retry), ((TextView)a.findViewById(R.id.connect)).getText().toString());
+            assertEquals(ORIGIN, a.getSharedPreferences("webapp", 0).getString("origin", ""));
+        }
+    }
+
+    @Test public void pausingCancelsASavedServerCheckBeforeTheResultIsShown() throws Exception {
+        try (var screen = Robolectric.buildActivity(MainActivity.class)) {
+            MainActivity a = screen.get();
+            a.getSharedPreferences("webapp", 0).edit().putString("origin", ORIGIN).apply();
+            screen.setup();
+            check(a, BASIC);
+            screen.pause().resume();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertNull(shadowOf(a).getNextStartedActivity());
+            assertTrue(a.findViewById(R.id.connect).isEnabled());
+            assertEquals(a.getString(R.string.open), ((TextView)a.findViewById(R.id.connect)).getText().toString());
+        }
+    }
+
+    @Test public void opensNativeChatAndCanChangeOrForgetTheServer() throws Exception {
         try (var screen = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity a = screen.get();
-            a.openWebapp("https://home.example.org");
-            Intent tab = shadowOf(a).getNextStartedActivity();
-            assertEquals(Intent.ACTION_VIEW, tab.getAction());
-            assertEquals("https://home.example.org", tab.getDataString());
-            assertTrue(tab.hasExtra("android.support.customtabs.extra.SESSION"));
+            ((EditText)a.findViewById(R.id.address)).setText("Home.Example.org");
+            check(a, BASIC);
+            shadowOf(Looper.getMainLooper()).idle();
+            Intent screenIntent = shadowOf(a).getNextStartedActivity();
+            assertNull(screenIntent.getAction());
+            assertNull(screenIntent.getData());
+            assertEquals("io.github.medaka0213.hermes.ChatActivity", screenIntent.getComponent().getClassName());
+            assertEquals("https://home.example.org", screenIntent.getStringExtra("origin"));
             screen.recreate();
             a = screen.get();
             assertTrue(a.findViewById(R.id.change).isShown());
-            a.findViewById(R.id.connect).performClick();
-            assertEquals("https://home.example.org", shadowOf(a).getNextStartedActivity().getDataString());
+            check(a, BASIC);
+            shadowOf(Looper.getMainLooper()).idle();
+            Intent reopened = shadowOf(a).getNextStartedActivity();
+            assertEquals(screenIntent.getComponent(), reopened.getComponent());
+            assertEquals(ORIGIN, reopened.getStringExtra("origin"));
             a.findViewById(R.id.change).performClick();
             assertEquals("https://home.example.org", ((EditText)a.findViewById(R.id.address)).getText().toString());
             a.findViewById(R.id.forget).performClick();

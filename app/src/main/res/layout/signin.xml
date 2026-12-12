@@ -1,0 +1,22 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:fitsSystemWindows="true">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:padding="24dp" android:orientation="vertical" android:focusableInTouchMode="true">
+        <Button style="@style/Action" android:id="@+id/exit" android:text="@string/back_server" />
+        <TextView style="@style/Body" android:text="@string/signin" android:layout_marginTop="20dp"
+            android:accessibilityHeading="true" android:textSize="26sp" android:textColor="#FFFFFF" android:textStyle="bold" />
+        <TextView style="@style/Body" android:id="@+id/host" android:textColor="#8AE5CF" android:textDirection="ltr"
+            android:layout_marginTop="12dp" android:textSize="17sp" />
+        <TextView style="@style/Body" android:text="@string/trusted" android:layout_marginTop="12dp" />
+        <TextView style="@style/Body" android:layout_marginTop="22dp" android:labelFor="@id/username" android:text="@string/username" />
+        <EditText style="@style/Field" android:importantForAutofill="no" android:id="@+id/username" android:inputType="textNoSuggestions"
+            android:imeOptions="actionNext|flagNoPersonalizedLearning|flagNoExtractUi" android:singleLine="true" />
+        <TextView style="@style/Body" android:layout_marginTop="14dp" android:labelFor="@id/password" android:text="@string/password" />
+        <EditText style="@style/Field" android:importantForAutofill="no" android:id="@+id/password" android:inputType="textPassword"
+            android:imeOptions="actionDone|flagNoPersonalizedLearning|flagNoExtractUi" android:singleLine="true" />
+        <TextView style="@style/Body" android:id="@+id/problem" android:accessibilityLiveRegion="polite"
+            android:layout_marginTop="10dp" android:textColor="#FFB4A5" />
+        <Button style="@style/Submit" android:id="@+id/signin" android:text="@string/signin"
+            android:layout_width="match_parent" android:layout_marginTop="8dp" />
+    </LinearLayout>
+</ScrollView>

@@ -9,8 +9,8 @@
         <TextView style="@style/Body" android:text="@string/app_title" android:drawableStart="@drawable/wing"
             android:drawableTint="#8AE5CF" android:drawablePadding="8dp" android:gravity="center_vertical"
             android:textStyle="bold" android:textColor="#F0F5F7" android:textSize="17sp" />
-        <ImageView android:layout_width="168dp" android:layout_height="76dp"
-            android:layout_marginTop="38dp" android:layout_marginBottom="18dp"
+        <ImageView android:layout_width="168dp" android:layout_height="@dimen/banner"
+            android:layout_marginTop="@dimen/banner_gap" android:layout_marginBottom="@dimen/banner_gap"
             android:importantForAccessibility="no" android:src="@drawable/connection" />
         <TextView android:id="@+id/headline" style="@style/Body" android:accessibilityHeading="true"
             android:text="@string/headline" android:textSize="25sp" android:textColor="#F0F5F7" android:textStyle="bold" />
@@ -50,7 +50,6 @@
                 android:textSize="13sp" android:textIsSelectable="true" android:textColor="#D1F8EF"
                 android:background="@drawable/input" android:layout_marginVertical="12dp" android:padding="12dp" />
             <TextView style="@style/Body" android:text="@string/help_more" />
-            <Button style="@style/Action" android:id="@+id/guide" android:text="@string/guide" />
         </LinearLayout>
         <Button style="@style/Action" android:id="@+id/adb" android:text="@string/adb" android:textColor="#A1B6C2"
             android:paddingHorizontal="0dp" android:gravity="start|center_vertical" android:visibility="gone" />

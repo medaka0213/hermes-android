@@ -1,0 +1,23 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:fitsSystemWindows="true"
+    android:orientation="vertical" android:paddingHorizontal="12dp" android:paddingBottom="8dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <Button style="@style/Action" android:id="@+id/up" android:text="@string/sessions" />
+        <TextView style="@style/Body" android:id="@+id/heading" android:textSize="17sp"
+            android:textColor="#FFFFFF" android:textStyle="bold" android:layout_width="0dp" android:layout_weight="1"
+            android:gravity="center" android:maxLines="1" android:ellipsize="end" android:accessibilityHeading="true" />
+        <Button style="@style/Action" android:id="@+id/refresh" android:text="@string/refresh" />
+    </LinearLayout>
+    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#273943" />
+    <ListView android:id="@+id/messages" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:divider="@null" android:saveEnabled="false" android:transcriptMode="normal"
+        android:clipToPadding="false" android:paddingVertical="8dp" />
+    <TextView style="@style/Body" android:id="@+id/status" android:accessibilityLiveRegion="polite"
+        android:textSize="14sp" android:paddingHorizontal="6dp" android:maxLines="3" android:ellipsize="end" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="bottom">
+        <EditText style="@style/Field" android:importantForAutofill="no" android:layout_width="0dp" android:layout_weight="1" android:id="@+id/draft"
+            android:hint="@string/message_hint" android:maxLines="4" android:maxLength="16000" android:inputType="textMultiLine|textCapSentences"
+            android:imeOptions="flagNoPersonalizedLearning|flagNoExtractUi" />
+        <Button style="@style/Submit" android:id="@+id/send" android:text="@string/send" android:layout_marginStart="8dp" />
+    </LinearLayout>
+</LinearLayout>

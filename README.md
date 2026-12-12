@@ -2,27 +2,26 @@
 
 [![Android CI](https://github.com/medaka0213/hermes-android/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/medaka0213/hermes-android/actions/workflows/android.yml) · [APK を入手](https://github.com/medaka0213/hermes-android/releases) · [実機の画面と試験記録](docs/aquos-trial.md) · [常用版の要件](docs/requirements.md)
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) の非公式 Android クライアントです。スマホで自分の **Hermes Webapp** を開いて、PC で始めた会話を続けられます。Android 9 以上が対象です。
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) の非公式 Android クライアントです。Android 9 以上に対応しています。**0.3.0-trial のチャットは Android の画面で動作します。** Webapp と同じサーバーに接続しますが、Chrome、Custom Tabs、WebView、PC 側の中継、USB は使いません。
 
-## スマホから接続する
+## スマホで始める
 
-1. [Releases](https://github.com/medaka0213/hermes-android/releases) で **v0.2.0-trial 以降**の `.apk` を選んでインストールします。配布版の v0.1.0-trial を使っている場合は、そのまま更新します。
-2. **Hermes Android** を開き、「サーバーの URL」に自分の Webapp のアドレスを入力するか、**貼り付け**をタップします。例：`https://hermes.example.com`。ホスト名だけでも HTTPS になります。ポート番号も指定できます。
-3. 接続先を確認して **接続して開く** をタップします。ブラウザのタブが開いたら、いつもと同じ方法でログインします。次回からは **Hermes を開く** だけです。
+1. [Releases](https://github.com/medaka0213/hermes-android/releases) のバージョンを確認してください。`v0.2.0-trial` はブラウザで開く旧版です。ネイティブ版には `v0.3.0-trial` 以降の APK が必要です。配布前にソースから試す場合は下の「ビルドとテスト」を参照してください。
+2. **サーバーの URL** に Webapp の URL（例：`https://hermes.example.com`）を貼り付けて **ログインへ進む** を押します。ホスト名だけでも HTTPS になります。以前のバージョンで URL を保存済みなら **チャットを開く** を押します。
+3. アプリのログイン画面で接続先を確認し、Webapp のユーザー名とパスワードを入力します。ブラウザのログイン状態は引き継ぎません。モデルの API キーや一時ログインリンクは入力しないでください。
+4. **会話一覧** から PC の会話を選ぶか、**＋ 新しい会話** をタップします。改行は改行のまま、**送信** を押すと送信します。追加質問には **回答** で返信できます。操作の承認は PC 側で行ってください。
+5. アシスタントの返信に `MEDIA:` のローカル画像が含まれる場合は **画像を開く** を押し、ピンチまたはダブルタップで拡大できます。接続中のサーバーが `/api/media` で許可する画像が対象です（PNG・JPEG・GIF・WebP、応答サイズ上限 8 MB）。外部リンクは自動取得しません。
 
-<img src="docs/evidence/onboarding.png" alt="初回はサーバーの URL を貼り付けて接続。次回は保存した接続先から Hermes を開く（Robolectric での描画）" width="640">
+![初回設定、URL の確認方法、保存した接続先。Robolectric で描画した例](docs/evidence/onboarding.png)
 
-スマホと PC をケーブルでつなぐ必要はありません。**接続先を変更** から別のサーバーに切り替えたり、保存した URL を削除できます。接続確認に失敗しても前の URL は消えません。URL の削除ではログアウトされないため、共用端末ではブラウザ側でもログアウトしてください。
+## 接続の条件
 
-### URL はどこで確認できますか？
-
-PC のブラウザで Hermes Webapp を開き、アドレスバーの `https://` からホスト名とポート番号までをコピーします。サーバーで `hermes config get webapp.public_url` を実行しても確認できます。アプリ内の **URL はどこで確認できますか？** からも手順を開けます。
-
-- **まだ Webapp がない**：先に [公式の設定手順](https://hermesagent.com/docs/user-guide/features/webapp-auth) に沿って HTTPS とブラウザでのログインを設定します。スマホのブラウザでも開けることを確認してください。VPN が必要ならスマホでも接続します。
-- **つながらない**：`localhost` はスマホ自身です。スマホから到達できるサーバーの名前を使い、HTTPS 証明書とポート番号を確認してください。モデル API の `/v1`、WebSocket、API キー、一時ログインリンクは使いません。
-- **ブラウザだけで開ける**：アプリは同じサーバーの `/api/auth/providers` でログイン方法を確認します。認証プロキシがこの確認を転送・拒否する場合や、トークン専用の環境は対象外です。保護を外さずブラウザを使用してください。
-
-アプリが保存するのは確認済みの接続先 URL だけです。アプリはパスワードを扱いません。ログイン状態・履歴はブラウザ側で管理します。配布 APK は開発者向けの試験機能を残した **デバッグ可能な検証版** です。Webapp 経由の接続では、このアプリ独自の Android 通知は届きません。
+- PC のアドレスバーの `https://` からホスト名とポート番号までを使います。サーバーでは `hermes config get webapp.public_url` でも確認できます。**接続先を変更** から URL の変更・削除ができます。
+- [公式の設定手順](https://hermesagent.com/docs/user-guide/features/webapp-auth) に従って、信頼できる LAN / VPN 内で HTTPS とパスワード認証（`basic`）を使ってください。パスワード認証だけの Webapp を直接インターネットに公開しないでください。SSO 専用、トークン専用、認証プロキシによる別サイトへの転送には未対応です。
+- `hermes-gateway-v1` 対応の Gateway が必要です。接続できない場合は VPN、証明書、リバースプロキシの WebSocket 対応を確認します。アプリは `/api/auth/providers`、`/auth/password-login`、`/api/webapp/socket-ticket`、`/api/ws` を同じ接続先で使います。API 互換性は Hermes のバージョンに依存します。
+- 一覧には実行環境に残っている会話と保存済みの会話をそれぞれ最大 200 件表示します。切断されたら **再接続** で会話を再取得してください。未確認の送信は自動で再送しません。先に履歴を確認してください。
+- アプリが端末に保存するのは接続先 URL だけです。ログイン状態はチャット画面が開いている間のメモリ内に限り、ログアウトすると端末内のセッションを破棄します。サーバーの会話や PC のログインには影響しません。試験用の配布 APK は **デバッグ可能** です。機密情報を含むアカウントや、信頼できないデバッグ環境での使用は避けてください。
+- 通常接続での Android 通知はまだありません。下記の ADB 試験は別の機能です。
 
 ## 開発者向け：ADB で通知・画像を試す
 
