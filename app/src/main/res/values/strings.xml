@@ -1,0 +1,42 @@
+<resources>
+    <string name="app_title" translatable="false">Hermes Android</string>
+    <string name="example" translatable="false">https://hermes.example.com</string>
+    <string name="command" translatable="false">hermes config get webapp.public_url</string>
+    <string name="headline">Connect to your Hermes</string>
+    <string name="lead">Enter your Hermes Webapp URL or hostname from your desktop browser.</string>
+    <string name="field">Server URL</string>
+    <string name="paste">Paste</string>
+    <string name="connect">Connect and open</string>
+    <string name="checking">Checking server…</string>
+    <string name="privacy">Only the URL is saved in this app. You sign in through your browser.</string>
+    <string name="help">Where do I find the URL?</string>
+    <string name="help_open">Hide setup help</string>
+    <string name="help_intro">Copy the HTTPS address from your Webapp in a desktop browser, or run this on the server:</string>
+    <string name="help_more">If unset, configure HTTPS and sign-in on your server. Connect your phone to the same VPN if needed. Do not paste an API key or a one-time login link.</string>
+    <string name="guide">Open server setup guide</string>
+    <string name="adb">Developer: ADB trial</string>
+    <string name="not_paired">Start companion.py on your computer, then try again. ADB is not needed for Webapp access.</string>
+    <string name="open">Open Hermes</string>
+    <string name="saved">Saved server</string>
+    <string name="back">Back to saved server</string>
+    <string name="change">Change server</string>
+    <string name="forget">Forget this URL</string>
+    <string name="forgot">URL removed. To sign out, use your browser.</string>
+    <string name="no_browser">Cannot open a browser. Check your default browser.</string>
+    <string name="no_clip">Copy the Webapp address first.</string>
+    <string name="empty">Enter your server URL.</string>
+    <string name="invalid">Check the address. Example: https://hermes.example.com</string>
+    <string name="need_https">Use the HTTPS Webapp address, not HTTP or a WebSocket URL.</string>
+    <string name="local">This address points to the phone. Use your server’s HTTPS hostname or VPN address.</string>
+    <string name="root_only">Use the host and optional port only. Remove /api, /v1, or login codes.</string>
+    <string name="no_login">No browser sign-in method is available. Check Webapp authentication on the server.</string>
+    <string name="not_webapp">Could not identify a Hermes Webapp. Use the Webapp URL from your desktop browser, not a model API.</string>
+    <string name="redirect">The server redirected the check. Verify the final Webapp address and try that URL.</string>
+    <string name="denied">Access denied. Check your VPN or the server’s access settings.</string>
+    <string name="server_error">Server unavailable. Check that Webapp is running and sign-in is configured.</string>
+    <string name="dns">Server name not found. Check the address, Wi-Fi and VPN.</string>
+    <string name="cert">Could not verify HTTPS. Check the URL and server certificate.</string>
+    <string name="timeout">Connection timed out. Check your network and try again.</string>
+    <string name="offline">Cannot connect. Check your Wi-Fi, VPN and server status.</string>
+    <string name="retry">Try again</string>
+</resources>

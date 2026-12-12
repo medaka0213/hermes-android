@@ -24,7 +24,8 @@ public final class TrialApp extends Application {
     private final CountDownLatch ready = new CountDownLatch(1);
     private JSONObject config;
     private SSLSocketFactory tls;
-    MainActivity visible;
+    TrialActivity visible;
+    private boolean listening;
     JSONObject state;
     Bitmap image;
     boolean sending, online, imageLoading;
@@ -37,6 +38,12 @@ public final class TrialApp extends Application {
         NotificationChannel c = new NotificationChannel(CHANNEL,"質問・完了",NotificationManager.IMPORTANCE_HIGH);
         c.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         notifications.createNotificationChannel(c);
+    }
+
+    // Start the loopback relay only when the user enters the optional ADB trial.
+    void startTrial() {
+        if (listening) return;
+        listening = true;
         io.execute(this::listen);
     }
 
@@ -103,7 +110,7 @@ public final class TrialApp extends Application {
         String kind=frame.optString("kind");
         if (delivery.notifyOnce(event,visible!=null) && notifications.areNotificationsEnabled()) {
             String label = kind.equals("question") ? "追加の質問があります" : kind.equals("error") ? "作業が中断されました" : "作業が完了しました";
-            Intent i = new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            Intent i = new Intent(this,TrialActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             PendingIntent click = PendingIntent.getActivity(this,1,i,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n = new Notification.Builder(this,CHANNEL)
                     .setSmallIcon(R.drawable.wing).setContentTitle("Hermes").setContentText(label)
