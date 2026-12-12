@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Only the hardware trial tracks the Dashboard's fixed landscape setup. -->
     <application>
-        <activity android:name=".MainActivity" android:screenOrientation="landscape" />
+        <activity android:name=".TrialActivity" android:screenOrientation="landscape" />
     </application>
 </manifest>
