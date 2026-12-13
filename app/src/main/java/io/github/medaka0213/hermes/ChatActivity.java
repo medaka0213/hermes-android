@@ -588,7 +588,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             String encoded = null;
             try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
                 encoded = ReplyImage.encodeForUpload(in);
-            } catch (java.io.IOException | SecurityException | RuntimeException ignored) {}
+            } catch (java.io.IOException | RuntimeException ignored) {}
             String b64 = encoded;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || room != targetRoom) return;

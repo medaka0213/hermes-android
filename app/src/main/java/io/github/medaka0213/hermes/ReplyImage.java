@@ -52,8 +52,8 @@ final class ReplyImage {
         if (raw == null || raw.length == 0 || raw.length > MAX_UPLOAD_INPUT) return null;
         Bitmap bitmap = decodeBytes(raw);
         if (bitmap == null) return null;
+        Bitmap scaled = bitmap;
         try {
-            Bitmap scaled = bitmap;
             int w = bitmap.getWidth(), h = bitmap.getHeight();
             int side = Math.max(w, h);
             if (side > MAX_UPLOAD_EDGE) {
