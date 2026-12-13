@@ -9,8 +9,13 @@
         <Button style="@style/Action" android:id="@+id/exit" android:text="@string/sign_out" />
     </LinearLayout>
     <TextView style="@style/Body" android:id="@+id/host" android:textSize="13sp" android:textDirection="ltr" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <Button style="@style/Action" android:id="@+id/alerts" android:layout_width="0dp" android:layout_weight="1"
+            android:gravity="start|center_vertical" android:text="@string/notify_off" />
+        <Button style="@style/Action" android:id="@+id/test_alert" android:text="@string/notify_check" />
+    </LinearLayout>
     <Button style="@style/Submit" android:id="@+id/create" android:layout_width="match_parent"
-        android:layout_marginVertical="14dp" android:text="@string/create" />
+        android:layout_marginBottom="10dp" android:text="@string/create" />
     <TextView style="@style/Body" android:id="@+id/status" android:accessibilityLiveRegion="polite" />
     <ListView android:id="@+id/history" android:layout_width="match_parent" android:layout_height="0dp"
         android:layout_weight="1" android:divider="#273943" android:dividerHeight="1dp" android:saveEnabled="false" />

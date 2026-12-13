@@ -33,6 +33,10 @@ final class Room {
     private boolean failed, uncertain, waiting;
     private String prompt = "";
     private String messageDraft = "";
+    private JSONObject approval;
+    private String location;
+    private android.app.AlertDialog review;
+    private final View reviewButton;
     private long generation;
     private long sequence;
     private String epoch;
@@ -55,6 +59,8 @@ final class Room {
             if (online) sync();
             else { loading = true; controls(R.string.loading); reconnect.run(); }
         });
+        reviewButton = activity.findViewById(R.id.review);
+        reviewButton.setOnClickListener(v -> review());
         send.setOnClickListener(v -> submit());
         apply(snapshot);
     }
@@ -68,9 +74,15 @@ final class Room {
                 && snapshot.optJSONArray("prompts") != null;
     }
 
+    private void loseSubscription() {
+        attached = false;
+        activity.stopViewing(id);
+    }
+
     private void apply(JSONObject snap) {
-        if (!valid(snap, id)) { attached = false; controls(R.string.rpc_failed); return; }
+        if (!valid(snap, id)) { loseSubscription(); controls(R.string.rpc_failed); return; }
         attached = true;
+        activity.viewing(id);
         subscription = text(snap, "subscription_id");
         sequence = snap.optLong("last_sequence", -1);
         epoch = text(snap, "replay_epoch");
@@ -92,8 +104,16 @@ final class Room {
         String previous = prompt;
         long oldGeneration = generation;
         prompt = "";
+        closeReview();
+        approval = null;
+        location = text(snap.optJSONObject("info"), "cwd");
         if (waiting) {
             JSONObject q = prompts.optJSONObject(0);
+            if ("approval".equals(text(q, "kind")) && !text(q, "prompt_id").isEmpty()
+                    && q.optLong("execution_generation", -1) >= 0 && !text(q, "command").trim().isEmpty()
+                    && !location.trim().isEmpty() && !q.has("edit") && permits(q, "once") && permits(q, "deny")) {
+                approval = q;
+            }
             if ("clarify".equals(text(q, "kind")) && !text(q, "question").isEmpty() && q.optLong("execution_generation", -1) >= 0) {
                 prompt = text(q, "prompt_id");
                 generation = q.optLong("execution_generation");
@@ -118,8 +138,48 @@ final class Room {
         controls(staleAnswer ? R.string.answer_stale : 0);
     }
 
+    private static boolean permits(JSONObject q, String choice) {
+        JSONArray options = q.optJSONArray("choices");
+        if (options == null) return false;
+        for (int i = 0; i < options.length(); i++) if (choice.equals(options.optString(i))) return true;
+        return false;
+    }
+
+    private void closeReview() {
+        if (review != null) { review.dismiss(); review = null; }
+    }
+
+    private void review() {
+        JSONObject current = approval;
+        if (current == null || !reviewButton.isEnabled() || left) return;
+        closeReview();
+        review = new android.app.AlertDialog.Builder(activity).setTitle(R.string.review)
+                .setMessage(activity.getString(R.string.review_details, activity.server(), location,
+                        text(current, "description"), text(current, "command")))
+                .setPositiveButton(R.string.allow_once, (dialog, which) -> decide(current, "once"))
+                .setNegativeButton(R.string.deny, (dialog, which) -> decide(current, "deny"))
+                .setNeutralButton(android.R.string.cancel, null).create();
+        review.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        review.show();
+    }
+
+    private void decide(JSONObject current, String choice) {
+        if (left || current != approval || !reviewButton.isEnabled()) return;
+        submitting = true;
+        controls(R.string.sent_pending);
+        rpc.call("approval.respond", fields("session_id", id, "execution_generation", current.optLong("execution_generation"),
+                "prompt_id", text(current, "prompt_id"), "choice", choice), result -> {
+            submitting = false;
+            uncertain = result == null;
+            approval = null;
+            sync();
+        });
+    }
+
     private void controls(int info) {
         boolean idle = !loading && !submitting;
+        reviewButton.setVisibility(approval == null ? View.GONE : View.VISIBLE);
+        reviewButton.setEnabled(approval != null && idle && online && attached);
         boolean question = !prompt.isEmpty();
         refresh.setEnabled(idle);
         refresh.setText(online ? R.string.refresh : R.string.reconnect);
@@ -130,6 +190,7 @@ final class Room {
         draft.setEnabled(!submitting && (!waiting || question));
         if (info == 0) {
             if (uncertain) info = R.string.unknown_result;
+            else if (approval != null) info = R.string.review_current;
             else if (waiting && !question) info = R.string.waiting;
             else if (failed) info = R.string.turn_failed;
             else if (running && !question) info = R.string.active;
@@ -164,7 +225,7 @@ final class Room {
                 }
             } else {
                 uncertain = !answer;
-                attached = false;
+                loseSubscription();
             }
             if (answer || dirty || state.equals("terminal")) sync();
             else controls(accepted ? 0 : R.string.unknown_result);
@@ -173,12 +234,15 @@ final class Room {
 
     private void sync() {
         if (!online || left) return;
+        closeReview();
         if (loading || submitting) { dirty = true; return; }
         dirty = false;
         loading = true;
         controls(R.string.loading);
         rpc.call("session.resume", resume(id), snap -> {
             loading = false;
+            // A gap can retire this subscription before its resume reply arrives.
+            if (dirty && !attached) { sync(); return; }
             apply(snap);
             if (dirty && attached) sync();
         });
@@ -186,11 +250,17 @@ final class Room {
 
     void event(JSONObject event) {
         if (left || !online || !id.equals(text(event, "session_id"))) return;
+        String type = text(event, "type");
+        if ("session.replay_gap".equals(type)) {
+            loseSubscription();
+            sync();
+            return;
+        }
         long seq = event.optLong("seq", -1);
         if (seq >= 0 && epoch.equals(text(event, "replay_epoch")) && seq <= sequence) return;
         if (seq >= 0) sequence = seq;
         JSONObject payload = event.optJSONObject("payload");
-        switch (text(event, "type")) {
+        switch (type) {
             case "message.start" -> {
                 failed = false;
                 if (!running && !submitting) sync();
@@ -204,20 +274,27 @@ final class Room {
                 if (follow) messages.setSelection(transcript.getCount() - 1);
             }
             case "message.complete" -> {
-                String state = text(payload, "status");
-                failed = "failed".equals(text(payload, "outcome")) || "error".equals(state)
-                        || "failed".equals(state) || "interrupted".equals(state) || "cancelled".equals(state)
-                        || !text(payload, "error").isEmpty();
+                failed = failed(payload);
                 sync();
             }
-            case "session.replay_gap", "clarify.request", "clarify.settled", "approval.request", "approval.settled" -> sync();
+            case "clarify.request", "clarify.settled", "approval.request", "approval.settled" -> sync();
             default -> { }
         }
     }
 
+    static boolean failed(JSONObject payload) {
+        String state = text(payload, "status");
+        String outcome = text(payload, "outcome");
+        return "failed".equals(outcome) || "interrupted".equals(outcome) || "cancelled".equals(outcome)
+                || "error".equals(state) || "failed".equals(state) || "interrupted".equals(state)
+                || "cancelled".equals(state) || !text(payload, "error").isEmpty();
+    }
+
     void offline(int reason) {
+        closeReview();
         if (submitting) uncertain = true;
-        online = attached = submitting = loading = dirty = false;
+        loseSubscription();
+        online = submitting = loading = dirty = false;
         controls(uncertain ? R.string.unknown_result : reason);
     }
 
@@ -227,8 +304,15 @@ final class Room {
         sync();
     }
 
+    String id() { return id; }
+    boolean attached() { return attached; }
+    boolean editing() { return submitting || loading || draft.length() > 0 || !messageDraft.isEmpty(); }
+    void reload() { if (online) sync(); else reconnect.run(); }
+
     boolean leave() {
         if (submitting || loading) return false;
+        closeReview();
+        loseSubscription();
         left = true;
         if (online) rpc.call("session.detach", fields("session_id", id, "subscription_id", subscription), ignored -> {});
         return true;

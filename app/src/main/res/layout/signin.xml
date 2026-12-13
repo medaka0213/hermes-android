@@ -16,6 +16,7 @@
             android:imeOptions="actionDone|flagNoPersonalizedLearning|flagNoExtractUi" android:singleLine="true" />
         <TextView style="@style/Body" android:id="@+id/problem" android:accessibilityLiveRegion="polite"
             android:layout_marginTop="10dp" android:textColor="#FFB4A5" />
+        <TextView style="@style/Body" android:text="@string/notify_info" android:textSize="13sp" />
         <Button style="@style/Submit" android:id="@+id/signin" android:text="@string/signin"
             android:layout_width="match_parent" android:layout_marginTop="8dp" />
     </LinearLayout>

@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
         connect.setOnClickListener(v -> check());
         change.setOnClickListener(v -> show(!editing));
         findViewById(R.id.forget).setOnClickListener(v -> {
+            ((TrialApp)getApplication()).signOut();
             prefs.edit().remove(SERVER).apply();
             saved = "";
             show(true);
@@ -226,6 +227,7 @@ public final class MainActivity extends Activity {
             error(R.string.invalid);
             return;
         }
+        if (!origin.equals(saved)) ((TrialApp)getApplication()).signOut();
         startActivity(new Intent(this, ChatActivity.class).putExtra(SERVER, origin));
         prefs.edit().putString(SERVER, origin).apply();
         saved = origin;

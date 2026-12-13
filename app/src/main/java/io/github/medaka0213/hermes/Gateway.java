@@ -89,6 +89,14 @@ final class Gateway {
         return o;
     }
 
+    Cookies session() { return cookies; }
+
+    void reconnectWith(Cookies signedIn) {
+        HttpUrl target = HttpUrl.get(origin + "/api/webapp/socket-ticket");
+        cookies.saveFromResponse(target, signedIn.loadForRequest(target));
+        connect(null, null);
+    }
+
     private Request.Builder request(String path) {
         return new Request.Builder().url(origin + path).header("Origin", origin).header("Cache-Control", "no-store");
     }

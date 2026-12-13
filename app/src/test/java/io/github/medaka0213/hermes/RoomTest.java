@@ -143,4 +143,87 @@ public class RoomTest {
             assertEquals(a.getString(R.string.turn_failed), ((TextView)a.findViewById(R.id.status)).getText().toString());
         }
     }
+
+    private JSONObject approvalSnapshot() throws Exception {
+        JSONObject approval = fields("kind", "approval", "prompt_id", "P", "execution_generation", 12,
+                "choices", new JSONArray().put("once").put("deny").put("always"), "command", "check the report");
+        return snapshot().put("prompts", new JSONArray().put(approval)).put("running", true)
+                .put("info", fields("cwd", "/workspace"));
+    }
+
+    @Test public void deniesThePendingRequestOnlyAfterReview() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            new Room(a, recorder, () -> {}, approvalSnapshot(), "test");
+            a.findViewById(R.id.review).performClick();
+            assertTrue(calls.isEmpty());
+            var dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(1, calls.size());
+            assertEquals("approval.respond", calls.get(0).method());
+            assertEquals("deny", calls.get(0).params().getString("choice"));
+            assertEquals("P", calls.get(0).params().getString("prompt_id"));
+        }
+    }
+
+    @Test public void approvalWithAnUnrenderedEditCannotBeApprovedFromMobile() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            var data = approvalSnapshot();
+            data.getJSONArray("prompts").getJSONObject(0).put("edit", fields("path", "report.txt"));
+            new Room(a, recorder, () -> {}, data, "test");
+            assertFalse(a.findViewById(R.id.review).isShown());
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+            assertTrue(calls.isEmpty());
+        }
+    }
+
+    @Test public void pcSettlementClosesReviewAndInvalidatesTheOldAction() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, recorder, () -> {}, approvalSnapshot(), "test");
+            a.findViewById(R.id.review).performClick();
+            var dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            var allow = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE);
+            assertTrue(dialog.isShowing());
+            room.event(fields("type", "approval.settled", "session_id", "A", "payload", fields("prompt_id", "P")));
+            assertFalse(dialog.isShowing());
+            assertEquals("session.resume", calls.get(0).method());
+            calls.get(0).done().accept(snapshot());
+            allow.performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(1, calls.size());
+            assertFalse(a.findViewById(R.id.review).isShown());
+        }
+    }
+
+    @Test public void approvalRequiresReviewAndUsesTheOriginalQuestionExactlyOnce() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, recorder, () -> {}, approvalSnapshot(), "test");
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+            var review = a.findViewById(R.id.review);
+            assertTrue(review.isShown());
+            review.performClick();
+            assertTrue(calls.isEmpty());
+            var dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            var allow = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE);
+            assertEquals("今回のみ許可", allow.getText().toString());
+            allow.performClick();
+            allow.performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(1, calls.size());
+            assertEquals("approval.respond", calls.get(0).method());
+            JSONObject params = calls.get(0).params();
+            assertEquals("P", params.getString("prompt_id"));
+            assertEquals(12, params.getInt("execution_generation"));
+            assertEquals("once", params.getString("choice"));
+            assertEquals("A", params.getString("session_id"));
+            calls.get(0).done().accept(fields("status", "resolved"));
+            assertEquals("session.resume", calls.get(1).method());
+            calls.get(1).done().accept(snapshot());
+            assertFalse(review.isShown());
+        }
+    }
 }

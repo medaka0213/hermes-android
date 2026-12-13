@@ -1,6 +1,10 @@
 package io.github.medaka0213.hermes;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.widget.Toast;
 import android.os.Bundle;
 import android.view.WindowManager;
 import android.widget.TextView;
@@ -25,18 +29,56 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     private boolean connected;
     private boolean busy;
     private Room room;
+    private String openingId;
     private ListView history;
     private TextView status;
     private String origin;
+    private TrialApp app;
+    private SharedPreferences prefs;
+    private String binding = "", target = "", username = "", targetUser = "";
+    private boolean resumed;
+    private static final int ASK = 73;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        String saved = getSharedPreferences("webapp", MODE_PRIVATE).getString("origin", "");
-        if (saved.isEmpty() || !saved.equals(getIntent().getStringExtra("origin"))) { finish(); return; }
+        app = (TrialApp)getApplication();
+        prefs = getSharedPreferences("webapp", MODE_PRIVATE);
+        String saved = prefs.getString("origin", "");
+        boolean notification = validTap(getIntent());
+        if (saved.isEmpty() || (!notification && !saved.equals(getIntent().getStringExtra("origin")))) {
+            finish();
+            return;
+        }
         try { origin = Webapp.address(saved); }
         catch (IllegalArgumentException e) { finish(); return; }
-        signInForm();
+        if (notification) {
+            target = getIntent().getStringExtra("conversation");
+            if (target.isEmpty()) new ChatAlerts(app, app.access.binding()).read("");
+        }
+        restore(notification);
+    }
+
+    private void restore(boolean notification) {
+        Gateway.Cookies session = app.access.open(origin);
+        if (session == null) {
+            if (notification) {
+                targetUser = app.access.user();
+                if (targetUser == null) { targetUser = ""; target = ""; }
+            }
+            signInForm();
+        } else {
+            binding = app.access.binding();
+            username = app.access.user();
+            if (notification) targetUser = username;
+            setContentView(R.layout.chats);
+            status = findViewById(R.id.status);
+            history = findViewById(R.id.history);
+            setBusy(true, notification ? R.string.notify_wait : R.string.loading);
+            findViewById(R.id.exit).setOnClickListener(v -> logout());
+            gateway = new Gateway(origin, app.io, http, this);
+            gateway.reconnectWith(session);
+        }
     }
 
     private void signInForm() {
@@ -57,8 +99,10 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             password.setEnabled(false);
             ((TextView)v).setText(R.string.signing_in);
             problem.setText("");
-            gateway = new Gateway(origin, ((TrialApp)getApplication()).io, http, this);
-            gateway.connect(user.getText().toString().trim(), password.getText().toString());
+            binding = ""; // Manual sign-in starts a new login, even after a failed restore.
+            username = user.getText().toString().trim();
+            gateway = new Gateway(origin, app.io, http, this);
+            gateway.connect(username, password.getText().toString());
             password.setText("");
         });
     }
@@ -73,8 +117,14 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 disconnected(R.string.socket_failed);
                 return;
             }
+            if (binding.isEmpty()) {
+                if (!targetUser.isEmpty() && !targetUser.equals(username)) target = "";
+                app.signOut();
+                binding = app.access.login(origin, gateway.session(), username);
+            } else if (!binding.equals(app.access.binding())) { finish(); return; }
             signedIn = true;
             if (room == null) showList(); else room.reconnected();
+            if (resumed) notifications();
         });
     }
 
@@ -83,12 +133,18 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         closeImage();
         connected = busy = false;
         if (!signedIn || reason == R.string.expired) {
+            if (room != null) { stopViewing(room.id()); target = room.id(); targetUser = username; }
             room = null;
             history = null;
             status = null;
             gateway.close();
             gateway = null;
             signedIn = false;
+            if (reason == R.string.expired && !binding.isEmpty() && binding.equals(app.access.binding())) {
+                targetUser = username;
+                app.signOut();
+                binding = "";
+            }
             signInForm();
             ((TextView)findViewById(R.id.problem)).setText(reason);
         } else if (room != null) {
@@ -103,7 +159,12 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         ((TextView)findViewById(R.id.host)).setText(origin);
         history = findViewById(R.id.history);
         status = findViewById(R.id.status);
-        findViewById(R.id.exit).setOnClickListener(v -> finish());
+        findViewById(R.id.exit).setOnClickListener(v -> logout());
+        findViewById(R.id.alerts).setOnClickListener(v -> alertSettings());
+        findViewById(R.id.test_alert).setOnClickListener(v -> {
+            if (app.receiver != null) app.receiver.testAlert();
+        });
+        updateAlerts();
         findViewById(R.id.refresh).setOnClickListener(v -> {
             if (connected) loadList();
             else { setBusy(true, R.string.loading); gateway.connect(null, null); }
@@ -163,6 +224,14 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             }
         });
         setBusy(false, rows.isEmpty() ? R.string.empty_list : 0);
+        if (!target.isEmpty()) {
+            for (JSONObject row : rows) {
+                if (target.equals(text(row, "session_id"))) { openChat(row); return; }
+            }
+            // Never create a chat or choose the first row if access changed.
+            target = "";
+            setBusy(false, R.string.rpc_failed);
+        }
     }
 
     private String title(JSONObject row) {
@@ -179,11 +248,30 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         if (busy || !connected || room != null) return;
         setBusy(true, R.string.loading);
         String id = text(row, "session_id");
+        openingId = id;
+        if (!target.equals(id)) target = ""; // An explicit selection replaces a failed notification request.
         JSONObject params = row == null ? fields("source", "gui", "request_id", UUID.randomUUID().toString(),
                 "client", fields("name", "hermes-android", "kind", "mobile")) : Room.resume(id);
         gateway.rpc(row == null ? "session.create" : "session.resume", params, snapshot -> {
+            boolean gap = openingId == null;
+            openingId = null;
+            // A newer notification may have arrived while this request was in flight.
+            if (!target.isEmpty() && !target.equals(id)) {
+                String opened = text(snapshot, "session_id"), sub = text(snapshot, "subscription_id");
+                if (!opened.isEmpty() && !sub.isEmpty() && (id.isEmpty() || id.equals(opened))) {
+                    gateway.rpc("session.detach", fields("session_id", opened, "subscription_id", sub), ignored -> {});
+                }
+                if (connected) loadList();
+                return;
+            }
             if (!Room.valid(snapshot, id)) { setBusy(false, R.string.rpc_failed); return; }
             busy = false;
+            // Fanout can retire the subscription before the first reply creates a Room.
+            if (gap) {
+                openChat(row == null ? snapshot : row);
+                return;
+            }
+            target = "";
             history = null;
             status = null;
             room = new Room(this, gateway::rpc, () -> gateway.connect(null, null), snapshot, title(row));
@@ -229,6 +317,124 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     @Override public void event(JSONObject event) {
         if (room != null) room.event(event);
+        else if (openingId != null && "session.replay_gap".equals(text(event, "type"))
+                && (openingId.isEmpty() || openingId.equals(text(event, "session_id")))) openingId = null;
+        if (signedIn && binding.equals(app.access.binding()) && ChatService.allowed(app)
+                && !prefs.getBoolean("paused", false)) new ChatAlerts(app, binding).event(event);
+    }
+
+    private boolean validTap(Intent intent) {
+        String account = app.access.binding();
+        return !account.isEmpty() && account.equals(intent.getStringExtra("binding"))
+                && intent.getStringExtra("conversation") != null;
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (!validTap(intent) || !binding.equals(app.access.binding())) return;
+        String id = intent.getStringExtra("conversation");
+        if (id.isEmpty()) { new ChatAlerts(app, binding).read(""); return; }
+        if (room != null && room.id().equals(id)) { closeImage(); room.reload(); return; }
+        if (room != null && room.editing()) {
+            Toast.makeText(this, R.string.notify_pending, Toast.LENGTH_LONG).show();
+            return;
+        }
+        target = id;
+        targetUser = username;
+        closeImage();
+        if (gateway == null) restore(true);
+        else if (room != null) leaveRoom();
+        else if (!busy && signedIn && connected) loadList();
+    }
+
+    private void logout() {
+        app.signOut();
+        if (gateway != null) gateway.close();
+        finish();
+    }
+
+    String server() { return origin; }
+
+    void stopViewing(String id) {
+        if (resumed && id.equals(app.visibleChat)) app.visibleChat = null;
+    }
+
+    void viewing(String id) {
+        if (!signedIn || !resumed || !connected || !binding.equals(app.access.binding())) return;
+        app.visibleChat = id;
+        new ChatAlerts(app, binding).read(id);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (app == null || isFinishing()) return;
+        app.receiverChanged = this::updateAlerts;
+        if (signedIn) {
+            if (!binding.equals(app.access.binding())) { finish(); return; }
+            notifications();
+            if (room != null && room.attached()) viewing(room.id());
+        }
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        if (app != null) {
+            app.visibleChat = null;
+            app.receiverChanged = null;
+        }
+        super.onPause();
+    }
+
+    void notifications() {
+        if (app.access.binding().isEmpty() || prefs.getBoolean("paused", false)) { updateAlerts(); return; }
+        if (ChatService.allowed(app)) {
+            if (app.receiver == null) {
+                app.receiverState = R.string.notify_connecting;
+                try { startForegroundService(new Intent(this, ChatService.class)); }
+                catch (RuntimeException denied) { app.receiverState = R.string.notify_problem; }
+            }
+        } else {
+            app.stopReceiver();
+            if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked", false)
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                prefs.edit().putBoolean("asked", true).apply();
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, ASK);
+            }
+        }
+        updateAlerts();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(request, permissions, grants);
+        if (request == ASK && signedIn && resumed) notifications();
+    }
+
+    private void updateAlerts() {
+        TextView state = findViewById(R.id.alerts);
+        if (state == null) return;
+        boolean paused = prefs.getBoolean("paused", false);
+        boolean allowed = ChatService.allowed(app);
+        int label = paused ? R.string.notify_inactive : !allowed ? R.string.notify_off : app.receiverState;
+        state.setText(label);
+        findViewById(R.id.test_alert).setEnabled(label == R.string.notify_on || label == R.string.notify_session);
+    }
+
+    private void alertSettings() {
+        boolean stop = !prefs.getBoolean("paused", false) && app.receiver != null && ChatService.allowed(app);
+        new android.app.AlertDialog.Builder(this).setMessage(R.string.notify_info)
+                .setPositiveButton(stop ? R.string.notify_disable : R.string.notify_enable, (d, w) -> {
+                    prefs.edit().putBoolean("paused", stop).apply();
+                    if (stop) app.stopReceiver();
+                    else if (!ChatService.allowed(app)) systemSettings();
+                    notifications();
+                }).setNeutralButton(R.string.notify_settings, (d, w) -> systemSettings())
+                .setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void systemSettings() {
+        startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
     }
 
     @Override protected void onDestroy() {

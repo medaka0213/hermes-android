@@ -14,6 +14,8 @@
         android:clipToPadding="false" android:paddingVertical="8dp" />
     <TextView style="@style/Body" android:id="@+id/status" android:accessibilityLiveRegion="polite"
         android:textSize="14sp" android:paddingHorizontal="6dp" android:maxLines="3" android:ellipsize="end" />
+    <Button android:id="@+id/review" style="@style/Submit" android:layout_width="match_parent"
+        android:visibility="gone" android:text="@string/review" />
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="bottom">
         <EditText style="@style/Field" android:importantForAutofill="no" android:layout_width="0dp" android:layout_weight="1" android:id="@+id/draft"
             android:hint="@string/message_hint" android:maxLines="4" android:maxLength="16000" android:inputType="textMultiLine|textCapSentences"
