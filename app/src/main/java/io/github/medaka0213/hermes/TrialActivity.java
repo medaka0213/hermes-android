@@ -12,7 +12,7 @@ import android.widget.*;
 import org.json.*;
 
 public final class TrialActivity extends Activity {
-    static final int BG=0xff10191f, CARD=0xff1e2b33, MINT=0xff8ae5cf, MUTED=0xffa1b6c2, INK=0xfff0f5f7;
+    static final int BG=0xffe6e8e4, CARD=0xfff7f8f6, BEZEL=0xff0e0f10, SIGNAL=0xffe04318, GREEN=0xff0b8a55, MUTED=0xff4d514b, INK=0xff0e0f10;
     TrialApp app;
     FrameLayout frame;
     LinearLayout thread;
@@ -32,8 +32,8 @@ public final class TrialActivity extends Activity {
     LinearLayout row(){LinearLayout r=new LinearLayout(this);r.setGravity(Gravity.CENTER_VERTICAL);return r;}
     LinearLayout.LayoutParams flex(){return new LinearLayout.LayoutParams(0,-2,1);}
     TextView button(String name){
-        TextView t=text(name,14,BG);t.setGravity(Gravity.CENTER);t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setBackground(round(MINT,16));t.setPadding(dp(18),0,dp(18),0);t.setMinHeight(dp(48));
+        TextView t=text(name,14,0xfff4f5f3);t.setGravity(Gravity.CENTER);t.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
+        t.setBackgroundResource(R.drawable.primary);t.setPadding(dp(18),0,dp(18),0);t.setMinHeight(dp(48));
         t.setFocusable(true);return t;
     }
     @Override public void onCreate(Bundle saved){
@@ -42,25 +42,25 @@ public final class TrialActivity extends Activity {
         app.startTrial();
         frame=new FrameLayout(this);
         LinearLayout surface=new LinearLayout(this);surface.setOrientation(LinearLayout.VERTICAL);
-        surface.setBackgroundColor(BG);surface.setPadding(dp(20),dp(4),dp(20),dp(8));
+        surface.setBackgroundColor(BG);surface.setPadding(0,0,0,dp(8));
         frame.addView(surface,-1,-1);setContentView(frame);
-        LinearLayout header=row();
-        ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.wing);mark.setColorFilter(MINT);
-        header.addView(mark,dp(28),dp(28));
-        TextView title=text("  Hermes   /   実機試験",16,INK);title.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout header=row();header.setBackgroundColor(BEZEL);header.setPadding(dp(16),0,dp(16),0);
+        ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.wing);mark.setColorFilter(SIGNAL);
+        header.addView(mark,dp(22),dp(22));
+        TextView title=text("  Hermes  /  実機試験",14,0xfff4f5f3);title.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
         header.addView(title,flex());
-        status=text("接続中",12,MINT);header.addView(status);
-        surface.addView(header,-1,dp(42));
-        View line=new View(this);line.setBackgroundColor(0xff33444e);surface.addView(line,-1,dp(1));
+        status=text("接続中",12,GREEN);status.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);header.addView(status);
+        surface.addView(header,-1,dp(46));
+        View line=new View(this);line.setBackgroundColor(0xffbdc1bb);surface.addView(line,-1,dp(1));
         scroll=new ScrollView(this);scroll.setFillViewport(true);
         thread=new LinearLayout(this);thread.setOrientation(LinearLayout.VERTICAL);
-        thread.setGravity(Gravity.BOTTOM);thread.setPadding(0,dp(8),0,dp(10));
+        thread.setGravity(Gravity.BOTTOM);thread.setPadding(dp(14),dp(8),dp(14),dp(10));
         scroll.addView(thread,-1,-2);surface.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout compose=row();entry=new EditText(this);
+        LinearLayout compose=row();compose.setBackgroundResource(R.drawable.composer_deck);compose.setPadding(dp(12),dp(8),dp(12),dp(8));entry=new EditText(this);
         entry.setMinHeight(dp(48));entry.setMaxLines(3);entry.setSingleLine(false);
         entry.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_ACTION_NONE);
-        entry.setTextSize(15);entry.setTextColor(INK);entry.setHintTextColor(MUTED);
-        entry.setPadding(dp(15),dp(8),dp(15),dp(8));entry.setBackground(round(CARD,15));
+        entry.setTextSize(15);entry.setTextColor(INK);entry.setHintTextColor(0xff757a73);
+        entry.setPadding(dp(12),dp(8),dp(12),dp(8));entry.setBackgroundResource(R.drawable.input);
         entry.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4000)});entry.setSaveEnabled(false);
         entry.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         compose.addView(entry,flex());send=button("送信");
@@ -79,8 +79,8 @@ public final class TrialActivity extends Activity {
         entry.clearFocus();atEnd();
     }
     void bubble(String body,boolean user,boolean question){
-        TextView t=text(body,15,question?MINT:INK);t.setLineSpacing(dp(2),1);t.setTextIsSelectable(true);
-        t.setBackground(round(question?0xff173a36:user?0xff244859:CARD,13));
+        TextView t=text(body,15,question?0xff9c290b:user?0xfff4f5f3:INK);t.setLineSpacing(dp(2),1);t.setTextIsSelectable(true);
+        t.setBackground(round(question?0xfffdece7:user?BEZEL:CARD,3));
         t.setMaxWidth(Math.max(dp(244),(int)(getResources().getDisplayMetrics().widthPixels*.79)));
         t.setPadding(dp(14),dp(10),dp(14),dp(10));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.gravity=user?Gravity.END:Gravity.START;p.topMargin=dp(6);
@@ -88,7 +88,7 @@ public final class TrialActivity extends Activity {
     }
     void picture(){
         if(app.image==null){
-            TextView hint=text(app.failedImage?"画像を再読み込み  ↻":"画像を読み込み中…",14,MINT);
+            TextView hint=text(app.failedImage?"画像を再読み込み  ↻":"画像を読み込み中…",14,SIGNAL);
             hint.setOnClickListener(v->app.loadImage());thread.addView(hint,-2,dp(48));
             if(!app.failedImage)app.loadImage();return;
         }
