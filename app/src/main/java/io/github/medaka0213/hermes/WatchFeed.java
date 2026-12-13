@@ -126,8 +126,20 @@ final class WatchFeed {
             long end = head == null ? -1 : head.optLong("latest_seq", -1);
             if (epoch.isEmpty() || end < 0) { finishProbe(id, probe); return; }
             long after = epoch.equals(previous) ? seq : 0;
-            if (end == after || unchanged && previous.isEmpty()) {
+            JSONObject raced = tipFailure(head == null ? null : head.optJSONArray("events"), end);
+            if (end == after || unchanged && previous.isEmpty() && (head.optBoolean("snapshot_required") || head.has("events"))) {
+                if (raced != null) deliver.accept(raced);
                 remember(id, count, epoch, end);
+            } else if (unchanged && previous.isEmpty()) {
+                rpc.call("session.events.since", fields("session_id", id, "last_sequence", Math.max(after, end - 48),
+                        "replay_epoch", epoch), page -> {
+                    if (replaying.get(id) != probe) return;
+                    JSONObject tip = tipFailure(page == null ? null : page.optJSONArray("events"), end);
+                    if (tip != null) deliver.accept(tip);
+                    remember(id, count, epoch, end);
+                    finishProbe(id, probe);
+                });
+                return;
             } else if (incremental && epoch.equals(previous) && !head.optBoolean("snapshot_required")) {
                 replay(id, count, epoch, end, head);
             } else {
@@ -167,6 +179,16 @@ final class WatchFeed {
         remember(id, count, epoch, page.optLong("latest_seq", end));
     }
 
+    private static JSONObject tipFailure(JSONArray frames, long end) {
+        if (frames == null) return null;
+        for (int i = frames.length() - 1; i >= 0; --i) {
+            JSONObject event = frames.optJSONObject(i);
+            if (event == null || event.optLong("seq", -1) != end || !"message.complete".equals(text(event, "type"))) continue;
+            return Room.failed(event.optJSONObject("payload")) ? event : null;
+        }
+        return null;
+    }
+
     private void remember(String id, int count, String epoch, long seq) {
         cursors.edit().putInt("sid:" + id, count).putString("epoch:" + id, epoch).putLong("seq:" + id, seq).apply();
     }
@@ -186,13 +208,13 @@ final class WatchFeed {
             // snapshot; by now we also have the right token to detach on completion.
             JSONObject early = sub.early;
             sub.early = null;
-            if (early != null && !sub.covers(early)) { event(early); return; }
             JSONArray prompts = snapshot.optJSONArray("prompts");
             for (int i = 0; i < prompts.length(); i++) {
                 JSONObject prompt = prompts.optJSONObject(i);
                 deliver.accept(fields("session_id", id, "type", text(prompt, "kind") + ".request", "payload", prompt,
                         "seq", sub.sequence, "replay_epoch", sub.epoch));
             }
+            if (early != null && !sub.covers(early)) event(early);
             if (!snapshot.optBoolean("running")) {
                 detach(id);
                 recover(id, snapshot.optInt("message_count", -1), false);

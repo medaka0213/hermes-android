@@ -42,6 +42,21 @@ public class WatchFeedTest {
         assertTrue(events.isEmpty());
         assertTrue(calls.isEmpty());
     }
+
+    @Test public void firstProbeDeliversAFailureThatOvertakesTheListWatermark() {
+        WatchFeed feed = feed();
+        feed.refresh();
+        answer("session.list", page(false, 6));
+        JSONObject old = fields("session_id", "pc", "type", "message.complete", "replay_epoch", "E",
+                "seq", 4, "payload", fields("outcome", "completed"));
+        JSONObject failure = fields("session_id", "pc", "type", "message.complete", "replay_epoch", "E",
+                "seq", 8, "payload", fields("outcome", "failed"));
+        answer("session.events.since", fields("replay_epoch", "E", "latest_seq", 8,
+                "events", new JSONArray().put(old).put(failure)));
+        assertEquals(1, events.size());
+        assertSame(failure, events.get(0));
+    }
+
     private JSONObject changed(String id) {
         JSONObject row = fields("session_ids", new JSONArray().put(id));
         return fields("type", "sessions.changed", "payload", fields("changes", new JSONArray().put(row)));
@@ -137,8 +152,9 @@ public class WatchFeedTest {
                 "replay_epoch", "E", "payload", fields("status", "error"));
         feed.event(failure);
         answer("session.resume", running("new", 11, "obsolete"));
-        assertEquals(1, events.size());
-        assertSame(failure, events.get(0));
+        assertEquals(2, events.size());
+        assertEquals("obsolete", events.get(0).optJSONObject("payload").optString("prompt_id"));
+        assertSame(failure, events.get(1));
         assertFalse("detach the token even when the live frame beats the RPC reply", calls.isEmpty());
         assertEquals("new", calls.element().params().optString("subscription_id"));
         answer("session.detach", fields());
@@ -146,7 +162,7 @@ public class WatchFeedTest {
         answer("session.list", page(false, 0));
         assertEquals(12, calls.element().params().optLong("last_sequence"));
         answer("session.events.since", fields("replay_epoch", "E", "latest_seq", 12, "events", new JSONArray()));
-        assertEquals(1, events.size());
+        assertEquals(2, events.size());
         assertTrue(calls.isEmpty());
     }
 

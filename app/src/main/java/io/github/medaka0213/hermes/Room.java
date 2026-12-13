@@ -31,6 +31,7 @@ final class Room {
     private final StringBuilder stream = new StringBuilder();
     private boolean online = true, attached, running, loading, submitting, dirty, left;
     private boolean failed, uncertain, waiting;
+    private long failedSequence = -2;
     private String prompt = "";
     private String messageDraft = "";
     private JSONObject approval;
@@ -87,6 +88,8 @@ final class Room {
         sequence = snap.optLong("last_sequence", -1);
         epoch = text(snap, "replay_epoch");
         running = snap.optBoolean("running") || snap.optJSONArray("pending") != null && snap.optJSONArray("pending").length() > 0;
+        long snapSeq = snap.optLong("last_sequence", -1);
+        if (running || snapSeq != failedSequence) { failed = false; failedSequence = -2; }
         stream.setLength(0);
         transcript.rows.clear();
         JSONArray rows = snap.optJSONArray("display_messages");
@@ -241,6 +244,12 @@ final class Room {
         controls(R.string.loading);
         rpc.call("session.resume", resume(id), snap -> {
             loading = false;
+            if (left) {
+                String opened = text(snap, "session_id"), sub = text(snap, "subscription_id");
+                if (!opened.isEmpty() && !sub.isEmpty())
+                    rpc.call("session.detach", fields("session_id", opened, "subscription_id", sub), ignored -> {});
+                return;
+            }
             // A gap can retire this subscription before its resume reply arrives.
             if (dirty && !attached) { sync(); return; }
             apply(snap);
@@ -275,6 +284,7 @@ final class Room {
             }
             case "message.complete" -> {
                 failed = failed(payload);
+                failedSequence = failed ? sequence : -2;
                 sync();
             }
             case "clarify.request", "clarify.settled", "approval.request", "approval.settled" -> sync();
@@ -310,11 +320,12 @@ final class Room {
     void reload() { if (online) sync(); else reconnect.run(); }
 
     boolean leave() {
-        if (submitting || loading) return false;
+        if (submitting) return false;
         closeReview();
         loseSubscription();
         left = true;
-        if (online) rpc.call("session.detach", fields("session_id", id, "subscription_id", subscription), ignored -> {});
+        if (online && subscription != null && !subscription.isEmpty())
+            rpc.call("session.detach", fields("session_id", id, "subscription_id", subscription), ignored -> {});
         return true;
     }
 

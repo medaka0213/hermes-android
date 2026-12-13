@@ -45,7 +45,7 @@ public final class ChatService extends Service implements Gateway.Events {
         String account = app.access.binding();
         if (server.isEmpty() || account.isEmpty() || !allowed(app)
                 || getSharedPreferences("webapp", MODE_PRIVATE).getBoolean("paused", false)) {
-            stopSelf(startId);
+            foregroundThenStop(startId);
             return START_NOT_STICKY;
         }
         if (account.equals(binding) && gateway != null) return START_STICKY;
@@ -65,6 +65,14 @@ public final class ChatService extends Service implements Gateway.Events {
         alerts = new ChatAlerts(app, binding);
         connect();
         return gateway == null ? START_NOT_STICKY : START_STICKY;
+    }
+
+    private void foregroundThenStop(int startId) {
+        app.notifications.createNotificationChannel(new NotificationChannel(CHANNEL,
+                getString(R.string.notify_channel), NotificationManager.IMPORTANCE_LOW));
+        try { startForeground(ONGOING, connection(R.string.notify_inactive)); }
+        catch (RuntimeException ignored) { }
+        stopSelf(startId);
     }
 
     private Notification connection(int label) {

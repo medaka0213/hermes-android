@@ -52,7 +52,13 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         }
         try { origin = Webapp.address(saved); }
         catch (IllegalArgumentException e) { finish(); return; }
-        if (notification) {
+        // onNewIntent does not replace the launch Intent, so a recreated Activity must prefer the
+        // conversation it was actually showing over the first notification that created it.
+        if (state != null && app.access.binding().equals(state.getString("binding"))) {
+            target = state.getString("conversation", "");
+            username = state.getString("username", "");
+            targetUser = state.getString("targetUser", "");
+        } else if (notification) {
             target = getIntent().getStringExtra("conversation");
             if (target.isEmpty()) new ChatAlerts(app, app.access.binding()).read("");
         }
@@ -86,6 +92,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         ((TextView)findViewById(R.id.host)).setText(origin);
         findViewById(R.id.exit).setOnClickListener(v -> finish());
         EditText user = findViewById(R.id.username);
+        if (!username.isEmpty()) user.setText(username);
         EditText password = findViewById(R.id.password);
         TextView problem = findViewById(R.id.problem);
         findViewById(R.id.signin).setOnClickListener(v -> {
@@ -249,6 +256,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         setBusy(true, R.string.loading);
         String id = text(row, "session_id");
         openingId = id;
+        openingEvents.clear();
         if (!target.equals(id)) target = ""; // An explicit selection replaces a failed notification request.
         JSONObject params = row == null ? fields("source", "gui", "request_id", UUID.randomUUID().toString(),
                 "client", fields("name", "hermes-android", "kind", "mobile")) : Room.resume(id);
@@ -275,13 +283,24 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             history = null;
             status = null;
             room = new Room(this, gateway::rpc, () -> gateway.connect(null, null), snapshot, title(row));
+            long watermark = snapshot.optLong("last_sequence", -1);
+            String epoch = text(snapshot, "replay_epoch");
+            for (JSONObject early : openingEvents) {
+                long seq = early.optLong("seq", -1);
+                if (seq < 0 || !epoch.equals(text(early, "replay_epoch")) || seq > watermark) room.event(early);
+            }
+            openingEvents.clear();
         });
     }
 
+    private final java.util.ArrayList<JSONObject> openingEvents = new java.util.ArrayList<>();
+
     void openImage(Room source, String path) {
         if (source != room || !connected || imageLoading) return;
+        int request = ++imageRequest;
         imageLoading = true;
         gateway.image(path, bitmap -> {
+            if (request != imageRequest) return;
             imageLoading = false;
             if (room != source || !connected || isFinishing() || isDestroyed()) return;
             if (bitmap == null) {
@@ -299,8 +318,10 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     private boolean imageLoading;
+    private int imageRequest;
     private android.app.AlertDialog viewer;
     private void closeImage() {
+        imageRequest++;
         imageLoading = false;
         if (viewer != null) { viewer.dismiss(); viewer = null; }
     }
@@ -317,8 +338,10 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     @Override public void event(JSONObject event) {
         if (room != null) room.event(event);
-        else if (openingId != null && "session.replay_gap".equals(text(event, "type"))
-                && (openingId.isEmpty() || openingId.equals(text(event, "session_id")))) openingId = null;
+        else if (openingId != null && (openingId.isEmpty() || openingId.equals(text(event, "session_id")))) {
+            if ("session.replay_gap".equals(text(event, "type"))) openingId = null;
+            else openingEvents.add(event);
+        }
         if (signedIn && binding.equals(app.access.binding()) && ChatService.allowed(app)
                 && !prefs.getBoolean("paused", false)) new ChatAlerts(app, binding).event(event);
     }
@@ -344,7 +367,18 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         closeImage();
         if (gateway == null) restore(true);
         else if (room != null) leaveRoom();
-        else if (!busy && signedIn && connected) loadList();
+        else if (!busy && signedIn) {
+            if (connected) loadList();
+            else { setBusy(true, R.string.loading); gateway.connect(null, null); }
+        }
+    }
+
+    @Override protected void onSaveInstanceState(android.os.Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("binding", binding);
+        out.putString("conversation", room == null ? target : room.id());
+        out.putString("username", username);
+        out.putString("targetUser", targetUser);
     }
 
     private void logout() {

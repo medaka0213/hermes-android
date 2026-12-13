@@ -31,8 +31,8 @@ final class ChatAlerts {
         return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
-    private void notify(String id, int label) {
-        if (!manager.areNotificationsEnabled()) return;
+    private boolean notify(String id, int label) {
+        if (!manager.areNotificationsEnabled()) return false;
         String tag = key(binding + ":" + id);
         Intent tap = new Intent(app, ChatActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -43,6 +43,7 @@ final class ChatAlerts {
                 .setContentTitle(app.getString(label)).setSmallIcon(R.drawable.wing)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(click).build();
         manager.notify(tag, CHAT, n);
+        return true;
     }
 
     void read(String id) { manager.cancel(key(binding + ":" + id), CHAT); }
@@ -91,10 +92,12 @@ final class ChatAlerts {
             }
             default -> { return; }
         }
+        boolean viewing = id.equals(((TrialApp)app).visibleChat);
+        if (!viewing && !manager.areNotificationsEnabled()) return;
         remember(tag, epoch, seq);
         if (stamp.equals(seen.getString(tag, null))) return;
         seen.edit().putString(tag, stamp).apply();
-        if (id.equals(((TrialApp)app).visibleChat)) read(id);
+        if (viewing) read(id);
         else notify(id, label);
     }
 }
