@@ -15,6 +15,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import okhttp3.OkHttpClient;
 import org.json.JSONObject;
@@ -193,9 +194,15 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     private void loadList() {
-        setBusy(true, R.string.loading);
-        gateway.rpc("session.list", fields("scope", "live", "picker", true, "limit", 200), live ->
-                gateway.rpc("session.list", fields("scope", "stored", "picker", true, "limit", 200), stored -> listed(live, stored)));
+        setBusy(true, R.string.loading_list);
+        // Don't keep a failed first read busy for a second RPC deadline.
+        gateway.rpc("session.list", fields("scope", "live", "limit", 80), live -> {
+            if (live == null || live.optJSONArray("sessions") == null) {
+                setBusy(false, R.string.rpc_failed);
+                return;
+            }
+            gateway.rpc("session.list", fields("scope", "stored", "limit", 80), stored -> listed(live, stored));
+        });
     }
 
     static List<JSONObject> merge(JSONArray... pages) {
@@ -235,10 +242,61 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             for (JSONObject row : rows) {
                 if (target.equals(text(row, "session_id"))) { openChat(row); return; }
             }
-            // Never create a chat or choose the first row if access changed.
-            target = "";
-            setBusy(false, R.string.rpc_failed);
+            resolveTarget(target, "live");
         }
+        // Both background reads fill the same displayed rows, even for IDs in both lists.
+        var missing = new java.util.HashMap<String, JSONObject>();
+        for (JSONObject row : rows) {
+            if (text(row, "title").isEmpty() && text(row, "preview").isEmpty())
+                missing.put(text(row, "session_id"), row);
+        }
+        previews("live", live.optJSONArray("sessions"), missing);
+        previews("stored", stored.optJSONArray("sessions"), missing);
+    }
+
+    // A tapped or restored chat may have left the live list. Keep the picker usable during lookup.
+    private void resolveTarget(String id, String scope) {
+        var adapter = history.getAdapter();
+        gateway.rpc("session.list", fields("scope", scope, "limit", 200), page -> {
+            if (history == null || history.getAdapter() != adapter || busy || !connected
+                    || !id.equals(target) || !binding.equals(app.access.binding())) return;
+            JSONArray sessions = page == null ? null : page.optJSONArray("sessions");
+            if (sessions != null) {
+                for (int i = 0; i < sessions.length(); i++) {
+                    JSONObject row = sessions.optJSONObject(i);
+                    if (id.equals(text(row, "session_id"))) { openChat(row); return; }
+                }
+                if (scope.equals("live")) { resolveTarget(id, "stored"); return; }
+                target = ""; // Never resume an unlisted ID or fall back to another chat.
+            }
+            setBusy(false, R.string.rpc_failed);
+        });
+    }
+
+    private void previews(String scope, JSONArray page, Map<String, JSONObject> missing) {
+        var wanted = new java.util.HashSet<String>();
+        for (int i = 0; i < page.length(); i++) {
+            JSONObject row = page.optJSONObject(i);
+            String id = text(row, "session_id");
+            if (row != null && row.optInt("message_count", 0) > 0 && missing.containsKey(id)) wanted.add(id);
+        }
+        if (wanted.isEmpty() || history == null || !connected) return;
+        var adapter = (BaseAdapter)history.getAdapter();
+        gateway.rpc("session.list", fields("scope", scope, "limit", 80, "picker", true), result -> {
+            if (history == null || history.getAdapter() != adapter || result == null) return;
+            JSONArray details = result.optJSONArray("sessions");
+            if (details == null) return;
+            for (int i = 0; i < details.length(); i++) {
+                JSONObject detail = details.optJSONObject(i);
+                String id = text(detail, "session_id"), preview = text(detail, "preview");
+                if (!wanted.contains(id) || preview.isEmpty()) continue;
+                JSONObject row = missing.remove(id); // First nonempty preview wins across scopes.
+                if (row == null) continue;
+                try { row.put("preview", preview); }
+                catch (org.json.JSONException ignored) { /* Keep the compact row. */ }
+            }
+            adapter.notifyDataSetChanged();
+        });
     }
 
     private String title(JSONObject row) {
@@ -253,7 +311,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     private void openChat(JSONObject row) {
         if (busy || !connected || room != null) return;
-        setBusy(true, R.string.loading);
+        setBusy(true, R.string.opening_chat);
         String id = text(row, "session_id");
         openingId = id;
         openingEvents.clear();
@@ -282,7 +340,9 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             target = "";
             history = null;
             status = null;
-            room = new Room(this, gateway::rpc, () -> gateway.connect(null, null), snapshot, title(row));
+            // The first transcript send can synchronously call disconnected().
+            room = new Room(this, gateway::rpc, () -> gateway.connect(null, null), text(snapshot, "session_id"), title(row));
+            room.apply(snapshot);
             long watermark = snapshot.optLong("last_sequence", -1);
             String epoch = text(snapshot, "replay_epoch");
             for (JSONObject early : openingEvents) {

@@ -26,9 +26,11 @@ final class Room {
     private String subscription;
     private final ListView messages;
     private final EditText draft;
-    private final TextView send, refresh, status;
+    private final TextView send, refresh, status, older;
     private final Transcript transcript = new Transcript();
     private final StringBuilder stream = new StringBuilder();
+    private record Delta(long seq, String epoch, String text) {}
+    private final List<Delta> refreshDeltas = new ArrayList<>();
     private boolean online = true, attached, running, loading, submitting, dirty, left;
     private boolean failed, uncertain, waiting;
     private long failedSequence = -2;
@@ -43,15 +45,25 @@ final class Room {
     private String epoch;
 
     Room(ChatActivity activity, Rpc rpc, Runnable reconnect, JSONObject snapshot, String title) {
+        this(activity, rpc, reconnect, text(snapshot, "session_id"), title);
+        apply(snapshot);
+    }
+
+    Room(ChatActivity activity, Rpc rpc, Runnable reconnect, String id, String title) {
         this.activity = activity;
         this.rpc = rpc;
         this.reconnect = reconnect;
-        id = text(snapshot, "session_id");
+        this.id = id;
         activity.setContentView(R.layout.thread);
         messages = activity.findViewById(R.id.messages);
         messages.setAdapter(transcript);
         draft = activity.findViewById(R.id.draft);
         send = activity.findViewById(R.id.send);
+        older = activity.findViewById(R.id.older);
+        older.setOnClickListener(v -> {
+            if (!attached || !online || paging || loading || cursor.isEmpty()) return;
+            fetchPage(null, cursor, TOOL_ONLY_SKIPS);
+        });
         refresh = activity.findViewById(R.id.refresh);
         status = activity.findViewById(R.id.status);
         ((TextView)activity.findViewById(R.id.heading)).setText(title);
@@ -63,10 +75,71 @@ final class Room {
         reviewButton = activity.findViewById(R.id.review);
         reviewButton.setOnClickListener(v -> review());
         send.setOnClickListener(v -> submit());
-        apply(snapshot);
     }
 
-    static JSONObject resume(String id) { return fields("session_id", id, "display_projection", true); }
+    // Request state and a subscription without also transferring model and display histories.
+    static JSONObject resume(String id) { return fields("session_id", id, "omit_messages", true); }
+
+    // Small pages: the phone's downlink is slow, so 8 rows keep the first screen near 5 s.
+    private static final int PAGE_ROWS = 8;
+    // Extra automatic older reads past tool-only pages before the thread is shown.
+    private static final int TOOL_ONLY_SKIPS = 2;
+    private int pageGeneration;
+    private boolean paging;
+    private String cursor = "";
+
+    private void latest(JSONObject snap) {
+        loading = true;
+        loseSubscription();
+        subscription = text(snap, "subscription_id");
+        controls(R.string.history_wait);
+        fetchPage(snap, "", TOOL_ONLY_SKIPS);
+    }
+
+    // A snapshot opens/replaces the newest page; a manual read only prepends older rows.
+    private void fetchPage(JSONObject snap, String before, int skips) {
+        int request = ++pageGeneration;
+        paging = true;
+        older.setEnabled(false);
+        JSONObject params = fields("session_id", id, "order", "latest", "limit", PAGE_ROWS,
+                "cursor", before.isEmpty() ? null : before);
+        rpc.call("session.transcript", params, page -> {
+            if (request != pageGeneration || left || !online) return;
+            paging = false;
+            boolean initial = snap != null;
+            if (initial && dirty) { loading = false; sync(); return; }
+            JSONArray rows = page == null ? null : page.optJSONArray("rows");
+            // Only a manual older-page read may restart from the latest snapshot. A reset
+            // during its automatic tool-row skip would otherwise restart the same read forever.
+            boolean reset = !before.isEmpty() && page != null && page.optBoolean("reset");
+            if (rows == null || !id.equals(text(page, "session_id")) || (initial && reset)) {
+                if (initial) { loading = false; refreshDeltas.clear(); }
+                controls(R.string.rpc_failed);
+                return;
+            }
+            if (reset) { sync(); return; }
+            String next = text(page, "next_cursor");
+            List<Message> visible = renderRows(rows);
+            // Don't mistake a page of tool traces for an empty conversation. Bound automatic reads.
+            if (visible.isEmpty() && !next.isEmpty() && !next.equals(before) && skips > 0) {
+                fetchPage(snap, next, skips - 1);
+                return;
+            }
+            cursor = next.equals(before) ? "" : next;
+            if (initial) {
+                loading = false;
+                apply(snap, visible);
+            } else {
+                int first = messages.getFirstVisiblePosition();
+                View anchor = messages.getChildAt(0);
+                int y = anchor == null ? 0 : anchor.getTop() - messages.getPaddingTop();
+                transcript.rows.addAll(0, visible);
+                transcript.notifyDataSetChanged();
+                if (anchor != null) messages.setSelectionFromTop(first + visible.size(), y);
+                controls(0);
+            }
+        });
+    }
 
     static boolean valid(JSONObject snapshot, String expected) {
         String actual = text(snapshot, "session_id");
@@ -80,28 +153,51 @@ final class Room {
         activity.stopViewing(id);
     }
 
-    private void apply(JSONObject snap) {
+    void apply(JSONObject snap) {
         if (!valid(snap, id)) { loseSubscription(); controls(R.string.rpc_failed); return; }
-        attached = true;
-        activity.viewing(id);
-        subscription = text(snap, "subscription_id");
-        sequence = snap.optLong("last_sequence", -1);
+        // Advance the replay watermark now, but keep the visible reply until history arrives.
         epoch = text(snap, "replay_epoch");
-        running = snap.optBoolean("running") || snap.optJSONArray("pending") != null && snap.optJSONArray("pending").length() > 0;
-        long snapSeq = snap.optLong("last_sequence", -1);
-        if (running || snapSeq != failedSequence) { failed = false; failedSequence = -2; }
-        stream.setLength(0);
-        transcript.rows.clear();
+        sequence = snap.optLong("last_sequence", -1);
+        refreshDeltas.removeIf(delta -> {
+            if (delta.seq < 0) return false;
+            if (!epoch.equals(delta.epoch) || delta.seq <= sequence) return true;
+            sequence = delta.seq;
+            return false;
+        });
+        if (snap.optBoolean("messages_omitted")) {
+            latest(snap);
+            return;
+        }
         JSONArray rows = snap.optJSONArray("display_messages");
-        if (rows == null) rows = snap.optJSONArray("messages");
+        cursor = "";
+        apply(snap, renderRows(rows != null ? rows : snap.optJSONArray("messages")));
+    }
+
+    private List<Message> renderRows(JSONArray rows) {
+        List<Message> visible = new ArrayList<>();
         if (rows != null) for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             String role = text(row, "role");
             if ((!role.equals("user") && !role.equals("assistant")) || "hidden".equals(text(row, "display_kind"))) continue;
             String body = text(row, "text");
             if (body.isEmpty()) body = text(row, "content");
-            if (!body.trim().isEmpty()) transcript.render(role.equals("user"), body);
+            if (!body.trim().isEmpty()) render(visible, role.equals("user"), body);
         }
+        return visible;
+    }
+
+    private void apply(JSONObject snap, List<Message> visible) {
+        attached = true;
+        activity.viewing(id);
+        subscription = text(snap, "subscription_id");
+        running = snap.optBoolean("running") || snap.optJSONArray("pending") != null && snap.optJSONArray("pending").length() > 0;
+        long snapSeq = snap.optLong("last_sequence", -1);
+        if (running || snapSeq != failedSequence) { failed = false; failedSequence = -2; }
+        stream.setLength(0);
+        for (Delta delta : refreshDeltas) stream.append(delta.text);
+        refreshDeltas.clear();
+        transcript.rows.clear();
+        transcript.rows.addAll(visible);
         JSONArray prompts = snap.optJSONArray("prompts");
         waiting = prompts.length() > 0;
         String previous = prompt;
@@ -181,6 +277,8 @@ final class Room {
 
     private void controls(int info) {
         boolean idle = !loading && !submitting;
+        older.setVisibility(cursor.isEmpty() ? View.GONE : View.VISIBLE);
+        older.setEnabled(online && attached && idle && !paging);
         reviewButton.setVisibility(approval == null ? View.GONE : View.VISIBLE);
         reviewButton.setEnabled(approval != null && idle && online && attached);
         boolean question = !prompt.isEmpty();
@@ -197,7 +295,7 @@ final class Room {
             else if (waiting && !question) info = R.string.waiting;
             else if (failed) info = R.string.turn_failed;
             else if (running && !question) info = R.string.active;
-            else if (transcript.getCount() == 0) info = R.string.empty_thread;
+            else if (transcript.getCount() == 0) info = cursor.isEmpty() ? R.string.empty_thread : R.string.no_recent;
         }
         status.setText(info == 0 ? "" : activity.getString(info));
         status.setVisibility(info == 0 ? View.GONE : View.VISIBLE);
@@ -240,8 +338,11 @@ final class Room {
         closeReview();
         if (loading || submitting) { dirty = true; return; }
         dirty = false;
+        pageGeneration++; // A pending older page belongs to the previous snapshot.
+        paging = false;
         loading = true;
-        controls(R.string.loading);
+        refreshDeltas.clear();
+        controls(R.string.sync_chat);
         rpc.call("session.resume", resume(id), snap -> {
             loading = false;
             if (left) {
@@ -272,12 +373,15 @@ final class Room {
         switch (type) {
             case "message.start" -> {
                 failed = false;
-                if (!running && !submitting) sync();
+                // While loading, running still describes the previous turn, not the pending snapshot.
+                if (loading || (!running && !submitting)) sync();
             }
             case "message.delta" -> {
                 String part = text(payload, "text");
                 if (part.isEmpty() || stream.length() > 128000) return;
                 boolean follow = !messages.canScrollVertically(1);
+                if (loading)
+                    refreshDeltas.add(new Delta(seq, text(event, "replay_epoch"), part));
                 stream.append(part);
                 transcript.notifyDataSetChanged();
                 if (follow) messages.setSelection(transcript.getCount() - 1);
@@ -301,9 +405,11 @@ final class Room {
     }
 
     void offline(int reason) {
+        pageGeneration++;
         closeReview();
         if (submitting) uncertain = true;
         loseSubscription();
+        refreshDeltas.clear();
         online = submitting = loading = dirty = false;
         controls(uncertain ? R.string.unknown_result : reason);
     }
@@ -316,7 +422,7 @@ final class Room {
 
     String id() { return id; }
     boolean attached() { return attached; }
-    boolean editing() { return submitting || loading || draft.length() > 0 || !messageDraft.isEmpty(); }
+    boolean editing() { return submitting || draft.length() > 0 || !messageDraft.isEmpty(); }
     void reload() { if (online) sync(); else reconnect.run(); }
 
     boolean leave() {
@@ -330,22 +436,23 @@ final class Room {
     }
 
     private record Message(boolean mine, String body, boolean image) {}
+    private static void render(List<Message> rows, boolean mine, String body) {
+        if (mine) { rows.add(new Message(true, body, false)); return; }
+        var markers = ReplyImage.MARKER.matcher(body);
+        int start = 0;
+        while (markers.find()) {
+            String before = body.substring(start, markers.start()).trim();
+            if (!before.isEmpty()) rows.add(new Message(false, before, false));
+            rows.add(new Message(false, markers.group(1), true));
+            start = markers.end();
+        }
+        String after = body.substring(start).trim();
+        if (!after.isEmpty()) rows.add(new Message(false, after, false));
+    }
+
     private final class Transcript extends BaseAdapter {
         private final List<Message> rows = new ArrayList<>();
         void add(boolean mine, String body) { rows.add(new Message(mine, body, false)); }
-        void render(boolean mine, String body) {
-            if (mine) { add(true, body); return; }
-            var markers = ReplyImage.MARKER.matcher(body);
-            int start = 0;
-            while (markers.find()) {
-                String before = body.substring(start, markers.start()).trim();
-                if (!before.isEmpty()) add(false, before);
-                rows.add(new Message(false, markers.group(1), true));
-                start = markers.end();
-            }
-            String after = body.substring(start).trim();
-            if (!after.isEmpty()) add(false, after);
-        }
         public int getCount() { return rows.size() + (stream.length() == 0 ? 0 : 1); }
         public Message getItem(int i) { return i < rows.size() ? rows.get(i) : new Message(false, stream.toString(), false); }
         public long getItemId(int i) { return i; }

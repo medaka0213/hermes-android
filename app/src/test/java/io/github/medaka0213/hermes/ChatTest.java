@@ -56,6 +56,7 @@ public class ChatTest {
     private static final class ChatSocket implements WebSocket {
         final Gateway gateway;
         final ArrayDeque<JSONObject> requests = new ArrayDeque<>();
+        boolean rejectTranscript;
 
         ChatSocket(ChatActivity activity) throws Exception {
             gateway = ReflectionHelpers.getField(activity, "gateway");
@@ -66,8 +67,12 @@ public class ChatTest {
         }
 
         @Override public boolean send(String frame) {
-            try { requests.add(new JSONObject(frame)); return true; }
-            catch (org.json.JSONException e) { throw new AssertionError(e); }
+            try {
+                JSONObject request = new JSONObject(frame);
+                if (rejectTranscript && "session.transcript".equals(request.optString("method"))) return false;
+                requests.add(request);
+                return true;
+            } catch (org.json.JSONException e) { throw new AssertionError(e); }
         }
         @Override public boolean send(okio.ByteString bytes) { throw new AssertionError(); }
         @Override public okhttp3.Request request() { throw new AssertionError(); }
@@ -86,9 +91,364 @@ public class ChatTest {
         }
 
         void list() throws Exception {
-            reply("session.list", fields("sessions", new JSONArray().put(fields("session_id", "A", "title", "First"))
+            JSONObject live = reply("session.list", fields("sessions", new JSONArray().put(fields("session_id", "A", "title", "First"))
                     .put(fields("session_id", "B", "title", "Second"))));
-            reply("session.list", fields("sessions", new JSONArray()));
+            assertFalse(live.optBoolean("picker"));
+            assertTrue(live.optInt("limit") <= 80);
+            JSONObject stored = reply("session.list", fields("sessions", new JSONArray()));
+            assertFalse(stored.optBoolean("picker"));
+        }
+
+        void lookup(String scope, JSONArray sessions) throws Exception {
+            var params = reply("session.list", fields("sessions", sessions));
+            assertEquals(scope, params.getString("scope"));
+            assertEquals(200, params.getInt("limit"));
+            assertFalse(params.optBoolean("picker"));
+        }
+    }
+
+    @Test public void selectingAnExistingChatAttachesWithoutFullHistoryAndPagesLatestFirst() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            ChatActivity a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.list();
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            var params = socket.reply("session.resume", snapshot("A").put("messages_omitted", true));
+            assertTrue("Do not request the full transcript", params.optBoolean("omit_messages"));
+            assertFalse(params.optBoolean("display_projection"));
+            assertNotNull(a.findViewById(R.id.messages));
+            assertNull(app.visibleChat);
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+            var page = socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()
+                    .put(fields("role", "user", "text", "Question"))
+                    .put(fields("role", "assistant", "text", "Answer")), "next_cursor", "older"));
+            assertEquals("A", page.getString("session_id"));
+            assertEquals("latest", page.getString("order"));
+            assertEquals(8, page.getInt("limit"));
+            assertFalse(page.has("cursor"));
+            var list = (android.widget.ListView)a.findViewById(R.id.messages);
+            assertEquals(2, list.getCount());
+            assertEquals("A", app.visibleChat);
+            assertTrue(a.findViewById(R.id.send).isEnabled());
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(65));
+            assertEquals(2, list.getCount());
+            assertEquals(0, ((TextView)a.findViewById(R.id.status)).length());
+        }
+    }
+
+    @Test public void synchronousFirstTranscriptSendFailureLeavesTheSameRoomReadyToReconnect() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            a.onNewIntent(tap(app, "B"));
+            socket.list();
+            socket.rejectTranscript = true;
+            var snap = snapshot("B").put("messages_omitted", true);
+            socket.reply("session.resume", snap);
+            assertNotNull(a.findViewById(R.id.messages));
+            assertNull(app.visibleChat);
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+            TextView retry = a.findViewById(R.id.refresh);
+            assertTrue(retry.isEnabled());
+            assertEquals(a.getString(R.string.reconnect), retry.getText().toString());
+            retry.performClick();
+            var reconnect = new ChatSocket(a);
+            assertEquals("B", reconnect.reply("session.resume", snap).getString("session_id"));
+            reconnect.reply("session.transcript", fields("session_id", "B", "rows", new JSONArray()));
+            assertEquals("B", app.visibleChat);
+            assertTrue(a.findViewById(R.id.send).isEnabled());
+        }
+    }
+
+    @Test public void pagePastToolOnlyRowsAndPrependOlderMessagesWithoutReplacingDraft() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.list();
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A").put("messages_omitted", true));
+            var head = socket.reply("session.transcript", toolOnly("more"));
+            assertEquals(8, head.getInt("limit"));
+            assertFalse(head.has("cursor"));
+            var skip = socket.reply("session.transcript", toolOnly("more2"));
+            assertEquals("more", skip.getString("cursor"));
+            var page = socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()
+                    .put(fields("role", "assistant", "text", "Latest")), "next_cursor", "previous"));
+            assertEquals("more2", page.getString("cursor"));
+            assertEquals(8, page.getInt("limit"));
+            assertEquals("latest", page.getString("order"));
+            EditText draft = a.findViewById(R.id.draft);
+            draft.setText("kept");
+            var more = a.findViewById(R.id.older);
+            assertTrue(more.isShown());
+            more.performClick();
+            more.performClick();
+            page = socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()
+                    .put(fields("role", "user", "text", "Previous"))));
+            assertEquals("previous", page.getString("cursor"));
+            assertEquals(8, page.getInt("limit"));
+            assertEquals("latest", page.getString("order"));
+            assertTrue(socket.requests.isEmpty());
+            assertFalse(more.isShown());
+            var list = (android.widget.ListView)a.findViewById(R.id.messages);
+            assertEquals(2, list.getCount());
+            var first = list.getAdapter().getView(0, null, list);
+            assertEquals("Previous", ((TextView)first.findViewById(R.id.content)).getText().toString());
+            assertEquals("kept", draft.getText().toString());
+        }
+    }
+
+    private static JSONObject toolOnly(String next) {
+        return fields("session_id", "A", "rows", new JSONArray().put(fields("role", "tool", "text", "result")),
+                "next_cursor", next);
+    }
+
+    @Test public void aThirdToolOnlyPageStopsAtTheOlderButtonWhichSkipsTwoPagesToo() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.list();
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A").put("messages_omitted", true));
+            String used = "";
+            for (String next : List.of("c1", "c2", "c3")) {
+                var params = socket.reply("session.transcript", toolOnly(next));
+                assertEquals(8, params.getInt("limit"));
+                assertEquals("latest", params.getString("order"));
+                assertEquals(used, params.optString("cursor"));
+                used = next;
+            }
+            assertTrue("Two automatic extra reads, no more", socket.requests.isEmpty());
+            var more = a.findViewById(R.id.older);
+            assertTrue(more.isShown());
+            assertTrue(more.isEnabled());
+            assertTrue(a.findViewById(R.id.send).isEnabled());
+            assertEquals("A", app.visibleChat);
+            assertEquals(a.getString(R.string.no_recent), ((TextView)a.findViewById(R.id.status)).getText().toString());
+            more.performClick();
+            assertEquals("c3", socket.reply("session.transcript", toolOnly("c4")).getString("cursor"));
+            assertEquals("c4", socket.reply("session.transcript", toolOnly("c5")).getString("cursor"));
+            var last = socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()
+                    .put(fields("role", "assistant", "text", "Found")), "next_cursor", "c6"));
+            assertEquals("c5", last.getString("cursor"));
+            assertEquals(8, last.getInt("limit"));
+            assertTrue(socket.requests.isEmpty());
+            assertEquals(1, ((android.widget.ListView)a.findViewById(R.id.messages)).getCount());
+            assertTrue(more.isShown());
+            assertTrue(a.findViewById(R.id.send).isEnabled());
+        }
+    }
+
+    @Test public void resetAfterToolOnlyPageStopsAtManualRetryAndKeepsTheAlertUnread() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            new ChatAlerts(app, app.access.binding()).event(fields("type", "message.complete", "session_id", "A",
+                    "payload", fields("status", "complete", "admission_id", "not-read")));
+            a.onNewIntent(tap(app, "A"));
+            socket.list();
+            var snap = snapshot("A").put("messages_omitted", true);
+            socket.reply("session.resume", snap);
+            socket.reply("session.transcript", toolOnly("more"));
+            socket.reply("session.transcript", toolOnly("more2"));
+            var skip = socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray(), "reset", true));
+            assertEquals("more2", skip.getString("cursor"));
+            assertTrue("Must not restart the resume/skip/reset cycle", socket.requests.isEmpty());
+            screen.pause().resume();
+            assertNull(app.visibleChat);
+            assertEquals(1, app.notifications.getActiveNotifications().length);
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+            assertEquals(a.getString(R.string.rpc_failed), ((TextView)a.findViewById(R.id.status)).getText().toString());
+            assertTrue(a.findViewById(R.id.refresh).isEnabled());
+            a.findViewById(R.id.refresh).performClick();
+            socket.reply("session.resume", snap);
+            var retry = socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()
+                    .put(fields("role", "assistant", "text", "Answer"))));
+            assertFalse(retry.has("cursor"));
+            assertEquals("A", app.visibleChat);
+            assertEquals(0, app.notifications.getActiveNotifications().length);
+            assertTrue(a.findViewById(R.id.send).isEnabled());
+        }
+    }
+
+    @Test public void untitledLiveRowsGetPreviewsWithoutBlockingTheListOrChangingOrder() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            JSONArray live = new JSONArray().put(fields("session_id", "A", "message_count", 3))
+                    .put(fields("session_id", "B", "title", "Second"));
+            assertFalse(socket.reply("session.list", fields("sessions", live)).optBoolean("picker"));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+            var list = (android.widget.ListView)a.findViewById(R.id.history);
+            assertTrue(list.isEnabled());
+            assertTrue(a.findViewById(R.id.refresh).isEnabled());
+            var extra = socket.reply("session.list", fields("sessions", new JSONArray()
+                    .put(fields("session_id", "B", "preview", "Unrelated"))
+                    .put(fields("session_id", "A", "preview", "First question"))));
+            assertTrue(extra.getBoolean("picker"));
+            assertEquals("live", extra.getString("scope"));
+            assertTrue(extra.getInt("limit") <= 80);
+            var first = list.getAdapter().getView(0, null, list);
+            assertEquals("First question", ((TextView)first.findViewById(R.id.name)).getText().toString());
+            assertTrue(socket.requests.isEmpty());
+        }
+    }
+
+    @Test public void storedPreviewsFillOnlyMissingLabelsOnTheMergedRows() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            var live = new JSONArray().put(fields("session_id", "A", "message_count", 3))
+                    .put(fields("session_id", "B", "message_count", 1))
+                    .put(fields("session_id", "C", "title", "Named"))
+                    .put(fields("session_id", "D", "preview", "Already visible"));
+            var stored = new JSONArray();
+            for (String id : List.of("D", "C", "B", "A")) stored.put(fields("session_id", id, "message_count", 1));
+            socket.reply("session.list", fields("sessions", live));
+            socket.reply("session.list", fields("sessions", stored));
+            var list = (android.widget.ListView)a.findViewById(R.id.history);
+            assertTrue(list.isEnabled());
+            assertEquals(4, list.getCount());
+            var first = socket.reply("session.list", fields("sessions", new JSONArray()
+                    .put(fields("session_id", "B", "preview", "Live question"))));
+            assertEquals("live", first.getString("scope"));
+            assertTrue(first.getBoolean("picker"));
+            assertTrue(a.findViewById(R.id.refresh).isEnabled());
+            var second = socket.reply("session.list", fields("sessions", new JSONArray()
+                    .put(fields("session_id", "A2", "id", "A", "preview", "Wrong ID"))
+                    .put(fields("session_id", "D", "preview", "Older preview"))
+                    .put(fields("session_id", "C", "preview", "Not a title"))
+                    .put(fields("session_id", "B", "preview", "Older question"))
+                    .put(fields("session_id", "A", "preview", "Stored question"))));
+            assertEquals("stored", second.getString("scope"));
+            assertTrue(second.getBoolean("picker"));
+            var labels = List.of("Stored question", "Live question", "Named", "Already visible");
+            assertEquals(labels.size(), list.getCount());
+            for (int i = 0; i < labels.size(); i++) {
+                var row = list.getAdapter().getView(i, null, list);
+                assertEquals(labels.get(i), ((TextView)row.findViewById(R.id.name)).getText().toString());
+            }
+            assertFalse(((JSONObject)list.getItemAtPosition(2)).has("preview"));
+            assertTrue(socket.requests.isEmpty());
+        }
+    }
+
+    @Test public void firstListTimeoutStopsImmediatelyAndNamesTheStage() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            assertTrue(((TextView)a.findViewById(R.id.status)).getText().toString().contains("一覧"));
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(31));
+            assertTrue(a.findViewById(R.id.refresh).isEnabled());
+            assertEquals(1, socket.requests.size());
+            assertEquals(a.getString(R.string.refresh), ((TextView)a.findViewById(R.id.refresh)).getText().toString());
+        }
+    }
+
+    @Test public void streamingBetweenAttachAndTranscriptDoesNotDisappearOnPageArrival() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.list();
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A").put("running", true).put("messages_omitted", true)
+                    .put("last_sequence", 5).put("replay_epoch", "epoch"));
+            var chunk = fields("type", "message.delta", "session_id", "A", "seq", 6, "replay_epoch", "epoch",
+                    "payload", fields("text", "hello"));
+            a.event(chunk);
+            socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()
+                    .put(fields("role", "user", "text", "Question"))));
+            var list = (android.widget.ListView)a.findViewById(R.id.messages);
+            assertEquals("The first delta must survive the page itself", 2, list.getCount());
+            a.event(chunk);
+            assertEquals(2, list.getCount());
+            var tail = list.getAdapter().getView(1, null, list);
+            assertEquals("hello", ((TextView)tail.findViewById(R.id.content)).getText().toString());
+        }
+    }
+
+    @Test public void refreshKeepsDeltasNewerThanResumeAndIgnoresDuplicates() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.list();
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A").put("running", true)
+                    .put("last_sequence", 3).put("replay_epoch", "epoch"));
+            a.findViewById(R.id.refresh).performClick();
+            var chunk = fields("type", "message.delta", "session_id", "A", "seq", 5,
+                    "replay_epoch", "epoch", "payload", fields("text", "newer"));
+            a.event(fields("type", "message.delta", "session_id", "A", "seq", 4,
+                    "replay_epoch", "epoch", "payload", fields("text", "covered")));
+            a.event(chunk);
+            socket.reply("session.resume", snapshot("A").put("running", true).put("messages_omitted", true)
+                    .put("last_sequence", 4).put("replay_epoch", "epoch"));
+            socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()
+                    .put(fields("role", "assistant", "text", "covered"))));
+            var list = (android.widget.ListView)a.findViewById(R.id.messages);
+            assertEquals(2, list.getCount());
+            a.event(chunk);
+            var tail = list.getAdapter().getView(1, null, list);
+            assertEquals("newer", ((TextView)tail.findViewById(R.id.content)).getText().toString());
+        }
+    }
+
+    @Test public void historyTimeoutAndLateReplyLeaveThePartialAnswerOnScreen() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            a.onNewIntent(tap(app, "A"));
+            socket.list();
+            var snap = snapshot("A").put("running", true).put("last_sequence", 1).put("replay_epoch", "epoch");
+            socket.reply("session.resume", snap);
+            a.event(fields("type", "message.delta", "session_id", "A", "seq", 2, "replay_epoch", "epoch",
+                    "payload", fields("text", "Partial")));
+            a.findViewById(R.id.refresh).performClick();
+            socket.reply("session.resume", snap.put("messages_omitted", true).put("last_sequence", 2));
+            a.event(fields("type", "message.delta", "session_id", "A", "seq", 3, "replay_epoch", "epoch",
+                    "payload", fields("text", " answer")));
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(31));
+            socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()));
+            var list = (android.widget.ListView)a.findViewById(R.id.messages);
+            assertEquals(1, list.getCount());
+            var row = list.getAdapter().getView(0, null, list);
+            assertEquals("Partial answer", ((TextView)row.findViewById(R.id.content)).getText().toString());
+            assertTrue(a.findViewById(R.id.refresh).isEnabled());
+            assertNull(app.visibleChat);
+        }
+    }
+
+    @Test public void aLatePageAfterTheDeadlineCannotMarkAnUnseenRoomRead() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.list();
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A").put("messages_omitted", true));
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(31));
+            socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()));
+            assertNull(app.visibleChat);
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+            assertTrue(a.findViewById(R.id.refresh).isEnabled());
+            assertEquals(a.getString(R.string.refresh), ((TextView)a.findViewById(R.id.refresh)).getText().toString());
+            a.findViewById(R.id.refresh).performClick();
+            var params = socket.reply("session.resume", snapshot("A").put("messages_omitted", true));
+            assertTrue(params.optBoolean("omit_messages"));
+            socket.reply("session.transcript", fields("session_id", "B", "rows", new JSONArray()));
+            assertNull(app.visibleChat);
+            assertFalse(a.findViewById(R.id.send).isEnabled());
         }
     }
 
@@ -235,6 +595,129 @@ public class ChatTest {
             assertEquals("A", app.visibleChat);
             assertEquals("unsent", draft.getText().toString());
             assertTrue(socket.requests.isEmpty());
+        }
+    }
+
+    @Test public void tapAndRecreationResolveLastWatchedChatWithoutBlockingTheCompactList() throws Exception {
+        resolveLastChat("live");
+    }
+
+    @Test public void tapAndRecreationResolveThe200thStoredOnlyChat() throws Exception {
+        resolveLastChat("stored");
+    }
+
+    private void resolveLastChat(String scope) throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            String id = scope + "-200";
+            screen.get().onNewIntent(tap(app, id));
+            JSONArray compact = new JSONArray(), full = new JSONArray();
+            for (int i = 1; i <= 200; i++) {
+                JSONObject row = fields("session_id", scope + "-" + i, "title", "Chat " + i);
+                if (i <= 80) compact.put(row);
+                full.put(row);
+            }
+            for (int attempt = 0; attempt < 2; attempt++) {
+                if (attempt == 1) screen.recreate();
+                var a = screen.get();
+                var socket = new ChatSocket(a);
+                for (String source : List.of("live", "stored")) {
+                    var page = socket.reply("session.list", fields("sessions", scope.equals(source) ? compact : new JSONArray()));
+                    assertEquals(source, page.getString("scope"));
+                    assertEquals(80, page.getInt("limit"));
+                    assertFalse(page.optBoolean("picker"));
+                }
+                if (scope.equals("stored")) socket.lookup("live", new JSONArray());
+                var list = (android.widget.ListView)a.findViewById(R.id.history);
+                assertEquals(80, list.getCount());
+                assertTrue(list.isEnabled());
+                assertTrue(a.findViewById(R.id.refresh).isEnabled());
+                socket.lookup(scope, full);
+                assertEquals(id, socket.reply("session.resume", snapshot(id)).getString("session_id"));
+                assertEquals(id, app.visibleChat);
+                assertTrue(socket.requests.isEmpty());
+            }
+        }
+    }
+
+    @Test public void lateWatchedLookupCannotSupersedeANewerTap() throws Exception {
+        lateLookupAfterNewTap("live");
+    }
+
+    @Test public void lateStoredLookupCannotSupersedeANewerTap() throws Exception {
+        lateLookupAfterNewTap("stored");
+    }
+
+    private void lateLookupAfterNewTap(String scope) throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            a.onNewIntent(tap(app, "C"));
+            socket.list();
+            if (scope.equals("stored")) socket.lookup("live", new JSONArray());
+            a.onNewIntent(tap(app, "B"));
+            socket.lookup(scope, new JSONArray().put(fields("session_id", "C")));
+            socket.list();
+            assertEquals("B", socket.reply("session.resume", snapshot("B")).getString("session_id"));
+            assertEquals("B", app.visibleChat);
+            assertTrue(socket.requests.isEmpty());
+        }
+    }
+
+    @Test public void watchedLookupNeverResumesAnUnlistedIdOrAnotherAccount() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            a.onNewIntent(tap(app, "C"));
+            socket.list();
+            var unrelated = new JSONArray().put(fields("session_id", "C2", "id", "C"));
+            socket.lookup("live", unrelated);
+            socket.lookup("stored", unrelated);
+            assertTrue(socket.requests.isEmpty());
+            assertTrue(a.findViewById(R.id.history).isEnabled());
+            assertEquals(a.getString(R.string.rpc_failed), ((TextView)a.findViewById(R.id.status)).getText().toString());
+            assertNull(app.visibleChat);
+            a.onNewIntent(tap(app, "C"));
+            socket.list();
+            app.signOut();
+            socket.lookup("live", new JSONArray().put(fields("session_id", "C")));
+            assertTrue(socket.requests.isEmpty());
+            assertNull(app.visibleChat);
+        }
+    }
+
+    @Test public void storedLookupCannotResumeAfterSignOut() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            a.onNewIntent(tap(app, "C"));
+            socket.list();
+            socket.lookup("live", new JSONArray());
+            app.signOut();
+            socket.lookup("stored", new JSONArray().put(fields("session_id", "C")));
+            assertTrue(socket.requests.isEmpty());
+            assertNull(app.visibleChat);
+        }
+    }
+
+    @Test public void newerTapWhileHistoryIsLoadingDoesNotMarkFirstChatRead() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            var a = screen.get();
+            var socket = new ChatSocket(a);
+            a.onNewIntent(tap(app, "A"));
+            socket.list();
+            socket.reply("session.resume", snapshot("A").put("messages_omitted", true));
+            a.onNewIntent(tap(app, "B"));
+            socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()));
+            assertNull(app.visibleChat);
+            assertEquals("sub-A", socket.reply("session.detach", fields()).getString("subscription_id"));
+            socket.list();
+            assertEquals("B", socket.reply("session.resume", snapshot("B")).getString("session_id"));
+            assertEquals("B", app.visibleChat);
         }
     }
 

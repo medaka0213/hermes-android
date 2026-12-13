@@ -50,7 +50,13 @@
     <string name="refresh">更新</string>
     <string name="sign_out">ログアウト</string>
     <string name="empty_list">会話はまだありません。上のボタンから新しい会話を始められます。</string>
-    <string name="loading">読み込み中…</string>
+    <string name="loading">チャットに接続中…</string>
+    <string name="loading_list">会話一覧を取得中…</string>
+    <string name="opening_chat">会話を開いています…</string>
+    <string name="sync_chat">会話の状態を確認中…</string>
+    <string name="older">以前のメッセージを表示</string>
+    <string name="no_recent">この範囲に表示できるメッセージはありません。</string>
+    <string name="history_wait">最新のメッセージを取得中…</string>
     <string name="reconnect">再接続</string>
     <string name="rpc_failed">会話を取得できませんでした。更新するか、別の会話を選んでください。</string>
     <string name="untitled">無題の会話</string>

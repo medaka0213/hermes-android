@@ -144,6 +144,170 @@ public class RoomTest {
         }
     }
 
+    private JSONObject delta(int seq, String part) {
+        return fields("type", "message.delta", "session_id", "A", "seq", seq, "replay_epoch", "epoch",
+                "payload", fields("text", part));
+    }
+
+    private String body(ListView messages, int index) {
+        var row = messages.getAdapter().getView(index, null, messages);
+        return ((TextView)row.findViewById(R.id.content)).getText().toString();
+    }
+
+    @Test public void partialReplyStaysVisibleUntilHistoryReplacesItWithOnlyNewerDeltas() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            var a = screen.get();
+            var snap = snapshot().put("running", true).put("replay_epoch", "epoch").put("last_sequence", 1);
+            Room room = new Room(a, recorder, () -> {}, snap, "Chat");
+            ListView messages = a.findViewById(R.id.messages);
+            room.event(delta(2, "Partial"));
+            room.reload();
+            room.event(delta(3, " answer."));
+            room.event(delta(4, " More"));
+            calls.get(0).done().accept(snap.put("messages_omitted", true).put("last_sequence", 3));
+            room.event(delta(4, " More"));
+            room.event(delta(5, " text."));
+            assertEquals("Partial answer. More text.", body(messages, 1));
+            calls.get(1).done().accept(fields("session_id", "A", "rows", new JSONArray()
+                    .put(fields("role", "assistant", "text", "Partial answer."))));
+            room.event(delta(5, " text."));
+            assertEquals(2, messages.getCount());
+            assertEquals("Partial answer.", body(messages, 0));
+            assertEquals(" More text.", body(messages, 1));
+        }
+    }
+
+    @Test public void pcStartDuringHistoryInvalidatesTheIdleSnapshotOnlyOnce() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            var a = screen.get();
+            var active = snapshot().put("running", true).put("replay_epoch", "epoch").put("last_sequence", 1);
+            Room room = new Room(a, recorder, () -> {}, active, "Chat");
+            room.event(fields("type", "message.complete", "session_id", "A", "replay_epoch", "epoch", "seq", 2));
+            assertEquals("session.resume", calls.get(0).method());
+            var idle = snapshot().put("messages_omitted", true).put("replay_epoch", "epoch").put("last_sequence", 2);
+            calls.get(0).done().accept(idle);
+            assertEquals("session.transcript", calls.get(1).method());
+            var start = fields("type", "message.start", "session_id", "A", "replay_epoch", "epoch", "seq", 3);
+            room.event(start);
+            var page = fields("session_id", "A", "rows", new JSONArray());
+            calls.get(1).done().accept(page);
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+            assertEquals("session.resume", calls.get(2).method());
+            calls.get(2).done().accept(active.put("messages_omitted", true).put("last_sequence", 3));
+            room.event(start); // Covered by the replacement snapshot; don't restart the read.
+            assertEquals("session.transcript", calls.get(3).method());
+            calls.get(3).done().accept(page);
+            assertEquals(4, calls.size());
+            assertTrue(room.attached());
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+            assertEquals(a.getString(R.string.active), ((TextView)a.findViewById(R.id.status)).getText().toString());
+        }
+    }
+
+    private JSONObject toolOnly(String next) {
+        return fields("session_id", "A", "rows", new JSONArray().put(fields("role", "tool", "text", "result")),
+                "next_cursor", next);
+    }
+
+    private JSONObject answer(String next) {
+        return fields("session_id", "A", "rows", new JSONArray().put(fields("role", "assistant", "text", "Answer")),
+                "next_cursor", next);
+    }
+
+    private void assertPage(int index, String cursor) {
+        var request = calls.get(index);
+        assertEquals("session.transcript", request.method());
+        assertEquals("A", request.params().optString("session_id"));
+        assertEquals("latest", request.params().optString("order"));
+        assertEquals(8, request.params().optInt("limit"));
+        assertEquals(cursor, request.params().optString("cursor"));
+    }
+
+    @Test public void toolOnlyHeadReadsTwoMoreEightRowPagesThenStopsAtTheOlderButton() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, recorder, () -> {}, snapshot().put("messages_omitted", true), "Chat");
+            assertEquals(1, calls.size());
+            assertPage(0, "");
+            assertFalse(calls.get(0).params().has("cursor"));
+            calls.get(0).done().accept(toolOnly("c1"));
+            assertEquals(2, calls.size());
+            assertPage(1, "c1");
+            calls.get(1).done().accept(toolOnly("c2"));
+            assertEquals(3, calls.size());
+            assertPage(2, "c2");
+            calls.get(2).done().accept(toolOnly("c3"));
+            assertEquals("The third tool-only page must not be skipped", 3, calls.size());
+            assertTrue(room.attached());
+            assertEquals(0, ((ListView)a.findViewById(R.id.messages)).getCount());
+            assertTrue(a.findViewById(R.id.older).isShown());
+            assertTrue(a.findViewById(R.id.older).isEnabled());
+            assertTrue(a.findViewById(R.id.send).isEnabled());
+            assertEquals(a.getString(R.string.no_recent), ((TextView)a.findViewById(R.id.status)).getText().toString());
+            a.findViewById(R.id.older).performClick();
+            assertEquals(4, calls.size());
+            assertPage(3, "c3");
+            calls.get(3).done().accept(toolOnly("c4"));
+            calls.get(4).done().accept(toolOnly("c5"));
+            assertPage(5, "c5");
+            calls.get(5).done().accept(toolOnly("c6"));
+            assertEquals(6, calls.size());
+        }
+    }
+
+    @Test public void aRepeatedCursorEndsTheAutomaticReadsAndHidesTheOlderButton() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            new Room(a, recorder, () -> {}, snapshot().put("messages_omitted", true), "Chat");
+            calls.get(0).done().accept(toolOnly("c1"));
+            assertPage(1, "c1");
+            calls.get(1).done().accept(toolOnly("c1"));
+            assertEquals(2, calls.size());
+            assertFalse(a.findViewById(R.id.older).isShown());
+            assertTrue(a.findViewById(R.id.send).isEnabled());
+        }
+    }
+
+    @Test public void offlineWhileSkippingToolPagesAbandonsTheLateReply() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, recorder, () -> {}, snapshot().put("messages_omitted", true), "Chat");
+            calls.get(0).done().accept(toolOnly("c1"));
+            room.offline(R.string.offline);
+            calls.get(1).done().accept(answer("c2"));
+            assertEquals(2, calls.size());
+            assertEquals(0, ((ListView)a.findViewById(R.id.messages)).getCount());
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+        }
+    }
+
+    @Test public void leavingWhileSkippingToolPagesAbandonsTheLateReply() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, recorder, () -> {}, snapshot().put("messages_omitted", true), "Chat");
+            calls.get(0).done().accept(toolOnly("c1"));
+            assertTrue(room.leave());
+            assertEquals("session.detach", calls.get(2).method());
+            calls.get(1).done().accept(toolOnly("c2"));
+            assertEquals(3, calls.size());
+        }
+    }
+
+    @Test public void aNewSnapshotWhileAnOlderPageLoadsMakesTheLateReplyStale() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, recorder, () -> {}, snapshot().put("messages_omitted", true), "Chat");
+            calls.get(0).done().accept(answer("c1"));
+            a.findViewById(R.id.older).performClick();
+            assertPage(1, "c1");
+            room.event(fields("type", "message.complete", "session_id", "A", "payload", fields("status", "complete")));
+            assertEquals("session.resume", calls.get(2).method());
+            calls.get(1).done().accept(toolOnly("c2"));
+            assertEquals(3, calls.size());
+            assertEquals(1, ((ListView)a.findViewById(R.id.messages)).getCount());
+        }
+    }
+
     private JSONObject approvalSnapshot() throws Exception {
         JSONObject approval = fields("kind", "approval", "prompt_id", "P", "execution_generation", 12,
                 "choices", new JSONArray().put("once").put("deny").put("always"), "command", "check the report");

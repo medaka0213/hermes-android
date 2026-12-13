@@ -185,7 +185,14 @@ final class Gateway {
             return;
         }
         pending.put(id, done);
-        ui.postDelayed(() -> { if (pending.containsKey(id)) fail(R.string.timeout); }, 30000);
+        // Only these reads can be dropped without losing a subscription or advancing a replay cursor.
+        boolean localTimeout = "session.list".equals(method) || "session.transcript".equals(method);
+        ui.postDelayed(() -> {
+            Consumer<JSONObject> expired = pending.remove(id);
+            if (expired == null) return;
+            if (localTimeout) expired.accept(null);
+            else fail(R.string.timeout);
+        }, 30000);
     }
 
     void image(String path, Consumer<android.graphics.Bitmap> done) {

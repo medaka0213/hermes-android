@@ -53,7 +53,13 @@
     <string name="refresh">Refresh</string>
     <string name="sign_out">Sign out</string>
     <string name="empty_list">No chats yet. Start a new chat above.</string>
-    <string name="loading">Loading…</string>
+    <string name="loading">Connecting to chat…</string>
+    <string name="loading_list">Fetching chats…</string>
+    <string name="opening_chat">Opening conversation…</string>
+    <string name="sync_chat">Checking conversation status…</string>
+    <string name="older">Show earlier messages</string>
+    <string name="no_recent">No visible messages in this part of the conversation.</string>
+    <string name="history_wait">Fetching recent messages…</string>
     <string name="reconnect">Reconnect</string>
     <string name="rpc_failed">Could not load this conversation. Refresh or choose another chat.</string>
     <string name="untitled">Untitled chat</string>

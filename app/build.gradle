@@ -7,7 +7,7 @@ android {
         applicationId 'io.github.medaka0213.hermes.trial'
         minSdk 28
         targetSdk 35
-        versionCode 3
+        versionCode 5
         versionName '0.3.0-trial'
     }
     testOptions { unitTests.includeAndroidResources = true }
