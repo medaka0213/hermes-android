@@ -185,8 +185,13 @@ final class Gateway {
             return;
         }
         pending.put(id, done);
-        // Only these reads can be dropped without losing a subscription or advancing a replay cursor.
-        boolean localTimeout = "session.list".equals(method) || "session.transcript".equals(method);
+        // Only these reads/auxiliary controls can be dropped without losing a subscription or replay cursor.
+        boolean localTimeout = "session.list".equals(method) || "session.transcript".equals(method)
+                || "projects.list".equals(method) || "projects.project_sessions".equals(method)
+                || "projects.set_active".equals(method) || "model.options".equals(method)
+                || "config.get".equals(method) || "config.set".equals(method)
+                || "image.attach_bytes".equals(method) || "image.detach".equals(method)
+                || "session.interrupt".equals(method) || "session.cwd.set".equals(method);
         ui.postDelayed(() -> {
             Consumer<JSONObject> expired = pending.remove(id);
             if (expired == null) return;

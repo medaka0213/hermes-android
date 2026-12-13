@@ -48,6 +48,30 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Instrument Control Bar: Model / Effort / Workspace Folder + Live STOP keycap -->
+    <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:scrollbars="none" android:background="@drawable/module_header">
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:gravity="center_vertical"
+            android:paddingHorizontal="10dp" android:paddingVertical="4dp">
+            <Button style="@style/KeycapSecondary" android:id="@+id/model_btn"
+                android:minHeight="48dp" android:fontFamily="monospace" android:textSize="11sp"
+                android:maxLines="1" android:ellipsize="end" android:text="@string/tel_model" />
+            <Button style="@style/KeycapSecondary" android:id="@+id/effort_btn"
+                android:layout_marginStart="6dp" android:minHeight="48dp"
+                android:fontFamily="monospace" android:textSize="11sp"
+                android:maxLines="1" android:text="@string/tel_effort" />
+            <Button style="@style/KeycapSecondary" android:id="@+id/cwd_btn"
+                android:layout_marginStart="6dp" android:minHeight="48dp"
+                android:fontFamily="monospace" android:textSize="11sp"
+                android:maxLines="1" android:ellipsize="end" android:text="@string/tel_project" />
+            <Button style="@style/SubmitSignal" android:id="@+id/stop"
+                android:layout_marginStart="6dp" android:minHeight="48dp"
+                android:fontFamily="monospace" android:textSize="12sp"
+                android:text="@string/stop" android:visibility="gone" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
     <!-- Older history paging keycap -->
     <Button style="@style/KeycapSecondary" android:id="@+id/older" android:layout_width="match_parent"
         android:layout_marginHorizontal="10dp" android:layout_marginTop="8dp"
@@ -71,10 +95,24 @@
         android:layout_marginHorizontal="10dp" android:layout_marginTop="6dp"
         android:layout_marginBottom="4dp" android:visibility="gone" android:text="@string/review" />
 
+    <!-- Queued Outbound Image Attachments Strip -->
+    <HorizontalScrollView android:id="@+id/attachments_bar" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:scrollbars="none"
+        android:background="@color/panel_header" android:visibility="gone">
+        <LinearLayout android:id="@+id/attachments_list" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:orientation="horizontal"
+            android:gravity="center_vertical" android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp" />
+    </HorizontalScrollView>
+
     <!-- Matte Hardware Composer Deck -->
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:background="@drawable/composer_deck" android:gravity="bottom"
         android:paddingHorizontal="10dp" android:paddingVertical="9dp">
+        <Button style="@style/KeycapSecondary" android:id="@+id/attach"
+            android:text="@string/attach_image" android:minHeight="50dp"
+            android:fontFamily="monospace" android:textSize="12sp"
+            android:paddingHorizontal="10dp" android:layout_marginEnd="6dp" />
         <EditText style="@style/Field" android:importantForAutofill="no" android:layout_width="0dp"
             android:layout_weight="1" android:layout_marginTop="0dp" android:id="@+id/draft"
             android:hint="@string/message_hint" android:maxLines="4" android:maxLength="16000"

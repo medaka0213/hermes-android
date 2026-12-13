@@ -33,7 +33,9 @@ public class RoomTest {
             ListView messages = a.findViewById(R.id.messages);
             assertTrue(calls.isEmpty());
             assertEquals(5, messages.getCount());
-            assertTrue(messages.getAdapter().getView(4, null, messages) instanceof android.widget.Button);
+            android.view.View mediaRow = messages.getAdapter().getView(4, null, messages);
+            assertNotNull(mediaRow.findViewById(R.id.media_preview));
+            assertTrue(mediaRow.findViewById(R.id.media_action) instanceof android.widget.Button);
         }
     }
 
@@ -388,6 +390,98 @@ public class RoomTest {
             assertEquals("session.resume", calls.get(1).method());
             calls.get(1).done().accept(snapshot());
             assertFalse(review.isShown());
+        }
+    }
+
+    @Test public void modelAndEffortControlsUpdateAndCallConfigSet() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject snap = snapshot().put("info", fields("model", "anthropic/claude-sonnet-4-6",
+                    "reasoning_effort", "medium", "cwd", "/work/alpha", "branch", "main"));
+            Room room = new Room(a, recorder, () -> {}, snap, "Chat");
+            assertEquals("claude-sonnet-4-6", ((TextView)a.findViewById(R.id.model_btn)).getText().toString());
+            assertEquals("EFFORT:medium", ((TextView)a.findViewById(R.id.effort_btn)).getText().toString());
+            assertEquals("alpha@main", ((TextView)a.findViewById(R.id.cwd_btn)).getText().toString());
+
+            a.findViewById(R.id.model_btn).performClick();
+            assertEquals("model.options", calls.get(0).method());
+            calls.get(0).done().accept(fields("model", "anthropic/claude-sonnet-4-6",
+                    "providers", new JSONArray().put(fields("slug", "anthropic", "name", "Anthropic",
+                            "authenticated", true, "models", new JSONArray().put("claude-opus-4-6")))));
+            var dlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            org.robolectric.Shadows.shadowOf(dlg).clickOnItem(0);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals("config.set", calls.get(1).method());
+            assertEquals("model", calls.get(1).params().getString("key"));
+            assertEquals("claude-opus-4-6", calls.get(1).params().getString("value"));
+            calls.get(1).done().accept(fields("key", "model", "value", "claude-opus-4-6"));
+            assertEquals("claude-opus-4-6", ((TextView)a.findViewById(R.id.model_btn)).getText().toString());
+
+            a.findViewById(R.id.effort_btn).performClick();
+            var effortDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            org.robolectric.Shadows.shadowOf(effortDlg).clickOnItem(4); // high
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals("config.set", calls.get(2).method());
+            assertEquals("reasoning", calls.get(2).params().getString("key"));
+            assertEquals("high", calls.get(2).params().getString("value"));
+            calls.get(2).done().accept(fields("key", "reasoning", "value", "high"));
+            assertEquals("EFFORT:high", ((TextView)a.findViewById(R.id.effort_btn)).getText().toString());
+
+            room.event(fields("type", "session.info", "session_id", "A",
+                    "payload", fields("model", "gpt-5.4", "cwd", "/work/beta", "branch", "dev")));
+            assertEquals("gpt-5.4", ((TextView)a.findViewById(R.id.model_btn)).getText().toString());
+            assertEquals("beta@dev", ((TextView)a.findViewById(R.id.cwd_btn)).getText().toString());
+        }
+    }
+
+    @Test public void stopButtonCallsSessionInterruptWhileRunning() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            new Room(a, recorder, () -> {}, snapshot().put("running", true), "Chat");
+            android.view.View stop = a.findViewById(R.id.stop);
+            assertTrue(stop.isShown());
+            assertTrue(stop.isEnabled());
+            stop.performClick();
+            assertEquals("session.interrupt", calls.get(0).method());
+            assertEquals("A", calls.get(0).params().getString("session_id"));
+            assertFalse(stop.isEnabled());
+            assertEquals(a.getString(R.string.tel_stopping), ((TextView)a.findViewById(R.id.task_state)).getText().toString());
+            calls.get(0).done().accept(fields("status", "interrupted", "interrupted", true));
+            assertEquals("session.resume", calls.get(1).method());
+            calls.get(1).done().accept(snapshot().put("running", false));
+            assertFalse(stop.isShown());
+        }
+    }
+
+    @Test public void imageAttachAndDetachManageQueueAndAllowImageOnlySubmit() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, recorder, () -> {}, snapshot(), "Chat");
+            room.attachImage("shot.png", "ZmFrZQ==");
+            assertEquals("image.attach_bytes", calls.get(0).method());
+            assertEquals("shot.png", calls.get(0).params().getString("filename"));
+            calls.get(0).done().accept(fields("attached", true, "path", "/tmp/shot.png", "name", "shot.png"));
+            android.widget.LinearLayout list = a.findViewById(R.id.attachments_list);
+            assertEquals(1, list.getChildCount());
+            assertTrue(a.findViewById(R.id.attachments_bar).isShown());
+
+            // Image-only send (empty text draft) is allowed when an image is queued
+            a.findViewById(R.id.send).performClick();
+            assertEquals("prompt.submit", calls.get(1).method());
+            calls.get(1).done().accept(fields("admission_id", "adm-1", "status", "started"));
+            assertEquals(0, list.getChildCount());
+            assertFalse(a.findViewById(R.id.attachments_bar).isShown());
+
+            // Detaching a queued image invokes image.detach
+            calls.get(1).done();
+            new Room(a, recorder, () -> {}, snapshot(), "Chat").attachImage("b.png", "ZmFrZQ==");
+            calls.get(2).done().accept(fields("attached", true, "path", "/tmp/b.png", "name", "b.png"));
+            android.widget.LinearLayout list2 = a.findViewById(R.id.attachments_list);
+            list2.getChildAt(0).performClick();
+            assertEquals("image.detach", calls.get(3).method());
+            assertEquals("/tmp/b.png", calls.get(3).params().getString("path"));
+            calls.get(3).done().accept(fields("detached", true));
+            assertEquals(0, list2.getChildCount());
         }
     }
 }

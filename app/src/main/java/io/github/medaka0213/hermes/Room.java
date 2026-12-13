@@ -29,17 +29,25 @@ final class Room {
     private final TextView send, refresh, status, older;
     private final TextView linkState, taskState;
     private final View linkDot, taskDot;
+    private final TextView modelBtn, effortBtn, cwdBtn, stopBtn, attachBtn;
+    private final View attachmentsBar;
+    private final android.widget.LinearLayout attachmentsList;
     private final Transcript transcript = new Transcript();
     private final StringBuilder stream = new StringBuilder();
     private record Delta(long seq, String epoch, String text) {}
+    private record Attachment(String path, String name) {}
     private final List<Delta> refreshDeltas = new ArrayList<>();
+    private final List<Attachment> attachments = new ArrayList<>();
+    private final java.util.Map<String, android.graphics.Bitmap> mediaCache = new java.util.HashMap<>();
+    private final java.util.Set<String> mediaPending = new java.util.HashSet<>();
+    private final java.util.Set<String> mediaFailed = new java.util.HashSet<>();
     private boolean online = true, attached, running, loading, submitting, dirty, left;
-    private boolean failed, uncertain, waiting;
+    private boolean failed, uncertain, waiting, stopping, attaching;
     private long failedSequence = -2;
     private String prompt = "";
     private String messageDraft = "";
     private JSONObject approval;
-    private String location;
+    private String location = "", branch = "", projectName = "", modelName = "", effortName = "";
     private android.app.AlertDialog review;
     private final View reviewButton;
     private long generation;
@@ -72,6 +80,13 @@ final class Room {
         taskState = activity.findViewById(R.id.task_state);
         linkDot = activity.findViewById(R.id.link_dot);
         taskDot = activity.findViewById(R.id.task_dot);
+        modelBtn = activity.findViewById(R.id.model_btn);
+        effortBtn = activity.findViewById(R.id.effort_btn);
+        cwdBtn = activity.findViewById(R.id.cwd_btn);
+        stopBtn = activity.findViewById(R.id.stop);
+        attachBtn = activity.findViewById(R.id.attach);
+        attachmentsBar = activity.findViewById(R.id.attachments_bar);
+        attachmentsList = activity.findViewById(R.id.attachments_list);
         ((TextView)activity.findViewById(R.id.heading)).setText(title);
         activity.findViewById(R.id.up).setOnClickListener(v -> activity.leaveRoom());
         refresh.setOnClickListener(v -> {
@@ -80,6 +95,11 @@ final class Room {
         });
         reviewButton = activity.findViewById(R.id.review);
         reviewButton.setOnClickListener(v -> review());
+        if (modelBtn != null) modelBtn.setOnClickListener(v -> pickModel());
+        if (effortBtn != null) effortBtn.setOnClickListener(v -> pickEffort());
+        if (cwdBtn != null) cwdBtn.setOnClickListener(v -> pickFolder());
+        if (stopBtn != null) stopBtn.setOnClickListener(v -> interrupt());
+        if (attachBtn != null) attachBtn.setOnClickListener(v -> activity.pickImage(this));
         send.setOnClickListener(v -> submit());
     }
 
@@ -197,6 +217,7 @@ final class Room {
         activity.viewing(id);
         subscription = text(snap, "subscription_id");
         running = snap.optBoolean("running") || snap.optJSONArray("pending") != null && snap.optJSONArray("pending").length() > 0;
+        if (!running) stopping = false;
         long snapSeq = snap.optLong("last_sequence", -1);
         if (running || snapSeq != failedSequence) { failed = false; failedSequence = -2; }
         stream.setLength(0);
@@ -211,7 +232,7 @@ final class Room {
         prompt = "";
         closeReview();
         approval = null;
-        location = text(snap.optJSONObject("info"), "cwd");
+        applyInfo(snap.optJSONObject("info"));
         if (waiting) {
             JSONObject q = prompts.optJSONObject(0);
             if ("approval".equals(text(q, "kind")) && !text(q, "prompt_id").isEmpty()
@@ -241,6 +262,279 @@ final class Room {
         transcript.notifyDataSetChanged();
         if (transcript.getCount() > 0) messages.setSelection(transcript.getCount() - 1);
         controls(staleAnswer ? R.string.answer_stale : 0);
+    }
+
+    private void applyInfo(JSONObject info) {
+        if (info == null) return;
+        String cwd = text(info, "cwd");
+        if (!cwd.isEmpty()) location = cwd;
+        String b = text(info, "branch");
+        if (!b.isEmpty()) branch = b;
+        JSONObject proj = info.optJSONObject("project");
+        String pn = text(proj, "name");
+        if (!pn.isEmpty()) projectName = pn;
+        String m = text(info, "model");
+        if (!m.isEmpty()) modelName = m;
+        if (info.has("reasoning_effort")) effortName = text(info, "reasoning_effort");
+        updateControlChips();
+    }
+
+    private void updateControlChips() {
+        if (modelBtn != null) {
+            String shortModel = modelName.isEmpty() ? activity.getString(R.string.tel_model)
+                    : shortModelName(modelName);
+            modelBtn.setText(shortModel);
+        }
+        if (effortBtn != null) {
+            String label = effortName.isEmpty() ? activity.getString(R.string.effort_auto) : effortName;
+            effortBtn.setText(activity.getString(R.string.tel_effort) + ":" + label);
+        }
+        if (cwdBtn != null) {
+            String dir = !projectName.isEmpty() ? projectName : ChatActivity.shortPath(location);
+            if (dir.isEmpty()) cwdBtn.setText(R.string.tel_project);
+            else cwdBtn.setText(branch.isEmpty() ? dir : dir + "@" + branch);
+        }
+    }
+
+    static String shortModelName(String model) {
+        if (model == null || model.isEmpty()) return "";
+        int slash = model.lastIndexOf('/');
+        String s = slash >= 0 ? model.substring(slash + 1) : model;
+        return s.length() > 24 ? s.substring(0, 23) + "…" : s;
+    }
+
+    private void pickModel() {
+        if (left || !online || !attached || loading || submitting) return;
+        rpc.call("model.options", fields("session_id", id), result -> {
+            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+            JSONArray providers = result == null ? null : result.optJSONArray("providers");
+            List<String> values = new ArrayList<>();
+            List<String> labels = new ArrayList<>();
+            String active = text(result, "model");
+            if (!active.isEmpty()) modelName = active;
+            if (providers != null) {
+                for (int i = 0; i < providers.length(); i++) {
+                    JSONObject p = providers.optJSONObject(i);
+                    if (p == null) continue;
+                    if (p.has("authenticated") && !p.optBoolean("authenticated", true) && !p.optBoolean("is_current")) continue;
+                    String pName = text(p, "name");
+                    if (pName.isEmpty()) pName = text(p, "slug");
+                    JSONArray models = p.optJSONArray("models");
+                    if (models == null) continue;
+                    for (int j = 0; j < models.length(); j++) {
+                        String m = models.optString(j, "");
+                        if (m.isEmpty() || values.contains(m)) continue;
+                        values.add(m);
+                        String prefix = m.equals(modelName) ? "● " : "   ";
+                        labels.add(prefix + m + (pName.isEmpty() ? "" : " [" + pName + "]"));
+                    }
+                }
+            }
+            if (values.isEmpty()) {
+                android.widget.Toast.makeText(activity, R.string.no_models, android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            var dialog = new android.app.AlertDialog.Builder(activity)
+                    .setTitle(R.string.choose_model)
+                    .setItems(labels.toArray(new String[0]), (d, which) -> setModel(values.get(which), false))
+                    .setNegativeButton(android.R.string.cancel, null).create();
+            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.show();
+        });
+    }
+
+    private void setModel(String chosen, boolean confirmed) {
+        if (left || !online || !attached) return;
+        JSONObject params = fields("key", "model", "value", chosen, "session_id", id);
+        if (confirmed) {
+            try { params.put("confirm_expensive_model", true); } catch (org.json.JSONException ignored) {}
+        }
+        rpc.call("config.set", params, result -> {
+            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+            if (result == null) {
+                android.widget.Toast.makeText(activity, R.string.model_failed, android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (result.optBoolean("confirm_required")) {
+                String msg = text(result, "confirm_message");
+                if (msg.isEmpty()) msg = chosen;
+                var dlg = new android.app.AlertDialog.Builder(activity)
+                        .setTitle(R.string.confirm_model)
+                        .setMessage(msg)
+                        .setPositiveButton(android.R.string.ok, (d, w) -> setModel(chosen, true))
+                        .setNegativeButton(android.R.string.cancel, null).create();
+                dlg.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                dlg.show();
+                return;
+            }
+            String applied = text(result, "value");
+            modelName = applied.isEmpty() ? chosen : applied;
+            updateControlChips();
+            android.widget.Toast.makeText(activity, activity.getString(R.string.model_updated, shortModelName(modelName)),
+                    android.widget.Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void pickEffort() {
+        if (left || !online || !attached || loading || submitting) return;
+        String[] values = new String[]{"default", "off", "low", "medium", "high", "xhigh"};
+        String[] labels = new String[values.length];
+        String current = effortName.isEmpty() ? "default" : effortName;
+        for (int i = 0; i < values.length; i++) {
+            String name = values[i].equals("default") ? activity.getString(R.string.effort_auto) : values[i];
+            labels[i] = (values[i].equals(current) ? "● " : "   ") + name;
+        }
+        var dialog = new android.app.AlertDialog.Builder(activity)
+                .setTitle(R.string.choose_effort)
+                .setItems(labels, (d, which) -> {
+                    String level = values[which];
+                    rpc.call("config.set", fields("key", "reasoning", "value", level, "session_id", id, "scope", "session"),
+                            result -> {
+                                if (left || activity.isFinishing() || activity.isDestroyed()) return;
+                                if (result == null) {
+                                    android.widget.Toast.makeText(activity, R.string.model_failed, android.widget.Toast.LENGTH_SHORT).show();
+                                    return;
+                                }
+                                String applied = text(result, "value");
+                                effortName = "default".equals(level) ? "" : (applied.isEmpty() ? level : applied);
+                                updateControlChips();
+                                android.widget.Toast.makeText(activity,
+                                        activity.getString(R.string.effort_updated,
+                                                effortName.isEmpty() ? activity.getString(R.string.effort_auto) : effortName),
+                                        android.widget.Toast.LENGTH_SHORT).show();
+                            });
+                })
+                .setNegativeButton(android.R.string.cancel, null).create();
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+    }
+
+    private void pickFolder() {
+        if (left || !online || !attached || loading || submitting || running) return;
+        rpc.call("projects.list", fields(), result -> {
+            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+            JSONArray projects = result == null ? null : result.optJSONArray("projects");
+            List<String> paths = new ArrayList<>();
+            List<String> names = new ArrayList<>();
+            List<String> labels = new ArrayList<>();
+            if (projects != null) {
+                for (int i = 0; i < projects.length(); i++) {
+                    JSONObject p = projects.optJSONObject(i);
+                    if (p == null || p.optBoolean("archived")) continue;
+                    String pName = text(p, "name");
+                    for (String dir : ChatActivity.extractFolders(p)) {
+                        if (paths.contains(dir)) continue;
+                        paths.add(dir);
+                        names.add(pName);
+                        String prefix = dir.equals(location) ? "● " : "   ";
+                        labels.add(prefix + pName + " (" + dir + ")");
+                    }
+                }
+            }
+            if (paths.isEmpty()) {
+                android.widget.Toast.makeText(activity, R.string.no_projects, android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            var dialog = new android.app.AlertDialog.Builder(activity)
+                    .setTitle(R.string.choose_folder)
+                    .setItems(labels.toArray(new String[0]), (d, which) -> {
+                        String chosenPath = paths.get(which);
+                        String chosenName = names.get(which);
+                        rpc.call("session.cwd.set", fields("session_id", id, "cwd", chosenPath), res -> {
+                            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+                            if (res == null) {
+                                android.widget.Toast.makeText(activity, R.string.folder_failed, android.widget.Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            location = chosenPath;
+                            projectName = chosenName;
+                            branch = "";
+                            updateControlChips();
+                            android.widget.Toast.makeText(activity, activity.getString(R.string.folder_updated,
+                                    ChatActivity.shortPath(chosenPath)), android.widget.Toast.LENGTH_SHORT).show();
+                        });
+                    })
+                    .setNegativeButton(android.R.string.cancel, null).create();
+            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.show();
+        });
+    }
+
+    private void interrupt() {
+        if (left || !online || !attached || !running || stopping) return;
+        stopping = true;
+        controls(R.string.stopping);
+        rpc.call("session.interrupt", fields("session_id", id), result -> {
+            if (left) return;
+            if (result == null) {
+                stopping = false;
+                controls(R.string.stop_failed);
+                return;
+            }
+            sync();
+        });
+    }
+
+    void attaching(boolean active) {
+        attaching = active;
+        controls(active ? R.string.attaching_image : 0);
+    }
+
+    void attachImage(String filename, String contentBase64) {
+        if (left || !online || !attached) { attaching(false); return; }
+        attaching = true;
+        controls(R.string.attaching_image);
+        rpc.call("image.attach_bytes", fields("session_id", id, "content_base64", contentBase64,
+                "filename", filename == null || filename.isEmpty() ? "photo.jpg" : filename), result -> {
+            attaching = false;
+            if (left) return;
+            if (result == null || !result.optBoolean("attached")) {
+                controls(R.string.attach_failed);
+                return;
+            }
+            String path = text(result, "path");
+            String name = text(result, "name");
+            if (name.isEmpty()) name = ChatActivity.shortPath(path);
+            if (!path.isEmpty()) attachments.add(new Attachment(path, name.isEmpty() ? "image.jpg" : name));
+            renderAttachments();
+            controls(0);
+        });
+    }
+
+    private void detachImage(Attachment item) {
+        if (left || !online || !attached) return;
+        rpc.call("image.detach", fields("session_id", id, "path", item.path), result -> {
+            if (left) return;
+            attachments.remove(item);
+            renderAttachments();
+            controls(0);
+        });
+    }
+
+    private void renderAttachments() {
+        if (attachmentsBar == null || attachmentsList == null) return;
+        attachmentsList.removeAllViews();
+        attachmentsBar.setVisibility(attachments.isEmpty() ? View.GONE : View.VISIBLE);
+        int gap = Math.round(6 * activity.getResources().getDisplayMetrics().density);
+        int padH = Math.round(10 * activity.getResources().getDisplayMetrics().density);
+        int minH = Math.round(40 * activity.getResources().getDisplayMetrics().density);
+        for (Attachment item : attachments) {
+            android.widget.Button chip = new android.widget.Button(activity);
+            chip.setAllCaps(false);
+            chip.setBackgroundResource(R.drawable.keycap_secondary);
+            chip.setTextColor(activity.getColor(R.color.ink_primary));
+            chip.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+            chip.setTextSize(11);
+            chip.setPadding(padH, 0, padH, 0);
+            chip.setMinHeight(minH);
+            chip.setText("IMG: " + item.name + "  ×");
+            chip.setContentDescription(activity.getString(R.string.attach_remove, item.name));
+            chip.setOnClickListener(v -> detachImage(item));
+            android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = gap;
+            attachmentsList.addView(chip, lp);
+        }
     }
 
     private static boolean permits(JSONObject q, String choice) {
@@ -282,7 +576,7 @@ final class Room {
     }
 
     private void controls(int info) {
-        boolean idle = !loading && !submitting;
+        boolean idle = !loading && !submitting && !attaching;
         older.setVisibility(cursor.isEmpty() ? View.GONE : View.VISIBLE);
         older.setEnabled(online && attached && idle && !paging);
         reviewButton.setVisibility(approval == null ? View.GONE : View.VISIBLE);
@@ -290,6 +584,18 @@ final class Room {
         boolean question = !prompt.isEmpty();
         refresh.setEnabled(idle);
         refresh.setText(online ? R.string.refresh : R.string.reconnect);
+        if (modelBtn != null) modelBtn.setEnabled(idle && online && attached);
+        if (effortBtn != null) effortBtn.setEnabled(idle && online && attached);
+        if (cwdBtn != null) cwdBtn.setEnabled(idle && online && attached && !running);
+        if (stopBtn != null) {
+            stopBtn.setVisibility(running && online && attached ? View.VISIBLE : View.GONE);
+            stopBtn.setEnabled(running && online && attached && !stopping);
+            stopBtn.setText(stopping ? R.string.stopping : R.string.stop);
+        }
+        if (attachBtn != null) {
+            attachBtn.setEnabled(idle && online && attached && !question && !waiting && !running);
+            attachBtn.setAlpha(attachBtn.isEnabled() ? 1 : 0.45f);
+        }
         send.setEnabled(idle && online && attached && (question || !waiting && !running));
         send.setAlpha(send.isEnabled() ? 1 : 0.5f);
         send.setText(question ? R.string.reply : R.string.send);
@@ -297,6 +603,7 @@ final class Room {
         draft.setEnabled(!submitting && (!waiting || question));
         if (info == 0) {
             if (uncertain) info = R.string.unknown_result;
+            else if (stopping) info = R.string.stopping;
             else if (approval != null) info = R.string.review_current;
             else if (waiting && !question) info = R.string.waiting;
             else if (failed) info = R.string.turn_failed;
@@ -312,13 +619,15 @@ final class Room {
         }
         if (taskState != null && taskDot != null) {
             int label, color, dot;
-            if (approval != null) {
+            if (stopping) {
+                label = R.string.tel_stopping; color = R.color.signal_vermilion; dot = R.drawable.led_signal;
+            } else if (approval != null) {
                 label = R.string.tel_approval; color = R.color.signal_vermilion; dot = R.drawable.led_signal;
             } else if (question || waiting) {
                 label = R.string.tel_question; color = R.color.signal_vermilion; dot = R.drawable.led_signal;
             } else if (uncertain || failed) {
                 label = R.string.tel_failed; color = R.color.signal_vermilion; dot = R.drawable.led_signal;
-            } else if (running || loading || submitting) {
+            } else if (running || loading || submitting || attaching) {
                 label = R.string.tel_running; color = R.color.led_green; dot = R.drawable.led_green;
             } else {
                 label = R.string.tel_ready; color = R.color.ink_secondary; dot = R.drawable.led_muted;
@@ -327,12 +636,13 @@ final class Room {
             taskState.setTextColor(activity.getColor(color));
             taskDot.setBackgroundResource(dot);
         }
+        updateControlChips();
     }
 
     private void submit() {
         String body = draft.getText().toString();
-        if (left || !send.isEnabled() || body.trim().isEmpty()) return;
         boolean answer = !prompt.isEmpty();
+        if (left || !send.isEnabled() || (body.trim().isEmpty() && (answer || attachments.isEmpty()))) return;
         JSONObject params = answer
                 ? fields("session_id", id, "prompt_id", prompt, "execution_generation", generation, "answer", body)
                 : fields("session_id", id, "input_id", UUID.randomUUID().toString(), "text", body);
@@ -346,8 +656,12 @@ final class Room {
                     && (state.equals("started") || state.equals("queued") || state.equals("terminal"));
             if (accepted) {
                 draft.setText("");
+                if (!answer && !attachments.isEmpty()) {
+                    attachments.clear();
+                    renderAttachments();
+                }
                 running = true;
-                if (!answer) {
+                if (!answer && !body.trim().isEmpty()) {
                     transcript.add(true, body);
                     transcript.notifyDataSetChanged();
                     messages.setSelection(transcript.getCount() - 1);
@@ -415,10 +729,12 @@ final class Room {
                 if (follow) messages.setSelection(transcript.getCount() - 1);
             }
             case "message.complete" -> {
+                stopping = false;
                 failed = failed(payload);
                 failedSequence = failed ? sequence : -2;
                 sync();
             }
+            case "session.info" -> applyInfo(payload);
             case "clarify.request", "clarify.settled", "approval.request", "approval.settled" -> sync();
             default -> { }
         }
@@ -438,7 +754,7 @@ final class Room {
         if (submitting) uncertain = true;
         loseSubscription();
         refreshDeltas.clear();
-        online = submitting = loading = dirty = false;
+        online = submitting = loading = dirty = stopping = attaching = false;
         controls(uncertain ? R.string.unknown_result : reason);
     }
 
@@ -450,14 +766,36 @@ final class Room {
 
     String id() { return id; }
     boolean attached() { return attached; }
-    boolean editing() { return submitting || draft.length() > 0 || !messageDraft.isEmpty(); }
+    boolean editing() { return submitting || attaching || draft.length() > 0 || !messageDraft.isEmpty() || !attachments.isEmpty(); }
     void reload() { if (online) sync(); else reconnect.run(); }
+
+    private void loadInlineMedia(String path, boolean retry) {
+        if (left || mediaPending.contains(path) || mediaCache.containsKey(path)) return;
+        if (retry) mediaFailed.remove(path);
+        mediaPending.add(path);
+        if (retry) transcript.notifyDataSetChanged();
+        activity.fetchImage(this, path, bitmap -> {
+            mediaPending.remove(path);
+            if (left) return;
+            if (bitmap != null) {
+                if (mediaCache.size() >= 16) mediaCache.clear();
+                mediaCache.put(path, bitmap);
+                mediaFailed.remove(path);
+            } else {
+                mediaFailed.add(path);
+            }
+            transcript.notifyDataSetChanged();
+        });
+    }
 
     boolean leave() {
         if (submitting) return false;
         closeReview();
         loseSubscription();
         left = true;
+        mediaCache.clear();
+        mediaPending.clear();
+        mediaFailed.clear();
         if (online && subscription != null && !subscription.isEmpty())
             rpc.call("session.detach", fields("session_id", id, "subscription_id", subscription), ignored -> {});
         return true;
@@ -491,18 +829,42 @@ final class Room {
         public View getView(int i, View recycled, ViewGroup parent) {
             if (getItemViewType(i) == 1) {
                 String path = getItem(i).body;
-                android.widget.Button image = new android.widget.Button(activity);
-                image.setAllCaps(false);
-                image.setBackgroundResource(R.drawable.keycap_secondary);
-                image.setTextColor(activity.getColor(R.color.ink_primary));
-                image.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
-                image.setTextSize(13);
-                int padH = Math.round(14 * activity.getResources().getDisplayMetrics().density);
-                image.setPadding(padH, 0, padH, 0);
-                image.setMinHeight(Math.round(48 * activity.getResources().getDisplayMetrics().density));
-                image.setText(activity.getString(R.string.image, path.substring(path.lastIndexOf('/') + 1)));
-                image.setOnClickListener(v -> activity.openImage(Room.this, path));
-                return image;
+                String fileName = path.substring(path.lastIndexOf('/') + 1);
+                View card = recycled == null
+                        ? activity.getLayoutInflater().inflate(R.layout.media_card, parent, false)
+                        : recycled;
+                TextView title = card.findViewById(R.id.media_name);
+                android.widget.ImageView preview = card.findViewById(R.id.media_preview);
+                android.widget.Button action = card.findViewById(R.id.media_action);
+                title.setText("MEDIA // " + fileName);
+                android.graphics.Bitmap cached = mediaCache.get(path);
+                if (cached != null) {
+                    preview.setImageBitmap(cached);
+                    preview.setVisibility(View.VISIBLE);
+                    preview.setOnClickListener(v -> activity.showBitmap(cached));
+                    action.setVisibility(View.GONE);
+                } else {
+                    preview.setImageBitmap(null);
+                    preview.setVisibility(View.GONE);
+                    action.setVisibility(View.VISIBLE);
+                    if (mediaPending.contains(path)) {
+                        action.setText(R.string.media_loading);
+                        action.setEnabled(false);
+                    } else if (mediaFailed.contains(path)) {
+                        action.setText(activity.getString(R.string.media_retry, fileName));
+                        action.setEnabled(true);
+                        action.setOnClickListener(v -> loadInlineMedia(path, true));
+                    } else if (activity.canLoadMedia()) {
+                        action.setText(R.string.media_loading);
+                        action.setEnabled(false);
+                        loadInlineMedia(path, false);
+                    } else {
+                        action.setText(activity.getString(R.string.image, fileName));
+                        action.setEnabled(true);
+                        action.setOnClickListener(v -> activity.openImage(Room.this, path));
+                    }
+                }
+                return card;
             }
             android.widget.LinearLayout v = recycled == null
                     ? (android.widget.LinearLayout)activity.getLayoutInflater().inflate(R.layout.message, parent, false)
