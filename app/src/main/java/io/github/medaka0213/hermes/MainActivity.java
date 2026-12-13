@@ -107,6 +107,10 @@ public final class MainActivity extends Activity {
         editing = edit;
         ((TextView)findViewById(R.id.headline)).setText(edit ? R.string.headline : R.string.saved);
         ((TextView)findViewById(R.id.server)).setText(saved);
+        TextView mod = findViewById(R.id.mod_title);
+        if (mod != null) mod.setText(edit ? R.string.mod_gateway : R.string.mod_saved);
+        TextView mode = findViewById(R.id.tel_mode_val);
+        if (mode != null) mode.setText(edit ? R.string.tel_setup : R.string.tel_saved);
         visible(R.id.lead, edit);
         visible(R.id.form, edit);
         visible(R.id.server, !edit);
@@ -196,6 +200,13 @@ public final class MainActivity extends Activity {
         connect.setText(active ? R.string.checking : (editing ? R.string.connect : R.string.open));
         address.setEnabled(!active);
         findViewById(R.id.paste).setEnabled(!active);
+        TextView link = findViewById(R.id.tel_link_val);
+        View dot = findViewById(R.id.tel_link_dot);
+        if (link != null) {
+            link.setText(active ? R.string.tel_checking : R.string.tel_https);
+            link.setTextColor(getColor(active ? R.color.signal_vermilion : R.color.led_green));
+        }
+        if (dot != null) dot.setBackgroundResource(active ? R.drawable.led_signal : R.drawable.led_green);
     }
 
     private void cancelCheck() {

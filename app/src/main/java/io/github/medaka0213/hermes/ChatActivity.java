@@ -186,6 +186,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         busy = active;
         status.setText(message == 0 ? "" : getString(message));
         status.setVisibility(message == 0 ? View.GONE : View.VISIBLE);
+        View dot = findViewById(R.id.link_dot);
+        if (dot != null) dot.setBackgroundResource(connected ? R.drawable.led_green : R.drawable.led_signal);
         TextView refresh = findViewById(R.id.refresh);
         refresh.setText(connected ? R.string.refresh : R.string.reconnect);
         refresh.setEnabled(!active);
@@ -230,10 +232,22 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             public View getView(int i, View recycled, ViewGroup parent) {
                 View v = recycled == null ? getLayoutInflater().inflate(R.layout.conversation, parent, false) : recycled;
                 JSONObject row = getItem(i);
+                boolean running = row.optBoolean("running");
+                TextView num = v.findViewById(R.id.slot_num);
+                View rail = v.findViewById(R.id.slot_rail);
+                View dot = v.findViewById(R.id.slot_dot);
+                if (num != null) {
+                    num.setText(String.format(java.util.Locale.US, "%02d", i + 1));
+                    num.setTextColor(getColor(running ? R.color.bezel_ink : R.color.ink_secondary));
+                }
+                if (rail != null) rail.setBackgroundColor(getColor(running ? R.color.signal_vermilion : R.color.panel_header));
+                if (dot != null) dot.setBackgroundResource(running ? R.drawable.led_green : R.drawable.led_muted);
                 ((TextView)v.findViewById(R.id.name)).setText(title(row));
                 String subtitle = text(row, "last_reply");
                 if (subtitle.isEmpty()) subtitle = text(row, "source");
-                ((TextView)v.findViewById(R.id.preview)).setText(row.optBoolean("running") ? getString(R.string.active) : subtitle);
+                TextView preview = v.findViewById(R.id.preview);
+                preview.setText(running ? getString(R.string.active) : subtitle);
+                preview.setTextColor(getColor(running ? R.color.signal_vermilion : R.color.ink_secondary));
                 return v;
             }
         });

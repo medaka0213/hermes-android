@@ -27,6 +27,8 @@ final class Room {
     private final ListView messages;
     private final EditText draft;
     private final TextView send, refresh, status, older;
+    private final TextView linkState, taskState;
+    private final View linkDot, taskDot;
     private final Transcript transcript = new Transcript();
     private final StringBuilder stream = new StringBuilder();
     private record Delta(long seq, String epoch, String text) {}
@@ -66,6 +68,10 @@ final class Room {
         });
         refresh = activity.findViewById(R.id.refresh);
         status = activity.findViewById(R.id.status);
+        linkState = activity.findViewById(R.id.link_state);
+        taskState = activity.findViewById(R.id.task_state);
+        linkDot = activity.findViewById(R.id.link_dot);
+        taskDot = activity.findViewById(R.id.task_dot);
         ((TextView)activity.findViewById(R.id.heading)).setText(title);
         activity.findViewById(R.id.up).setOnClickListener(v -> activity.leaveRoom());
         refresh.setOnClickListener(v -> {
@@ -299,6 +305,28 @@ final class Room {
         }
         status.setText(info == 0 ? "" : activity.getString(info));
         status.setVisibility(info == 0 ? View.GONE : View.VISIBLE);
+        if (linkState != null && linkDot != null) {
+            linkState.setText(online ? R.string.tel_online : R.string.tel_offline);
+            linkState.setTextColor(activity.getColor(online ? R.color.led_green : R.color.signal_vermilion));
+            linkDot.setBackgroundResource(online ? R.drawable.led_green : R.drawable.led_signal);
+        }
+        if (taskState != null && taskDot != null) {
+            int label, color, dot;
+            if (approval != null) {
+                label = R.string.tel_approval; color = R.color.signal_vermilion; dot = R.drawable.led_signal;
+            } else if (question || waiting) {
+                label = R.string.tel_question; color = R.color.signal_vermilion; dot = R.drawable.led_signal;
+            } else if (uncertain || failed) {
+                label = R.string.tel_failed; color = R.color.signal_vermilion; dot = R.drawable.led_signal;
+            } else if (running || loading || submitting) {
+                label = R.string.tel_running; color = R.color.led_green; dot = R.drawable.led_green;
+            } else {
+                label = R.string.tel_ready; color = R.color.ink_secondary; dot = R.drawable.led_muted;
+            }
+            taskState.setText(label);
+            taskState.setTextColor(activity.getColor(color));
+            taskDot.setBackgroundResource(dot);
+        }
     }
 
     private void submit() {
@@ -465,6 +493,13 @@ final class Room {
                 String path = getItem(i).body;
                 android.widget.Button image = new android.widget.Button(activity);
                 image.setAllCaps(false);
+                image.setBackgroundResource(R.drawable.keycap_secondary);
+                image.setTextColor(activity.getColor(R.color.ink_primary));
+                image.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+                image.setTextSize(13);
+                int padH = Math.round(14 * activity.getResources().getDisplayMetrics().density);
+                image.setPadding(padH, 0, padH, 0);
+                image.setMinHeight(Math.round(48 * activity.getResources().getDisplayMetrics().density));
                 image.setText(activity.getString(R.string.image, path.substring(path.lastIndexOf('/') + 1)));
                 image.setOnClickListener(v -> activity.openImage(Room.this, path));
                 return image;
@@ -473,15 +508,15 @@ final class Room {
                     ? (android.widget.LinearLayout)activity.getLayoutInflater().inflate(R.layout.message, parent, false)
                     : (android.widget.LinearLayout)recycled;
             Message message = getItem(i);
-            v.setGravity(message.mine ? Gravity.END : Gravity.START);
+            View bar = v.findViewById(R.id.speaker_bar);
             TextView speaker = v.findViewById(R.id.speaker);
-            speaker.setGravity(message.mine ? Gravity.END : Gravity.START);
+            speaker.setGravity(Gravity.START);
             speaker.setText(message.mine ? R.string.me : R.string.app_title);
+            if (bar != null) bar.setBackgroundColor(activity.getColor(message.mine ? R.color.user_header_bg : R.color.panel_header));
+            speaker.setTextColor(activity.getColor(message.mine ? R.color.bezel_ink : R.color.ink_secondary));
             TextView content = v.findViewById(R.id.content);
             content.setText(message.body);
-            content.setBackgroundResource(message.mine ? R.drawable.input : 0);
-            int inset = message.mine ? Math.round(12 * v.getResources().getDisplayMetrics().density) : 0;
-            content.setPadding(inset, inset, inset, inset);
+            content.setBackgroundColor(message.mine ? 0xFFFFFFFF : activity.getColor(R.color.panel_bg));
             return v;
         }
     }

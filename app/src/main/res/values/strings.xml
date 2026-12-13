@@ -106,4 +106,28 @@
     <string name="deny">Deny</string>
     <string name="review_details">Server: %1$s\nFolder: %2$s\n\n%3$s\n%4$s</string>
     <string name="review_current">Review the request before deciding.</string>
+    <string name="unit_code" translatable="false">HERMES / UNIT-01</string>
+    <string name="unit_ver" translatable="false">GW 1.0</string>
+    <string name="mod_gateway" translatable="false">MOD 01 // GATEWAY</string>
+    <string name="mod_saved" translatable="false">MOD 01 // SAVED GATEWAY</string>
+    <string name="mod_setup" translatable="false">MOD 02 // SETUP &amp; CLI</string>
+    <string name="mod_auth" translatable="false">MOD 01 // AUTHENTICATION</string>
+    <string name="tel_link" translatable="false">LINK</string>
+    <string name="tel_task" translatable="false">TASK</string>
+    <string name="tel_mode" translatable="false">MODE</string>
+    <string name="tel_proto" translatable="false">PROTO</string>
+    <string name="tel_proto_val" translatable="false">HTTPS BASIC</string>
+    <string name="tel_https" translatable="false">HTTPS TLS</string>
+    <string name="tel_online" translatable="false">ONLINE</string>
+    <string name="tel_offline" translatable="false">OFFLINE</string>
+    <string name="tel_ready" translatable="false">READY</string>
+    <string name="tel_setup" translatable="false">SETUP</string>
+    <string name="tel_saved" translatable="false">SAVED</string>
+    <string name="tel_checking" translatable="false">CHECKING</string>
+    <string name="tel_running" translatable="false">RUNNING</string>
+    <string name="tel_approval" translatable="false">APPROVAL</string>
+    <string name="tel_question" translatable="false">QUESTION</string>
+    <string name="tel_failed" translatable="false">CHECK</string>
+    <string name="tel_interlock" translatable="false">INTERLOCK</string>
+    <string name="channels_label" translatable="false">ACTIVE CHANNELS</string>
 </resources>

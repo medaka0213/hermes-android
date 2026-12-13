@@ -1,0 +1,21 @@
+<resources>
+    <color name="chassis_bg">#E6E8E4</color>
+    <color name="bezel_bg">#0E0F10</color>
+    <color name="bezel_ink">#F4F5F3</color>
+    <color name="bezel_muted">#A2A6A0</color>
+    <color name="panel_bg">#F7F8F6</color>
+    <color name="panel_header">#EFEFED</color>
+    <color name="panel_border">#BDC1BB</color>
+    <color name="grid_hairline">#D4D7D1</color>
+    <color name="ink_primary">#0E0F10</color>
+    <color name="ink_secondary">#4D514B</color>
+    <color name="ink_hint">#757A73</color>
+    <color name="signal_vermilion">#E04318</color>
+    <color name="signal_vermilion_dark">#9C290B</color>
+    <color name="signal_vermilion_tint">#FDECE7</color>
+    <color name="led_green">#0B8A55</color>
+    <color name="led_green_tint">#E6F5EE</color>
+    <color name="terminal_bg">#141617</color>
+    <color name="terminal_ink">#EAECE9</color>
+    <color name="user_header_bg">#1C1E20</color>
+</resources>

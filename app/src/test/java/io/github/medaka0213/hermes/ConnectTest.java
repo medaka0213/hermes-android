@@ -141,4 +141,15 @@ public class ConnectTest {
             assertEquals("", ((EditText)screen.get().findViewById(R.id.address)).getText().toString());
         }
     }
+
+    @Test public void telemetryReflectsSetupAndSavedModes() {
+        try (var screen = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity a = screen.get();
+            assertEquals(a.getString(R.string.tel_setup), ((TextView)a.findViewById(R.id.tel_mode_val)).getText().toString());
+            assertEquals(a.getString(R.string.mod_gateway), ((TextView)a.findViewById(R.id.mod_title)).getText().toString());
+            a.openWebapp(ORIGIN);
+            assertEquals(a.getString(R.string.tel_saved), ((TextView)a.findViewById(R.id.tel_mode_val)).getText().toString());
+            assertEquals(a.getString(R.string.mod_saved), ((TextView)a.findViewById(R.id.mod_title)).getText().toString());
+        }
+    }
 }
