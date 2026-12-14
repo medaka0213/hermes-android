@@ -1,0 +1,4 @@
+<resources>
+    <dimen name="banner">0dp</dimen>
+    <dimen name="banner_gap">0dp</dimen>
+</resources>

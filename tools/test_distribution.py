@@ -22,4 +22,6 @@ class DistributionTest(unittest.TestCase):
         manifest = ET.parse(ROOT / 'app/src/main/AndroidManifest.xml')
         requested = {p.attrib[ANDROID + 'name'] for p in manifest.findall('uses-permission')}
         self.assertEqual(requested, {'android.permission.INTERNET',
-                                     'android.permission.POST_NOTIFICATIONS'})
+                                     'android.permission.POST_NOTIFICATIONS',
+                                     'android.permission.FOREGROUND_SERVICE',
+                                     'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING'})

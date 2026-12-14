@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <!-- Swiss-grid framed log entry card -->
+    <LinearLayout android:id="@+id/card" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical"
+        android:background="@drawable/msg_card">
+
+        <!-- Technical Header Cap (dark #1C1E20 for user, matte #EFEFED for Hermes) -->
+        <LinearLayout android:id="@+id/speaker_bar" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:paddingHorizontal="10dp"
+            android:paddingVertical="5dp" android:background="@color/panel_header">
+            <TextView style="@style/Body" android:id="@+id/speaker"
+                android:fontFamily="monospace" android:textSize="11sp"
+                android:textStyle="bold" android:letterSpacing="0.06"
+                android:textColor="@color/ink_secondary" />
+        </LinearLayout>
+
+        <View android:layout_width="match_parent" android:layout_height="1dp"
+            android:background="@color/grid_hairline" />
+
+        <!-- High-contrast Message Body -->
+        <TextView style="@style/Body" android:id="@+id/content"
+            android:layout_width="match_parent" android:paddingHorizontal="12dp"
+            android:paddingVertical="10dp" android:textColor="@color/ink_primary"
+            android:textSize="15sp" android:lineSpacingExtra="3dp"
+            android:textIsSelectable="true" android:saveEnabled="false" />
+    </LinearLayout>
+</LinearLayout>

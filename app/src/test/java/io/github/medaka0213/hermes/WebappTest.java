@@ -26,6 +26,8 @@ public class WebappTest {
     @Test public void onlyRecognizesInteractiveSignInAndDoesNotFollowRedirects() {
         assertEquals(Webapp.Result.READY, Webapp.classify(200, "{\"providers\":[{\"name\":\"basic\",\"display_name\":\"Password\",\"supports_password\":true}]}"));
         assertEquals(Webapp.Result.NO_LOGIN, Webapp.classify(200, "{\"providers\":[]}"));
+        assertEquals(Webapp.Result.NO_LOGIN, Webapp.classify(200,
+                "{\"providers\":[{\"name\":\"oidc\",\"display_name\":\"SSO\",\"supports_password\":false}]}"));
         for (String body : new String[]{"<html>login</html>", "{}", "{\"providers\":[{}]}", "{\"providers\":[null]}"}) {
             assertEquals(Webapp.Result.NOT_WEBAPP, Webapp.classify(200, body));
         }

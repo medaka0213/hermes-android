@@ -17,7 +17,7 @@ import java.util.Locale;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLException;
 
-/** Anonymous discovery only. Browser authentication never enters the trial APK. */
+/** Anonymous discovery only. Do not request credentials for unsupported providers. */
 final class Webapp {
     enum Result { READY, NO_LOGIN, NOT_WEBAPP, REDIRECT, DENIED, SERVER, DNS, TLS, TIMEOUT, OFFLINE }
 
@@ -129,13 +129,16 @@ final class Webapp {
         try {
             JSONArray options = new JSONObject(body).getJSONArray("providers");
             if (options.length() == 0) return Result.NO_LOGIN;
+            boolean recognized = false;
             for (int i = 0; i < options.length(); i++) {
                 JSONObject p = options.getJSONObject(i);
                 if (p.opt("name") instanceof String && !p.getString("name").trim().isEmpty()
                         && p.opt("display_name") instanceof String && p.opt("supports_password") instanceof Boolean) {
-                    return Result.READY;
+                    if ("basic".equals(p.getString("name")) && p.getBoolean("supports_password")) return Result.READY;
+                    recognized = true;
                 }
             }
+            if (recognized) return Result.NO_LOGIN;
         } catch (JSONException ignored) {
             // Not a Webapp login response. Never display the raw body or URL.
         }

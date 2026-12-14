@@ -6,30 +6,28 @@
     <string name="lead">Enter your Hermes Webapp URL or hostname from your desktop browser.</string>
     <string name="field">Server URL</string>
     <string name="paste">Paste</string>
-    <string name="connect">Connect and open</string>
+    <string name="connect">Continue</string>
     <string name="checking">Checking server…</string>
-    <string name="privacy">Only the URL is saved in this app. You sign in through your browser.</string>
+    <string name="privacy">Sign in here with your Webapp username and password. You can forget this address at any time.</string>
     <string name="help">Where do I find the URL?</string>
     <string name="help_open">Hide setup help</string>
     <string name="help_intro">Copy the HTTPS address from your Webapp in a desktop browser, or run this on the server:</string>
     <string name="help_more">If unset, configure HTTPS and sign-in on your server. Connect your phone to the same VPN if needed. Do not paste an API key or a one-time login link.</string>
-    <string name="guide">Open server setup guide</string>
     <string name="adb">Developer: ADB trial</string>
     <string name="not_paired">Start companion.py on your computer, then try again. ADB is not needed for Webapp access.</string>
-    <string name="open">Open Hermes</string>
+    <string name="open">Open chat</string>
     <string name="saved">Saved server</string>
     <string name="back">Back to saved server</string>
     <string name="change">Change server</string>
     <string name="forget">Forget this URL</string>
-    <string name="forgot">URL removed. To sign out, use your browser.</string>
-    <string name="no_browser">Cannot open a browser. Check your default browser.</string>
+    <string name="forgot">Server address removed.</string>
     <string name="no_clip">Copy the Webapp address first.</string>
     <string name="empty">Enter your server URL.</string>
     <string name="invalid">Check the address. Example: https://hermes.example.com</string>
     <string name="need_https">Use the HTTPS Webapp address, not HTTP or a WebSocket URL.</string>
     <string name="local">This address points to the phone. Use your server’s HTTPS hostname or VPN address.</string>
     <string name="root_only">Use the host and optional port only. Remove /api, /v1, or login codes.</string>
-    <string name="no_login">No browser sign-in method is available. Check Webapp authentication on the server.</string>
+    <string name="no_login">This version needs Hermes username and password sign-in (basic). SSO-only servers are not supported.</string>
     <string name="not_webapp">Could not identify a Hermes Webapp. Use the Webapp URL from your desktop browser, not a model API.</string>
     <string name="redirect">The server redirected the check. Verify the final Webapp address and try that URL.</string>
     <string name="denied">Access denied. Check your VPN or the server’s access settings.</string>
@@ -39,4 +37,144 @@
     <string name="timeout">Connection timed out. Check your network and try again.</string>
     <string name="offline">Cannot connect. Check your Wi-Fi, VPN and server status.</string>
     <string name="retry">Try again</string>
+    <string name="signin">Sign in</string>
+    <string name="username">Username</string>
+    <string name="password">Password</string>
+    <string name="trusted">Check the server address before entering your Webapp password. Use a trusted network or VPN.</string>
+    <string name="back_server">Server settings</string>
+    <string name="required">Enter both your username and password.</string>
+    <string name="signing_in">Signing in…</string>
+    <string name="invalid_login">Sign-in failed. Check your username and password.</string>
+    <string name="limited">Too many requests. Please wait before trying again.</string>
+    <string name="socket_failed">Could not open chat. Check your connection and WebSocket settings.</string>
+    <string name="expired">Session expired. Please sign in again.</string>
+    <string name="sessions">Chats</string>
+    <string name="create">＋ New chat</string>
+    <string name="refresh">Refresh</string>
+    <string name="sign_out">Sign out</string>
+    <string name="empty_list">No chats yet. Start a new chat above.</string>
+    <string name="loading">Connecting to chat…</string>
+    <string name="loading_list">Fetching chats…</string>
+    <string name="opening_chat">Opening conversation…</string>
+    <string name="sync_chat">Checking conversation status…</string>
+    <string name="older">Show earlier messages</string>
+    <string name="no_recent">No visible messages in this part of the conversation.</string>
+    <string name="history_wait">Fetching recent messages…</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="rpc_failed">Could not load this conversation. Refresh or choose another chat.</string>
+    <string name="untitled">Untitled chat</string>
+    <string name="active">In progress</string>
+    <string name="send">Send</string>
+    <string name="me">You</string>
+    <string name="message_hint">Message Hermes</string>
+    <string name="answer_hint">Answer the question</string>
+    <string name="sent_pending">Sending…</string>
+    <string name="turn_failed">The turn did not finish. Check the conversation.</string>
+    <string name="unknown_result">Delivery unconfirmed. Check the history before sending again.</string>
+    <string name="waiting">Action required. Open this request on your PC.</string>
+    <string name="answer_stale">The question has changed. Check the latest message.</string>
+    <string name="reply">Reply</string>
+    <string name="empty_thread">What would you like to ask?</string>
+    <string name="image">View image · %1$s</string>
+    <string name="image_failed">Image unavailable or too large. Check server access.</string>
+    <string name="zoom">Reply image. Pinch or double tap to zoom.</string>
+    <string name="close_image">Close</string>
+    <string name="alerts_channel">Chat alerts</string>
+    <string name="notify_done">Task complete</string>
+    <string name="notify_error">Task failed</string>
+    <string name="notify_question">A question needs your answer</string>
+    <string name="notify_approval">Approval required</string>
+    <string name="notify_test">Test notification</string>
+    <string name="notify_info">Chat alerts include questions, approvals, completions and failures, including PC chats. When enabled, the app keeps an encrypted sign-in and an ongoing connection. No message text appears in alerts.</string>
+    <string name="notify_on">Notifications: on</string>
+    <string name="notify_connecting">Notifications: connecting…</string>
+    <string name="notify_retry">Notifications: reconnecting…</string>
+    <string name="notify_session">Notifications: until app stops</string>
+    <string name="notify_off">Notifications off · settings</string>
+    <string name="notify_problem">Notifications offline · retry</string>
+    <string name="notify_check">Test alert</string>
+    <string name="notify_channel">Background connection</string>
+    <string name="notify_end">Sign in again to receive alerts</string>
+    <string name="notify_wait">Checking chat…</string>
+    <string name="notify_pending">Open the alert again after finishing the current draft.</string>
+    <string name="notify_enable">Enable chat alerts</string>
+    <string name="notify_disable">Stop receiving</string>
+    <string name="notify_settings">Notification settings</string>
+    <string name="notify_inactive">Notifications: paused</string>
+    <string name="review">Review request</string>
+    <string name="allow_once">Allow once</string>
+    <string name="deny">Deny</string>
+    <string name="review_details">Server: %1$s\nFolder: %2$s\n\n%3$s\n%4$s</string>
+    <string name="review_current">Review the request before deciding.</string>
+    <string name="unit_code" translatable="false">HERMES / UNIT-01</string>
+    <string name="unit_ver" translatable="false">GW 1.0</string>
+    <string name="mod_gateway" translatable="false">MOD 01 // GATEWAY</string>
+    <string name="mod_saved" translatable="false">MOD 01 // SAVED GATEWAY</string>
+    <string name="mod_setup" translatable="false">MOD 02 // SETUP &amp; CLI</string>
+    <string name="mod_auth" translatable="false">MOD 01 // AUTHENTICATION</string>
+    <string name="tel_link" translatable="false">LINK</string>
+    <string name="tel_task" translatable="false">TASK</string>
+    <string name="tel_mode" translatable="false">MODE</string>
+    <string name="tel_proto" translatable="false">PROTO</string>
+    <string name="tel_proto_val" translatable="false">HTTPS BASIC</string>
+    <string name="tel_https" translatable="false">HTTPS TLS</string>
+    <string name="tel_online" translatable="false">ONLINE</string>
+    <string name="tel_offline" translatable="false">OFFLINE</string>
+    <string name="tel_ready" translatable="false">READY</string>
+    <string name="tel_setup" translatable="false">SETUP</string>
+    <string name="tel_saved" translatable="false">SAVED</string>
+    <string name="tel_checking" translatable="false">CHECKING</string>
+    <string name="tel_running" translatable="false">RUNNING</string>
+    <string name="tel_approval" translatable="false">APPROVAL</string>
+    <string name="tel_question" translatable="false">QUESTION</string>
+    <string name="tel_failed" translatable="false">CHECK</string>
+    <string name="tel_interlock" translatable="false">INTERLOCK</string>
+    <string name="channels_label" translatable="false">ACTIVE CHANNELS</string>
+    <string name="tel_project" translatable="false">PROJECT</string>
+    <string name="tel_model" translatable="false">MODEL</string>
+    <string name="tel_effort" translatable="false">EFFORT</string>
+    <string name="tel_stopping" translatable="false">STOPPING</string>
+    <string name="all_projects">All projects</string>
+    <string name="choose_project">Select project</string>
+    <string name="no_projects">No projects configured on this server.</string>
+    <string name="project_changed">Project filter: %1$s</string>
+    <string name="choose_model">Select model</string>
+    <string name="no_models">No models returned by the server.</string>
+    <string name="model_updated">Model set to %1$s</string>
+    <string name="model_failed">Could not change model.</string>
+    <string name="confirm_model">Confirm model switch</string>
+    <string name="choose_effort">Reasoning effort</string>
+    <string name="effort_auto">auto</string>
+    <string name="effort_updated">Reasoning effort: %1$s</string>
+    <string name="choose_folder">Change working folder</string>
+    <string name="folder_updated">Folder set to %1$s</string>
+    <string name="folder_failed">Could not change folder while busy or unavailable.</string>
+    <string name="attach_image">Image</string>
+    <string name="attaching_image">Attaching image…</string>
+    <string name="attach_failed">Could not attach image.</string>
+    <string name="attach_remove">Remove %1$s</string>
+    <string name="media_loading">Loading preview…</string>
+    <string name="media_retry">Retry image · %1$s</string>
+    <string name="media_zoom">Zoom</string>
+    <string name="stop">Stop</string>
+    <string name="stopping">Stopping…</string>
+    <string name="stop_failed">Could not stop the current run.</string>
+    <string name="tool_only_range">Only tool calls in this range. Tap Show earlier messages again.</string>
+    <string name="err_rate_limit">%1$s rate limit reached</string>
+    <string name="err_rate_limit_generic">Provider rate limit reached</string>
+    <string name="err_usage_limit">Usage or token limit reached</string>
+    <string name="err_billing">Credit or billing limit reached</string>
+    <string name="err_auth">Provider authentication error</string>
+    <string name="err_context">Context window limit reached</string>
+    <string name="err_generic">Turn failed</string>
+    <string name="err_resets_at">Resets at %1$s</string>
+    <string name="err_switch_model">Switch model</string>
+    <string name="err_details">Details</string>
+    <string name="err_details_title">Error details</string>
+    <string name="err_dismiss">Dismiss</string>
+    <string name="err_load_projects">Could not load projects.</string>
+    <string name="err_load_models">Could not load model list.</string>
+    <string name="err_detach_failed">Could not remove attached image.</string>
+    <string name="err_interrupted_tag" translatable="false">ALERT // INTERRUPTED</string>
+    <string name="err_error_tag" translatable="false">ALERT // ERROR</string>
 </resources>

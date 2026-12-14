@@ -1,12 +1,10 @@
 package io.github.medaka0213.hermes;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -19,14 +17,13 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
-import androidx.browser.customtabs.CustomTabsIntent;
 import java.io.File;
 import java.util.concurrent.Future;
+import java.util.function.Function;
 
 /** Server picker. No WebView, password entry, or Gateway credentials here. */
 public final class MainActivity extends Activity {
     private static final String SERVER = "origin";
-    private static final String GUIDE = "https://hermesagent.com/docs/user-guide/features/webapp-auth";
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private EditText address;
@@ -34,6 +31,7 @@ public final class MainActivity extends Activity {
     private Button connect, change, help;
     private boolean editing;
     private String saved;
+    Function<String, Webapp.Result> discovery = Webapp::check;
     private Future<?> request;
     private int generation;
 
@@ -63,11 +61,10 @@ public final class MainActivity extends Activity {
             return true;
         });
         findViewById(R.id.paste).setOnClickListener(v -> paste());
-        connect.setOnClickListener(v -> {
-            if (editing) check(); else openWebapp(saved);
-        });
+        connect.setOnClickListener(v -> check());
         change.setOnClickListener(v -> show(!editing));
         findViewById(R.id.forget).setOnClickListener(v -> {
+            ((TrialApp)getApplication()).signOut();
             prefs.edit().remove(SERVER).apply();
             saved = "";
             show(true);
@@ -82,7 +79,6 @@ public final class MainActivity extends Activity {
             if (expand) instructions.post(() -> instructions.requestRectangleOnScreen(
                     new android.graphics.Rect(0, 0, instructions.getWidth(), instructions.getHeight())));
         });
-        findViewById(R.id.guide).setOnClickListener(v -> launch(GUIDE));
         findViewById(R.id.adb).setOnClickListener(v -> {
             if (paired()) startActivity(new Intent(this, TrialActivity.class));
             else visible(R.id.adb_hint, true);
@@ -111,6 +107,10 @@ public final class MainActivity extends Activity {
         editing = edit;
         ((TextView)findViewById(R.id.headline)).setText(edit ? R.string.headline : R.string.saved);
         ((TextView)findViewById(R.id.server)).setText(saved);
+        TextView mod = findViewById(R.id.mod_title);
+        if (mod != null) mod.setText(edit ? R.string.mod_gateway : R.string.mod_saved);
+        TextView mode = findViewById(R.id.tel_mode_val);
+        if (mode != null) mode.setText(edit ? R.string.tel_setup : R.string.tel_saved);
         visible(R.id.lead, edit);
         visible(R.id.form, edit);
         visible(R.id.server, !edit);
@@ -156,15 +156,17 @@ public final class MainActivity extends Activity {
 
     private void check() {
         if (request != null) return;
-        String origin = validate(address.getText().toString());
+        String origin = validate(editing ? address.getText().toString() : saved);
         if (origin == null) return;
-        address.setText(origin);
-        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(address.getWindowToken(), 0);
+        if (editing) {
+            address.setText(origin);
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(address.getWindowToken(), 0);
+        }
         visible(R.id.feedback, false);
         busy(true);
         int ticket = ++generation;
         request = ((TrialApp)getApplication()).io.submit(() -> {
-            Webapp.Result result = Webapp.check(origin);
+            Webapp.Result result = discovery.apply(origin);
             ui.post(() -> {
                 if (generation != ticket) return;
                 cancelCheck();
@@ -195,9 +197,16 @@ public final class MainActivity extends Activity {
 
     private void busy(boolean active) {
         connect.setEnabled(!active);
-        connect.setText(active ? R.string.checking : R.string.connect);
+        connect.setText(active ? R.string.checking : (editing ? R.string.connect : R.string.open));
         address.setEnabled(!active);
         findViewById(R.id.paste).setEnabled(!active);
+        TextView link = findViewById(R.id.tel_link_val);
+        View dot = findViewById(R.id.tel_link_dot);
+        if (link != null) {
+            link.setText(active ? R.string.tel_checking : R.string.tel_https);
+            link.setTextColor(getColor(active ? R.color.signal_vermilion : R.color.led_green));
+        }
+        if (dot != null) dot.setBackgroundResource(active ? R.drawable.led_signal : R.drawable.led_green);
     }
 
     private void cancelCheck() {
@@ -210,7 +219,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        // Do not open a tab later if the user left while the network was slow.
+        // Do not change screens later if the user left while the network was slow.
         cancelCheck();
         super.onPause();
     }
@@ -221,16 +230,6 @@ public final class MainActivity extends Activity {
         connect.setText(R.string.retry);
     }
 
-    private boolean launch(String url) {
-        try {
-            new CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, Uri.parse(url));
-            return true;
-        } catch (ActivityNotFoundException | SecurityException e) {
-            error(R.string.no_browser);
-            return false;
-        }
-    }
-
     void openWebapp(String origin) {
         try {
             origin = Webapp.address(origin);
@@ -239,7 +238,8 @@ public final class MainActivity extends Activity {
             error(R.string.invalid);
             return;
         }
-        if (!launch(origin)) return;
+        if (!origin.equals(saved)) ((TrialApp)getApplication()).signOut();
+        startActivity(new Intent(this, ChatActivity.class).putExtra(SERVER, origin));
         prefs.edit().putString(SERVER, origin).apply();
         saved = origin;
         show(false);

@@ -24,6 +24,29 @@ public final class TrialApp extends Application {
     private final CountDownLatch ready = new CountDownLatch(1);
     private JSONObject config;
     private SSLSocketFactory tls;
+    ChatAccess access;
+    String visibleChat;
+    ChatService receiver;
+    int receiverState = R.string.notify_connecting;
+    Runnable receiverChanged;
+
+    void stopReceiver() {
+        if (receiver != null) receiver.shutdown();
+        stopService(new Intent(this, ChatService.class));
+        access.forgetDisk();
+        for (var n : notifications.getActiveNotifications()) {
+            if (n.getId() == ChatAlerts.CHAT) notifications.cancel(n.getTag(), n.getId());
+        }
+    }
+
+    void signOut() {
+        stopReceiver();
+        access.clear();
+        visibleChat = null;
+        getSharedPreferences("chat_alerts", MODE_PRIVATE).edit().clear().apply();
+        getSharedPreferences("cursors", MODE_PRIVATE).edit().clear().apply();
+    }
+
     TrialActivity visible;
     private boolean listening;
     JSONObject state;
@@ -34,8 +57,9 @@ public final class TrialApp extends Application {
 
     @Override public void onCreate() {
         super.onCreate();
+        access = new ChatAccess(this, ChatAccess::deviceKey);
         notifications = getSystemService(NotificationManager.class);
-        NotificationChannel c = new NotificationChannel(CHANNEL,"質問・完了",NotificationManager.IMPORTANCE_HIGH);
+        NotificationChannel c = new NotificationChannel(CHANNEL,getString(R.string.alerts_channel),NotificationManager.IMPORTANCE_HIGH);
         c.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         notifications.createNotificationChannel(c);
     }

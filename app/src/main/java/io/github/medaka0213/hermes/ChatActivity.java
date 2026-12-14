@@ -1,0 +1,814 @@
+package io.github.medaka0213.hermes;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.widget.Toast;
+import android.os.Bundle;
+import android.view.WindowManager;
+import android.widget.TextView;
+import android.widget.ListView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.BaseAdapter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import okhttp3.OkHttpClient;
+import org.json.JSONObject;
+import org.json.JSONArray;
+import static io.github.medaka0213.hermes.Gateway.fields;
+import android.widget.EditText;
+
+public final class ChatActivity extends Activity implements Gateway.Events {
+    private OkHttpClient.Builder http = new OkHttpClient.Builder();
+    private Gateway gateway;
+    private boolean signedIn;
+    private boolean connected;
+    private boolean busy;
+    private Room room;
+    private String openingId;
+    private ListView history;
+    private TextView status;
+    private String origin;
+    private TrialApp app;
+    private SharedPreferences prefs;
+    private String binding = "", target = "", username = "", targetUser = "";
+    private boolean resumed;
+    private boolean pickingProject;
+    private static final int ASK = 73;
+    private static final int PICK_IMAGE = 74;
+    private String activeProjectId = "", activeProjectName = "", activeProjectPath = "";
+    private List<String> activeProjectFolders = new ArrayList<>();
+    private List<JSONObject> allRows = new ArrayList<>();
+    private final List<JSONObject> visibleRows = new ArrayList<>();
+    private BaseAdapter listAdapter;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        app = (TrialApp)getApplication();
+        prefs = getSharedPreferences("webapp", MODE_PRIVATE);
+        String saved = prefs.getString("origin", "");
+        boolean notification = validTap(getIntent());
+        if (saved.isEmpty() || (!notification && !saved.equals(getIntent().getStringExtra("origin")))) {
+            finish();
+            return;
+        }
+        try { origin = Webapp.address(saved); }
+        catch (IllegalArgumentException e) { finish(); return; }
+        // onNewIntent does not replace the launch Intent, so a recreated Activity must prefer the
+        // conversation it was actually showing over the first notification that created it.
+        if (state != null && app.access.binding().equals(state.getString("binding"))) {
+            target = state.getString("conversation", "");
+            username = state.getString("username", "");
+            targetUser = state.getString("targetUser", "");
+        } else if (notification) {
+            target = getIntent().getStringExtra("conversation");
+            if (target.isEmpty()) new ChatAlerts(app, app.access.binding()).read("");
+        }
+        restore(notification);
+    }
+
+    private void restore(boolean notification) {
+        Gateway.Cookies session = app.access.open(origin);
+        if (session == null) {
+            if (notification) {
+                targetUser = app.access.user();
+                if (targetUser == null) { targetUser = ""; target = ""; }
+            }
+            signInForm();
+        } else {
+            binding = app.access.binding();
+            username = app.access.user();
+            if (notification) targetUser = username;
+            setContentView(R.layout.chats);
+            status = findViewById(R.id.status);
+            history = findViewById(R.id.history);
+            setBusy(true, notification ? R.string.notify_wait : R.string.loading);
+            findViewById(R.id.exit).setOnClickListener(v -> logout());
+            gateway = new Gateway(origin, app.io, http, this);
+            gateway.reconnectWith(session);
+        }
+    }
+
+    private void signInForm() {
+        setContentView(R.layout.signin);
+        ((TextView)findViewById(R.id.host)).setText(origin);
+        findViewById(R.id.exit).setOnClickListener(v -> finish());
+        EditText user = findViewById(R.id.username);
+        if (!username.isEmpty()) user.setText(username);
+        EditText password = findViewById(R.id.password);
+        TextView problem = findViewById(R.id.problem);
+        findViewById(R.id.signin).setOnClickListener(v -> {
+            if (user.getText().toString().trim().isEmpty() || password.length() == 0) {
+                problem.setText(R.string.required);
+                return;
+            }
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(v.getWindowToken(), 0);
+            v.setEnabled(false);
+            user.setEnabled(false);
+            password.setEnabled(false);
+            ((TextView)v).setText(R.string.signing_in);
+            problem.setText("");
+            binding = ""; // Manual sign-in starts a new login, even after a failed restore.
+            username = user.getText().toString().trim();
+            gateway = new Gateway(origin, app.io, http, this);
+            gateway.connect(username, password.getText().toString());
+            password.setText("");
+        });
+    }
+
+    @Override public void ready() {
+        if (isFinishing() || isDestroyed()) return;
+        connected = true;
+        gateway.rpc("runtime.describe", fields(), contract -> {
+            if (contract == null || !contract.has("session_create")) {
+                gateway.close();
+                signedIn = false;
+                disconnected(R.string.socket_failed);
+                return;
+            }
+            if (binding.isEmpty()) {
+                if (!targetUser.isEmpty() && !targetUser.equals(username)) target = "";
+                app.signOut();
+                binding = app.access.login(origin, gateway.session(), username);
+            } else if (!binding.equals(app.access.binding())) { finish(); return; }
+            signedIn = true;
+            if (room == null) showList(); else room.reconnected();
+            if (resumed) notifications();
+        });
+    }
+
+    @Override public void disconnected(int reason) {
+        if (isFinishing() || isDestroyed()) return;
+        closeImage();
+        connected = busy = pickingProject = false;
+        openingId = null;
+        openingEvents.clear();
+        if (!signedIn || reason == R.string.expired) {
+            if (room != null) { stopViewing(room.id()); target = room.id(); targetUser = username; }
+            room = null;
+            history = null;
+            status = null;
+            gateway.close();
+            gateway = null;
+            signedIn = false;
+            if (reason == R.string.expired && !binding.isEmpty() && binding.equals(app.access.binding())) {
+                targetUser = username;
+                app.signOut();
+                binding = "";
+            }
+            signInForm();
+            ((TextView)findViewById(R.id.problem)).setText(reason);
+        } else if (room != null) {
+            room.offline(reason);
+        } else {
+            setBusy(false, reason);
+        }
+    }
+
+    private void showList() {
+        pickingProject = false;
+        setContentView(R.layout.chats);
+        ((TextView)findViewById(R.id.host)).setText(origin);
+        history = findViewById(R.id.history);
+        status = findViewById(R.id.status);
+        findViewById(R.id.exit).setOnClickListener(v -> logout());
+        findViewById(R.id.alerts).setOnClickListener(v -> alertSettings());
+        findViewById(R.id.test_alert).setOnClickListener(v -> {
+            if (app.receiver != null) app.receiver.testAlert();
+        });
+        updateAlerts();
+        findViewById(R.id.refresh).setOnClickListener(v -> {
+            if (connected) loadList();
+            else { setBusy(true, R.string.loading); gateway.connect(null, null); }
+        });
+        View projectPick = findViewById(R.id.project_pick);
+        if (projectPick != null) {
+            updateProjectButton();
+            projectPick.setOnClickListener(v -> pickProject());
+        }
+        findViewById(R.id.create).setOnClickListener(v -> openChat(null));
+        history.setOnItemClickListener((parent, view, position, id) -> openChat((JSONObject)parent.getItemAtPosition(position)));
+        if (connected) loadList(); else setBusy(false, R.string.socket_failed);
+    }
+
+    private void updateProjectButton() {
+        TextView btn = findViewById(R.id.project_pick);
+        if (btn == null) return;
+        if (activeProjectId.isEmpty()) {
+            btn.setText(R.string.all_projects);
+        } else {
+            String tail = shortPath(activeProjectPath);
+            btn.setText(tail.isEmpty() ? activeProjectName : activeProjectName + " · " + tail);
+        }
+    }
+
+    static String shortPath(String path) {
+        if (path == null || path.isEmpty()) return "";
+        String clean = path.endsWith("/") && path.length() > 1 ? path.substring(0, path.length() - 1) : path;
+        int slash = clean.lastIndexOf('/');
+        return slash >= 0 ? clean.substring(slash + 1) : clean;
+    }
+
+    private void pickProject() {
+        if (!connected || busy || gateway == null || pickingProject) return;
+        pickingProject = true;
+        TextView btn = findViewById(R.id.project_pick);
+        if (btn != null) { btn.setEnabled(false); btn.setText("…"); }
+        gateway.rpc("projects.list", fields(), result -> {
+            pickingProject = false;
+            if (isFinishing() || isDestroyed() || history == null) return;
+            updateProjectButton();
+            if (btn != null) btn.setEnabled(!busy && connected);
+            if (result == null) {
+                Toast.makeText(this, withReason(R.string.err_load_projects), Toast.LENGTH_LONG).show();
+                return;
+            }
+            JSONArray projects = result.optJSONArray("projects");
+            List<JSONObject> choices = new ArrayList<>();
+            if (projects != null) {
+                for (int i = 0; i < projects.length(); i++) {
+                    JSONObject p = projects.optJSONObject(i);
+                    if (p != null && !p.optBoolean("archived")) choices.add(p);
+                }
+            }
+            if (choices.isEmpty() && activeProjectId.isEmpty()) {
+                Toast.makeText(this, R.string.no_projects, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String[] labels = new String[choices.size() + 1];
+            labels[0] = (activeProjectId.isEmpty() ? "● " : "   ") + getString(R.string.all_projects);
+            for (int i = 0; i < choices.size(); i++) {
+                JSONObject p = choices.get(i);
+                String id = text(p, "id");
+                String name = text(p, "name");
+                String path = shortPath(text(p, "primary_path"));
+                String prefix = id.equals(activeProjectId) ? "● " : "   ";
+                labels[i + 1] = path.isEmpty() ? prefix + name : prefix + name + " (" + path + ")";
+            }
+            var dialog = new android.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.choose_project)
+                    .setItems(labels, (d, which) -> {
+                        if (!connected || gateway == null) return;
+                        final String nextId, nextName, nextPath;
+                        final List<String> nextFolders;
+                        if (which == 0) {
+                            nextId = "";
+                            nextName = "";
+                            nextPath = "";
+                            nextFolders = new ArrayList<>();
+                        } else {
+                            JSONObject chosen = choices.get(which - 1);
+                            nextId = text(chosen, "id");
+                            nextName = text(chosen, "name");
+                            nextFolders = extractFolders(chosen);
+                            String p = text(chosen, "primary_path");
+                            nextPath = p.isEmpty() && !nextFolders.isEmpty() ? nextFolders.get(0) : p;
+                        }
+                        gateway.rpc("projects.set_active",
+                                fields("id", nextId.isEmpty() ? JSONObject.NULL : nextId), res -> {
+                            if (isFinishing() || isDestroyed() || history == null) return;
+                            if (res == null) {
+                                Toast.makeText(this, withReason(R.string.err_load_projects), Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            activeProjectId = nextId;
+                            activeProjectName = nextName;
+                            activeProjectPath = nextPath;
+                            activeProjectFolders = nextFolders;
+                            updateProjectButton();
+                            applyProjectFilter();
+                            Toast.makeText(this, getString(R.string.project_changed,
+                                    activeProjectId.isEmpty() ? getString(R.string.all_projects) : activeProjectName),
+                                    Toast.LENGTH_SHORT).show();
+                        });
+                    })
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .create();
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.show();
+        });
+    }
+
+    static List<String> extractFolders(JSONObject project) {
+        List<String> dirs = new ArrayList<>();
+        String primary = text(project, "primary_path");
+        if (!primary.isEmpty()) dirs.add(primary);
+        JSONArray folders = project == null ? null : project.optJSONArray("folders");
+        if (folders != null) {
+            for (int i = 0; i < folders.length(); i++) {
+                JSONObject f = folders.optJSONObject(i);
+                String p = text(f, "path");
+                if (!p.isEmpty() && !dirs.contains(p)) dirs.add(p);
+            }
+        }
+        return dirs;
+    }
+
+    private boolean matchesProject(JSONObject row) {
+        if (activeProjectId.isEmpty()) return true;
+        if (activeProjectId.equals(text(row, "project_id"))) return true;
+        String cwd = text(row, "cwd");
+        if (cwd.isEmpty()) return false;
+        for (String dir : activeProjectFolders) {
+            if ("/".equals(dir)) { if (cwd.startsWith("/")) return true; continue; }
+            String base = dir.endsWith("/") && dir.length() > 1 ? dir.substring(0, dir.length() - 1) : dir;
+            if (cwd.equals(base) || cwd.startsWith(base + "/")) return true;
+        }
+        return false;
+    }
+
+    private void applyProjectFilter() {
+        visibleRows.clear();
+        for (JSONObject row : allRows) {
+            if (matchesProject(row)) visibleRows.add(row);
+        }
+        if (listAdapter != null) listAdapter.notifyDataSetChanged();
+        if (status != null && !busy) {
+            int msg = visibleRows.isEmpty() ? R.string.empty_list : 0;
+            status.setText(msg == 0 ? "" : getString(msg));
+            status.setVisibility(msg == 0 ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private void setBusy(boolean active, int message) {
+        busy = active;
+        status.setText(message == 0 ? "" : getString(message));
+        status.setVisibility(message == 0 ? View.GONE : View.VISIBLE);
+        View dot = findViewById(R.id.link_dot);
+        if (dot != null) dot.setBackgroundResource(connected ? R.drawable.led_green : R.drawable.led_signal);
+        TextView refresh = findViewById(R.id.refresh);
+        refresh.setText(connected ? R.string.refresh : R.string.reconnect);
+        refresh.setEnabled(!active);
+        View projectPick = findViewById(R.id.project_pick);
+        if (projectPick != null) projectPick.setEnabled(!active && connected);
+        findViewById(R.id.create).setEnabled(!active && connected);
+        history.setEnabled(!active && connected);
+    }
+
+    private void loadList() {
+        setBusy(true, R.string.loading_list);
+        // Don't keep a failed first read busy for a second RPC deadline.
+        gateway.rpc("session.list", fields("scope", "live", "limit", 80), live -> {
+            if (live == null || live.optJSONArray("sessions") == null) {
+                setBusy(false, R.string.rpc_failed);
+                return;
+            }
+            gateway.rpc("session.list", fields("scope", "stored", "limit", 80), stored -> listed(live, stored));
+        });
+    }
+
+    static List<JSONObject> merge(JSONArray... pages) {
+        java.util.LinkedHashMap<String,JSONObject> index = new java.util.LinkedHashMap<>();
+        for (JSONArray sessions : pages) {
+            for (int i = 0; i < sessions.length(); i++) {
+                JSONObject row = sessions.optJSONObject(i);
+                String key = text(row, "session_id");
+                if (!key.isEmpty()) index.putIfAbsent(key, row);
+            }
+        }
+        return new ArrayList<>(index.values());
+    }
+
+    private void listed(JSONObject live, JSONObject stored) {
+        if (live == null || stored == null || live.optJSONArray("sessions") == null || stored.optJSONArray("sessions") == null) {
+            setBusy(false, R.string.rpc_failed);
+            return;
+        }
+        allRows = merge(live.optJSONArray("sessions"), stored.optJSONArray("sessions"));
+        visibleRows.clear();
+        for (JSONObject row : allRows) {
+            if (matchesProject(row)) visibleRows.add(row);
+        }
+        listAdapter = new BaseAdapter() {
+            public int getCount() { return visibleRows.size(); }
+            public JSONObject getItem(int i) { return visibleRows.get(i); }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View recycled, ViewGroup parent) {
+                View v = recycled == null ? getLayoutInflater().inflate(R.layout.conversation, parent, false) : recycled;
+                JSONObject row = getItem(i);
+                boolean running = row.optBoolean("running");
+                TextView num = v.findViewById(R.id.slot_num);
+                View rail = v.findViewById(R.id.slot_rail);
+                View dot = v.findViewById(R.id.slot_dot);
+                if (num != null) {
+                    num.setText(String.format(java.util.Locale.US, "%02d", i + 1));
+                    num.setTextColor(getColor(running ? R.color.bezel_ink : R.color.ink_secondary));
+                }
+                if (rail != null) rail.setBackgroundColor(getColor(running ? R.color.signal_vermilion : R.color.panel_header));
+                if (dot != null) dot.setBackgroundResource(running ? R.drawable.led_green : R.drawable.led_muted);
+                ((TextView)v.findViewById(R.id.name)).setText(title(row));
+                String subtitle = text(row, "last_reply");
+                if (subtitle.isEmpty()) subtitle = text(row, "source");
+                TextView preview = v.findViewById(R.id.preview);
+                preview.setText(running ? getString(R.string.active) : subtitle);
+                preview.setTextColor(getColor(running ? R.color.signal_vermilion : R.color.ink_secondary));
+                TextView meta = v.findViewById(R.id.meta);
+                if (meta != null) {
+                    String folder = shortPath(text(row, "cwd"));
+                    String model = text(row, "model");
+                    StringBuilder info = new StringBuilder();
+                    if (!folder.isEmpty()) info.append(folder);
+                    if (!model.isEmpty()) {
+                        if (info.length() > 0) info.append(" · ");
+                        info.append(model);
+                    }
+                    meta.setText(info.toString());
+                    meta.setVisibility(info.length() > 0 ? View.VISIBLE : View.GONE);
+                }
+                return v;
+            }
+        };
+        history.setAdapter(listAdapter);
+        setBusy(false, visibleRows.isEmpty() ? R.string.empty_list : 0);
+        if (!target.isEmpty()) {
+            for (JSONObject row : allRows) {
+                if (target.equals(text(row, "session_id"))) { openChat(row); return; }
+            }
+            resolveTarget(target, "live", false);
+        }
+        // Both background reads fill the same displayed rows, even for IDs in both lists.
+        var missing = new java.util.HashMap<String, JSONObject>();
+        for (JSONObject row : allRows) {
+            if (text(row, "title").isEmpty() && text(row, "preview").isEmpty())
+                missing.put(text(row, "session_id"), row);
+        }
+        previews("live", live.optJSONArray("sessions"), missing);
+        previews("stored", stored.optJSONArray("sessions"), missing);
+    }
+
+    // A tapped or restored chat may have left the live list. Keep the picker usable during lookup.
+    private void resolveTarget(String id, String scope, boolean earlierFailed) {
+        var adapter = history.getAdapter();
+        gateway.rpc("session.list", fields("scope", scope, "limit", 200), page -> {
+            if (history == null || history.getAdapter() != adapter || busy || !connected
+                    || !id.equals(target) || !binding.equals(app.access.binding())) return;
+            JSONArray sessions = page == null ? null : page.optJSONArray("sessions");
+            if (sessions != null) {
+                for (int i = 0; i < sessions.length(); i++) {
+                    JSONObject row = sessions.optJSONObject(i);
+                    if (id.equals(text(row, "session_id"))) { openChat(row); return; }
+                }
+            }
+            boolean failedRead = earlierFailed || sessions == null;
+            if (scope.equals("live")) { resolveTarget(id, "stored", failedRead); return; }
+            if (!failedRead) target = ""; // Never resume an unlisted ID or fall back to another chat.
+            setBusy(false, R.string.rpc_failed);
+        });
+    }
+
+    private void previews(String scope, JSONArray page, Map<String, JSONObject> missing) {
+        var wanted = new java.util.HashSet<String>();
+        for (int i = 0; i < page.length(); i++) {
+            JSONObject row = page.optJSONObject(i);
+            String id = text(row, "session_id");
+            if (row != null && row.optInt("message_count", 0) > 0 && missing.containsKey(id)) wanted.add(id);
+        }
+        if (wanted.isEmpty() || history == null || !connected) return;
+        var adapter = (BaseAdapter)history.getAdapter();
+        gateway.rpc("session.list", fields("scope", scope, "limit", 80, "picker", true), result -> {
+            if (history == null || history.getAdapter() != adapter || result == null) return;
+            JSONArray details = result.optJSONArray("sessions");
+            if (details == null) return;
+            for (int i = 0; i < details.length(); i++) {
+                JSONObject detail = details.optJSONObject(i);
+                String id = text(detail, "session_id"), preview = text(detail, "preview");
+                if (!wanted.contains(id) || preview.isEmpty()) continue;
+                JSONObject row = missing.remove(id); // First nonempty preview wins across scopes.
+                if (row == null) continue;
+                try { row.put("preview", preview); }
+                catch (org.json.JSONException ignored) { /* Keep the compact row. */ }
+            }
+            adapter.notifyDataSetChanged();
+        });
+    }
+
+    private String title(JSONObject row) {
+        String title = text(row, "title");
+        if (title.isEmpty()) title = text(row, "preview");
+        return title.isEmpty() ? getString(R.string.untitled) : title;
+    }
+
+    static String text(JSONObject data, String key) {
+        return data != null && data.opt(key) instanceof String value ? value : "";
+    }
+
+    private void openChat(JSONObject row) {
+        if (busy || !connected || room != null) return;
+        setBusy(true, R.string.opening_chat);
+        String id = text(row, "session_id");
+        openingId = id;
+        openingEvents.clear();
+        if (!target.equals(id)) target = ""; // An explicit selection replaces a failed notification request.
+        JSONObject params = row == null ? newSessionParams() : Room.resume(id);
+        gateway.rpc(row == null ? "session.create" : "session.resume", params, snapshot -> {
+            boolean gap = openingId == null;
+            openingId = null;
+            // A newer notification may have arrived while this request was in flight.
+            if (!target.isEmpty() && !target.equals(id)) {
+                String opened = text(snapshot, "session_id"), sub = text(snapshot, "subscription_id");
+                if (!opened.isEmpty() && !sub.isEmpty() && (id.isEmpty() || id.equals(opened))) {
+                    gateway.rpc("session.detach", fields("session_id", opened, "subscription_id", sub), ignored -> {});
+                }
+                if (connected) loadList();
+                return;
+            }
+            if (!Room.valid(snapshot, id)) { setBusy(false, R.string.rpc_failed); return; }
+            busy = false;
+            // Fanout can retire the subscription before the first reply creates a Room.
+            if (gap) {
+                openChat(row == null ? snapshot : row);
+                return;
+            }
+            target = "";
+            history = null;
+            status = null;
+            // The first transcript send can synchronously call disconnected().
+            room = new Room(this, gateway::rpc, () -> gateway.connect(null, null), text(snapshot, "session_id"), title(row));
+            room.apply(snapshot);
+            long watermark = snapshot.optLong("last_sequence", -1);
+            String epoch = text(snapshot, "replay_epoch");
+            for (JSONObject early : openingEvents) {
+                long seq = early.optLong("seq", -1);
+                if (seq < 0 || !epoch.equals(text(early, "replay_epoch")) || seq > watermark) room.event(early);
+            }
+            openingEvents.clear();
+        });
+    }
+
+    private JSONObject newSessionParams() {
+        JSONObject p = fields("source", "gui", "request_id", UUID.randomUUID().toString(),
+                "client", fields("name", "hermes-android", "kind", "mobile"));
+        if (!activeProjectPath.isEmpty()) {
+            try {
+                p.put("cwd", activeProjectPath);
+                p.put("cwd_explicit", true);
+            } catch (org.json.JSONException ignored) {}
+        }
+        return p;
+    }
+
+    private final java.util.ArrayList<JSONObject> openingEvents = new java.util.ArrayList<>();
+
+    String lastGatewayError() { return gateway == null ? "" : gateway.lastError(); }
+
+    String withReason(int fallback) {
+        String base = getString(fallback);
+        String reason = lastGatewayError();
+        if (reason == null || reason.trim().isEmpty()) return base;
+        String shortReason = reason.trim();
+        if (shortReason.length() > 140) shortReason = shortReason.substring(0, 139) + "…";
+        return base + " (" + shortReason + ")";
+    }
+
+    boolean canLoadMedia() { return connected && gateway != null; }
+
+    void fetchImage(Room source, String path, java.util.function.Consumer<android.graphics.Bitmap> done) {
+        if (source != room || !connected || gateway == null) { done.accept(null); return; }
+        gateway.image(path, bitmap -> {
+            if (room != source || isFinishing() || isDestroyed()) return;
+            done.accept(bitmap);
+        });
+    }
+
+    void showBitmap(android.graphics.Bitmap bitmap) {
+        if (bitmap == null || isFinishing() || isDestroyed()) return;
+        closeImage();
+        var photo = new TrialActivity.Zoom(this);
+        photo.setImageBitmap(bitmap);
+        photo.setContentDescription(getString(R.string.zoom));
+        viewer = new android.app.AlertDialog.Builder(this).setView(photo)
+                .setPositiveButton(R.string.close_image, null).create();
+        viewer.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        viewer.show();
+    }
+
+    void openImage(Room source, String path) {
+        if (source != room || !connected || imageLoading) return;
+        int request = ++imageRequest;
+        imageLoading = true;
+        gateway.image(path, bitmap -> {
+            if (request != imageRequest) return;
+            imageLoading = false;
+            if (room != source || !connected || isFinishing() || isDestroyed()) return;
+            if (bitmap == null) {
+                android.widget.Toast.makeText(this, R.string.image_failed, android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            showBitmap(bitmap);
+        });
+    }
+
+    void pickImage(Room source) {
+        if (source != room || !connected) return;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        try {
+            startActivityForResult(intent, PICK_IMAGE);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, R.string.attach_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_IMAGE || result != RESULT_OK || data == null || data.getData() == null || room == null) return;
+        android.net.Uri uri = data.getData();
+        Room targetRoom = room;
+        targetRoom.attaching(true);
+        app.io.execute(() -> {
+            String name = queryDisplayName(uri);
+            String encoded = null;
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                encoded = ReplyImage.encodeForUpload(in);
+            } catch (java.io.IOException | RuntimeException ignored) {}
+            String b64 = encoded;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || room != targetRoom) return;
+                if (b64 == null) {
+                    targetRoom.attaching(false);
+                    Toast.makeText(this, R.string.attach_failed, Toast.LENGTH_SHORT).show();
+                } else {
+                    targetRoom.attachImage(name, b64);
+                }
+            });
+        });
+    }
+
+    private String queryDisplayName(android.net.Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.trim().isEmpty()) return n.trim();
+            }
+        } catch (RuntimeException ignored) {}
+        return "photo.jpg";
+    }
+
+    private boolean imageLoading;
+    private int imageRequest;
+    private android.app.AlertDialog viewer;
+    private void closeImage() {
+        imageRequest++;
+        imageLoading = false;
+        if (viewer != null) { viewer.dismiss(); viewer = null; }
+    }
+
+    void leaveRoom() {
+        if (room == null || !room.leave()) return;
+        room = null;
+        showList();
+    }
+
+    @Override public void onBackPressed() {
+        if (room != null) leaveRoom(); else super.onBackPressed();
+    }
+
+    @Override public void event(JSONObject event) {
+        if (room != null) room.event(event);
+        else if (openingId != null && (openingId.isEmpty() || openingId.equals(text(event, "session_id")))) {
+            if ("session.replay_gap".equals(text(event, "type"))) openingId = null;
+            else openingEvents.add(event);
+        }
+        if (signedIn && binding.equals(app.access.binding()) && ChatService.allowed(app)
+                && !prefs.getBoolean("paused", false)) new ChatAlerts(app, binding).event(event);
+    }
+
+    private boolean validTap(Intent intent) {
+        String account = app.access.binding();
+        return !account.isEmpty() && account.equals(intent.getStringExtra("binding"))
+                && intent.getStringExtra("conversation") != null;
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (!validTap(intent) || !binding.equals(app.access.binding())) return;
+        String id = intent.getStringExtra("conversation");
+        if (id.isEmpty()) { new ChatAlerts(app, binding).read(""); return; }
+        if (room != null && room.id().equals(id)) { closeImage(); room.reload(); return; }
+        if (room != null && room.editing()) {
+            Toast.makeText(this, R.string.notify_pending, Toast.LENGTH_LONG).show();
+            return;
+        }
+        target = id;
+        targetUser = username;
+        closeImage();
+        if (gateway == null) restore(true);
+        else if (room != null) leaveRoom();
+        else if (!busy && signedIn) {
+            if (connected) loadList();
+            else { setBusy(true, R.string.loading); gateway.connect(null, null); }
+        }
+    }
+
+    @Override protected void onSaveInstanceState(android.os.Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("binding", binding);
+        out.putString("conversation", room == null ? target : room.id());
+        out.putString("username", username);
+        out.putString("targetUser", targetUser);
+    }
+
+    private void logout() {
+        app.signOut();
+        if (gateway != null) gateway.close();
+        finish();
+    }
+
+    String server() { return origin; }
+
+    void stopViewing(String id) {
+        if (resumed && id.equals(app.visibleChat)) app.visibleChat = null;
+    }
+
+    void viewing(String id) {
+        if (!signedIn || !resumed || !connected || !binding.equals(app.access.binding())) return;
+        app.visibleChat = id;
+        new ChatAlerts(app, binding).read(id);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (app == null || isFinishing()) return;
+        app.receiverChanged = this::updateAlerts;
+        if (signedIn) {
+            if (!binding.equals(app.access.binding())) { finish(); return; }
+            notifications();
+            if (room != null && room.attached()) viewing(room.id());
+        }
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        if (app != null) {
+            app.visibleChat = null;
+            app.receiverChanged = null;
+        }
+        super.onPause();
+    }
+
+    void notifications() {
+        if (app.access.binding().isEmpty() || prefs.getBoolean("paused", false)) { updateAlerts(); return; }
+        if (ChatService.allowed(app)) {
+            if (app.receiver == null) {
+                app.receiverState = R.string.notify_connecting;
+                try { startForegroundService(new Intent(this, ChatService.class)); }
+                catch (RuntimeException denied) { app.receiverState = R.string.notify_problem; }
+            }
+        } else {
+            app.stopReceiver();
+            if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked", false)
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                prefs.edit().putBoolean("asked", true).apply();
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, ASK);
+            }
+        }
+        updateAlerts();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(request, permissions, grants);
+        if (request == ASK && signedIn && resumed) notifications();
+    }
+
+    private void updateAlerts() {
+        TextView state = findViewById(R.id.alerts);
+        if (state == null) return;
+        boolean paused = prefs.getBoolean("paused", false);
+        boolean allowed = ChatService.allowed(app);
+        int label = paused ? R.string.notify_inactive : !allowed ? R.string.notify_off : app.receiverState;
+        state.setText(label);
+        findViewById(R.id.test_alert).setEnabled(label == R.string.notify_on || label == R.string.notify_session);
+    }
+
+    private void alertSettings() {
+        boolean stop = !prefs.getBoolean("paused", false) && app.receiver != null && ChatService.allowed(app);
+        new android.app.AlertDialog.Builder(this).setMessage(R.string.notify_info)
+                .setPositiveButton(stop ? R.string.notify_disable : R.string.notify_enable, (d, w) -> {
+                    prefs.edit().putBoolean("paused", stop).apply();
+                    if (stop) app.stopReceiver();
+                    else if (!ChatService.allowed(app)) systemSettings();
+                    notifications();
+                }).setNeutralButton(R.string.notify_settings, (d, w) -> systemSettings())
+                .setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void systemSettings() {
+        startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+    }
+
+    @Override protected void onDestroy() {
+        closeImage();
+        if (gateway != null) gateway.close();
+        super.onDestroy();
+    }
+}

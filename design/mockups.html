@@ -1,0 +1,2395 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hermes Android — 3つの初期デザイン案 比較ボード</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <!-- Strict AI-Look Ban: NO Inter font. Curated real typefaces anchored to DESIGN.md -->
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+JP:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Mona+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Noto+Sans+JP:wght@400;500;600;700&family=Oswald:wght@400;500;600&family=Shippori+Mincho:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    /* =====================================================================
+       COMPARISON GALLERY SHELL (Editorial Neutral Studio — Zero AI Slop)
+       ===================================================================== */
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #F2F0EB;
+      color: #161513;
+      font-family: 'IBM Plex Sans JP', 'Noto Sans JP', sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    .studio-header {
+      border-bottom: 1px solid #D6D2C8;
+      background: #FAF8F4;
+      padding: 28px 24px 24px;
+    }
+    .studio-inner {
+      max-width: 1380px;
+      margin: 0 auto;
+    }
+    .studio-eyebrow {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #635E56;
+      margin: 0 0 8px;
+    }
+    .studio-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .studio-title {
+      font-size: clamp(22px, 3vw, 32px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0;
+      line-height: 1.25;
+    }
+    .studio-desc {
+      max-width: 720px;
+      font-size: 14px;
+      line-height: 1.65;
+      color: #4D4942;
+      margin: 10px 0 0;
+    }
+
+    /* Global screen sync control */
+    .studio-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 18px;
+    }
+    .studio-controls-label {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: #635E56;
+      margin-right: 4px;
+    }
+    .sync-btn {
+      appearance: none;
+      border: 1px solid #C8C3B8;
+      background: #FFFFFF;
+      color: #161513;
+      font-family: 'IBM Plex Sans JP', sans-serif;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 0 14px;
+      min-height: 40px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+    .sync-btn:hover { background: #EAE6DC; border-color: #9C968A; }
+    .sync-btn[aria-pressed="true"],
+    .sync-btn[aria-pressed="true"]:hover {
+      background: #161513;
+      color: #FAF8F4;
+      border-color: #161513;
+    }
+
+    /* Mobile proposal switcher (only shown at <= 840px for clean 375px testing) */
+    .mobile-proposal-tabs {
+      display: none;
+      gap: 6px;
+      padding: 12px 16px 0;
+      max-width: 420px;
+      margin: 0 auto;
+    }
+    .mobile-prop-btn {
+      flex: 1;
+      appearance: none;
+      border: 1px solid #C8C3B8;
+      background: #FAF8F4;
+      color: #4D4942;
+      font-family: 'JetBrains Mono', 'IBM Plex Sans JP', monospace;
+      font-size: 12px;
+      font-weight: 600;
+      min-height: 44px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .mobile-prop-btn.is-active {
+      background: #161513;
+      color: #FAF8F4;
+      border-color: #161513;
+    }
+
+    /* 3-column comparison grid */
+    .comparison-grid {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 28px 24px 56px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 28px;
+      align-items: start;
+    }
+
+    .proposal-column {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-width: 0;
+    }
+
+    .proposal-meta {
+      width: 100%;
+      max-width: 391px;
+      margin-bottom: 14px;
+    }
+    .proposal-tag-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .proposal-badge {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      padding: 3px 8px;
+      border-radius: 3px;
+      background: #161513;
+      color: #FAF8F4;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .proposal-refs {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: #635E56;
+      text-align: right;
+    }
+    .proposal-name {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0 0 4px;
+      letter-spacing: -0.01em;
+    }
+    .proposal-pitch {
+      font-size: 13px;
+      line-height: 1.55;
+      color: #4D4942;
+      margin: 0 0 12px;
+      min-height: 61px;
+    }
+    .swatch-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: #5C574F;
+    }
+    .swatch-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 3px;
+      border: 1px solid rgba(0,0,0,0.18);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    /* Per-column screen tabs */
+    .phone-screen-tabs {
+      width: 100%;
+      max-width: 375px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      margin-bottom: 10px;
+    }
+    .screen-tab {
+      appearance: none;
+      border: 1px solid #CFCAC0;
+      background: #FAF8F4;
+      color: #4D4942;
+      font-family: 'IBM Plex Sans JP', sans-serif;
+      font-size: 12px;
+      font-weight: 500;
+      min-height: 36px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+    .screen-tab:hover { background: #EAE6DC; }
+    .screen-tab.is-active {
+      background: #161513;
+      color: #FAF8F4;
+      border-color: #161513;
+      font-weight: 600;
+    }
+
+    /* Exact 375px mobile viewport frame */
+    .device-shell {
+      width: 375px;
+      max-width: 100%;
+      height: 772px;
+      border-radius: 26px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      border: 1px solid rgba(22, 21, 19, 0.22);
+      box-shadow: 0 16px 36px rgba(22, 21, 19, 0.12), 0 2px 6px rgba(22, 21, 19, 0.06);
+    }
+
+    .screen-pane {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .screen-pane.is-active { display: flex; }
+
+    /* =====================================================================
+       SHARED INTERACTIVE LIGHTBOX (Full-screen Image Zoom Preview)
+       ===================================================================== */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 12, 16, 0.92);
+      z-index: 1000;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .lightbox.is-open { display: flex; }
+    .lightbox-card {
+      width: 100%;
+      max-width: 560px;
+      background: #10161B;
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 10px;
+      overflow: hidden;
+      color: #F4F5F6;
+    }
+    .lightbox-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid rgba(255,255,255,0.12);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+    }
+    .lightbox-close {
+      appearance: none;
+      border: 1px solid rgba(255,255,255,0.28);
+      background: transparent;
+      color: #FFFFFF;
+      min-height: 40px;
+      padding: 0 14px;
+      border-radius: 5px;
+      font-family: 'IBM Plex Sans JP', sans-serif;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .lightbox-close:hover { background: rgba(255,255,255,0.12); }
+    .lightbox-stage {
+      padding: 20px;
+      background: #070B0E;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .lightbox-caption {
+      font-size: 12px;
+      color: #9FB0BA;
+      margin: 0;
+    }
+
+    /* =====================================================================
+       PROPOSAL A: OLYMPUS SIGNAL
+       Refs: #01 Hermes Agent 1.0.0 + #06 Zed (Delta) + #03 Linear
+       Palette: #041C1C (Hermes Teal) / #07131D + #FFE6CB (Parchment) + #0053FD (Nous Cobalt) + #34D399 + #E57A44
+       Fonts: Oswald + Mona Sans / Noto Sans JP + JetBrains Mono
+       ===================================================================== */
+    .theme-a {
+      background: #041C1C;
+      color: #FFE6CB;
+      font-family: 'Mona Sans', 'Noto Sans JP', sans-serif;
+      border: 1px solid #0E3342;
+      box-shadow: inset 0 3px 0 0 #0053FD, 0 16px 36px rgba(22, 21, 19, 0.14);
+    }
+    /* Subtle film grain + engraving ray backdrop */
+    .a-statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px 8px;
+      background: #031515;
+      border-bottom: 1px solid rgba(255, 230, 203, 0.12);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: rgba(255, 230, 203, 0.72);
+      flex-shrink: 0;
+    }
+    .a-brand-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid rgba(255, 230, 203, 0.12);
+      background: #051F20;
+      flex-shrink: 0;
+    }
+    .a-wordmark {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .a-wordmark-text {
+      font-family: 'Oswald', sans-serif;
+      font-size: 18px;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #FFE6CB;
+      line-height: 1;
+    }
+    .a-wordmark-sub {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      color: rgba(255, 230, 203, 0.56);
+      letter-spacing: 0.06em;
+      display: block;
+      margin-top: 2px;
+    }
+    .a-pill-online {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      background: rgba(52, 211, 153, 0.08);
+      border-radius: 3px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: #34D399;
+    }
+    .a-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+
+    .a-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 230, 203, 0.2) transparent;
+    }
+    .a-hero-stage {
+      position: relative;
+      border: 1px solid rgba(255, 230, 203, 0.16);
+      background: #061A26;
+      padding: 20px 16px 18px;
+      border-radius: 4px;
+      overflow: hidden;
+      margin-bottom: 16px;
+    }
+    .a-hero-rays {
+      position: absolute;
+      inset: 0;
+      opacity: 0.22;
+      pointer-events: none;
+    }
+    .a-eyebrow {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      letter-spacing: 0.1em;
+      color: #6BA3FF;
+      text-transform: uppercase;
+      margin: 0 0 8px;
+      position: relative;
+    }
+    .a-h1 {
+      font-family: 'Oswald', 'Noto Sans JP', sans-serif;
+      font-size: 27px;
+      font-weight: 500;
+      line-height: 1.18;
+      letter-spacing: 0.02em;
+      color: #FFE6CB;
+      margin: 0 0 8px;
+      position: relative;
+    }
+    .a-lead {
+      font-size: 13px;
+      line-height: 1.6;
+      color: rgba(255, 230, 203, 0.76);
+      margin: 0;
+      position: relative;
+    }
+
+    .a-saved-box {
+      border: 1px solid rgba(0, 83, 253, 0.55);
+      border-left: 3px solid #0053FD;
+      background: #061829;
+      border-radius: 4px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .a-saved-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: rgba(255, 230, 203, 0.6);
+      margin-bottom: 6px;
+    }
+    .a-saved-url {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 13px;
+      color: #FFE6CB;
+      word-break: break-all;
+      margin: 0 0 12px;
+    }
+    .a-btn-primary {
+      width: 100%;
+      min-height: 48px;
+      border: none;
+      border-radius: 4px;
+      background: #FFE6CB;
+      color: #041C1C;
+      font-family: 'Mona Sans', 'Noto Sans JP', sans-serif;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: background-color 120ms ease;
+    }
+    .a-btn-primary:hover { background: #FFF2E3; }
+    .a-btn-cobalt {
+      width: 100%;
+      min-height: 48px;
+      border: 1px solid rgba(107, 163, 255, 0.45);
+      border-radius: 4px;
+      background: rgba(0, 83, 253, 0.16);
+      color: #D8E6FF;
+      font-family: 'Mona Sans', 'Noto Sans JP', sans-serif;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: background-color 120ms ease;
+    }
+    .a-btn-cobalt:hover { background: rgba(0, 83, 253, 0.28); }
+
+    .a-field-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 14px 0 6px;
+    }
+    .a-field-label {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: rgba(255, 230, 203, 0.72);
+      letter-spacing: 0.06em;
+    }
+    .a-inline-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 230, 203, 0.24);
+      background: rgba(255, 230, 203, 0.06);
+      color: #FFE6CB;
+      font-family: 'JetBrains Mono', 'Noto Sans JP', monospace;
+      font-size: 11px;
+      padding: 4px 10px;
+      min-height: 30px;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .a-inline-btn:hover { background: rgba(255, 230, 203, 0.14); }
+
+    .a-input {
+      width: 100%;
+      min-height: 48px;
+      padding: 12px;
+      background: #031314;
+      border: 1px solid rgba(255, 230, 203, 0.24);
+      border-radius: 4px;
+      color: #FFE6CB;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 13px;
+      outline: none;
+    }
+    .a-input:focus { border-color: #0053FD; }
+
+    .a-note {
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: rgba(255, 230, 203, 0.58);
+      margin: 10px 0 0;
+    }
+    .a-cmd-block {
+      margin-top: 14px;
+      border-top: 1px solid rgba(255, 230, 203, 0.12);
+      padding-top: 12px;
+    }
+    .a-cmd-code {
+      background: #021011;
+      border: 1px solid rgba(255, 230, 203, 0.14);
+      border-radius: 4px;
+      padding: 10px 12px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11.5px;
+      color: #34D399;
+      overflow-x: auto;
+      white-space: nowrap;
+      margin-top: 6px;
+    }
+
+    /* Proposal A: Inbox */
+    .a-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      letter-spacing: 0.08em;
+      color: rgba(255, 230, 203, 0.56);
+      margin: 0 0 8px;
+      text-transform: uppercase;
+    }
+    .a-session-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .a-session-card {
+      border: 1px solid rgba(255, 230, 203, 0.14);
+      border-left: 3px solid rgba(255, 230, 203, 0.25);
+      background: #062122;
+      border-radius: 4px;
+      padding: 12px 12px 11px;
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+    .a-session-card:hover { background: #092B2C; border-color: rgba(255, 230, 203, 0.3); }
+    .a-session-card.is-action {
+      border-left-color: #E57A44;
+      background: #141E1F;
+      border-color: rgba(229, 122, 68, 0.38);
+    }
+    .a-session-card.is-running {
+      border-left-color: #0053FD;
+      background: #071A2B;
+    }
+    .a-session-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 5px;
+    }
+    .a-state-chip {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 2px;
+      letter-spacing: 0.04em;
+    }
+    .a-state-chip.action { background: rgba(229, 122, 68, 0.18); color: #FFA270; border: 1px solid rgba(229, 122, 68, 0.4); }
+    .a-state-chip.running { background: rgba(0, 83, 253, 0.22); color: #8AB4FF; border: 1px solid rgba(0, 83, 253, 0.5); }
+    .a-state-chip.done { background: rgba(52, 211, 153, 0.12); color: #34D399; border: 1px solid rgba(52, 211, 153, 0.3); }
+    .a-time {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: rgba(255, 230, 203, 0.48);
+    }
+    .a-session-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: #FFE6CB;
+      margin: 0 0 4px;
+      line-height: 1.35;
+    }
+    .a-session-sub {
+      font-size: 12px;
+      color: rgba(255, 230, 203, 0.66);
+      margin: 0 0 6px;
+      line-height: 1.45;
+    }
+    .a-session-path {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: rgba(255, 230, 203, 0.46);
+    }
+
+    /* Proposal A: Thread */
+    .a-thread-head {
+      padding: 10px 14px;
+      background: #031515;
+      border-bottom: 1px solid rgba(255, 230, 203, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .a-thread-meta { min-width: 0; }
+    .a-thread-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #FFE6CB;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin: 0;
+    }
+    .a-dual-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 3px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+    }
+    .a-stop-btn {
+      appearance: none;
+      border: 1px solid rgba(229, 122, 68, 0.55);
+      background: rgba(229, 122, 68, 0.12);
+      color: #FFA270;
+      min-height: 48px;
+      padding: 0 11px;
+      border-radius: 3px;
+      font-family: 'JetBrains Mono', 'Noto Sans JP', monospace;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .a-msg-user {
+      margin-left: 34px;
+      background: #0B254A;
+      border: 1px solid rgba(107, 163, 255, 0.3);
+      border-radius: 4px;
+      padding: 10px 12px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: #EEF4FF;
+      margin-bottom: 10px;
+    }
+    .a-tool-fold {
+      border: 1px solid rgba(255, 230, 203, 0.14);
+      background: #031415;
+      border-radius: 4px;
+      padding: 8px 10px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: rgba(255, 230, 203, 0.72);
+      margin-bottom: 10px;
+    }
+    .a-tool-fold summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .a-tool-fold summary::-webkit-details-marker { display: none; }
+    .a-msg-ai {
+      border-left: 2px solid rgba(255, 230, 203, 0.32);
+      padding: 2px 0 2px 12px;
+      font-size: 13.5px;
+      line-height: 1.6;
+      color: #FFE6CB;
+      margin-bottom: 12px;
+    }
+    .a-figure-btn {
+      display: block;
+      width: 100%;
+      padding: 0;
+      border: 1px solid rgba(255, 230, 203, 0.22);
+      border-radius: 4px;
+      background: #021112;
+      overflow: hidden;
+      cursor: pointer;
+      text-align: left;
+      margin-top: 8px;
+    }
+    .a-figure-cap {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: rgba(255, 230, 203, 0.72);
+      border-top: 1px solid rgba(255, 230, 203, 0.12);
+    }
+    .a-decision-card {
+      border: 1px solid rgba(229, 122, 68, 0.55);
+      border-left: 3px solid #E57A44;
+      background: #14191B;
+      border-radius: 4px;
+      padding: 12px;
+      margin-bottom: 8px;
+    }
+    .a-decision-kicker {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: #FFA270;
+      margin: 0 0 5px;
+      text-transform: uppercase;
+    }
+    .a-decision-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #FFE6CB;
+      margin: 0 0 6px;
+    }
+    .a-decision-cmd {
+      background: #090D0F;
+      border: 1px solid rgba(255, 230, 203, 0.12);
+      padding: 8px 10px;
+      border-radius: 3px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      color: #FFE6CB;
+      white-space: pre-wrap;
+      word-break: break-all;
+      margin-bottom: 10px;
+    }
+    .a-decision-actions {
+      display: grid;
+      grid-template-columns: 1fr 1.4fr;
+      gap: 8px;
+    }
+    .a-btn-deny {
+      min-height: 48px;
+      border: 1px solid rgba(255, 230, 203, 0.28);
+      background: transparent;
+      color: #FFE6CB;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .a-btn-deny:hover { background: rgba(255, 230, 203, 0.08); }
+    .a-btn-allow {
+      min-height: 48px;
+      border: none;
+      background: #FFE6CB;
+      color: #041C1C;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .a-btn-allow:hover { background: #FFF2E3; }
+
+    .a-composer {
+      padding: 10px 12px;
+      background: #031515;
+      border-top: 1px solid rgba(255, 230, 203, 0.14);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .a-composer-input {
+      flex: 1;
+      min-width: 0;
+      min-height: 48px;
+      border: 1px solid rgba(255, 230, 203, 0.2);
+      background: #041C1C;
+      color: #FFE6CB;
+      border-radius: 4px;
+      padding: 0 12px;
+      font-family: 'Mona Sans', 'Noto Sans JP', sans-serif;
+      font-size: 13px;
+    }
+    .a-composer-send {
+      min-height: 48px;
+      min-width: 64px;
+      padding: 0 14px;
+      border: none;
+      background: #0053FD;
+      color: #FFFFFF;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* =====================================================================
+       PROPOSAL B: PAPER & TERRA
+       Refs: #02 Anthropic + #08 Things + #10 Craft
+       Palette: #F6F3EC (Paper) + #FFFFFF (Sheet) + #171614 (Ink) + #C85A32 (Terra) + #1D6F52 (Pine)
+       Fonts: Shippori Mincho / Newsreader (UPRIGHT ONLY — NO italic single-word!) + IBM Plex Sans JP + IBM Plex Mono
+       ===================================================================== */
+    .theme-b {
+      background: #F6F3EC;
+      color: #171614;
+      font-family: 'IBM Plex Sans JP', sans-serif;
+      border-color: #DCD5C7;
+    }
+    .b-topbar {
+      padding: 12px 18px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #F6F3EC;
+      border-bottom: 1px solid #E5DFD3;
+      flex-shrink: 0;
+    }
+    .b-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: 'Newsreader', 'Shippori Mincho', serif;
+      font-size: 18px;
+      font-weight: 600;
+      font-style: normal;
+      color: #171614;
+      letter-spacing: -0.01em;
+    }
+    .b-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #FFFFFF;
+      border: 1px solid #E2DBD0;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: #1D6F52;
+    }
+    .b-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px;
+      scrollbar-width: thin;
+      scrollbar-color: #D4CCC0 transparent;
+    }
+    .b-sheet {
+      background: #FFFFFF;
+      border: 1px solid #E5DFD3;
+      border-radius: 18px;
+      padding: 20px 18px;
+      box-shadow: 0 2px 6px rgba(23, 22, 20, 0.04);
+      margin-bottom: 14px;
+    }
+    .b-h1 {
+      font-family: 'Shippori Mincho', 'Newsreader', serif;
+      font-size: 23px;
+      font-weight: 700;
+      font-style: normal;
+      line-height: 1.32;
+      color: #171614;
+      margin: 0 0 8px;
+    }
+    .b-lead {
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: #5C564E;
+      margin: 0 0 16px;
+    }
+    .b-bridge-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 14px;
+      background: #F6F3EC;
+      border: 1px solid #E5DFD3;
+      border-radius: 12px;
+      margin-bottom: 14px;
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 12px;
+      color: #171614;
+    }
+    .b-btn-ink {
+      width: 100%;
+      min-height: 50px;
+      border: none;
+      border-radius: 12px;
+      background: #171614;
+      color: #FAF8F4;
+      font-family: 'IBM Plex Sans JP', sans-serif;
+      font-size: 14.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 140ms ease;
+    }
+    .b-btn-ink:hover { background: #2D2B27; }
+    .b-input-wrap {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid #ECE7DC;
+    }
+    .b-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #3D3933;
+    }
+    .b-paste-link {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: #C85A32;
+      font-family: 'IBM Plex Sans JP', sans-serif;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 4px 6px;
+      cursor: pointer;
+    }
+    .b-input {
+      width: 100%;
+      min-height: 48px;
+      padding: 12px 14px;
+      border: 1px solid #D9D2C5;
+      border-radius: 12px;
+      background: #FAF8F4;
+      color: #171614;
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 13px;
+      outline: none;
+    }
+    .b-input:focus { border-color: #C85A32; background: #FFFFFF; }
+    .b-quiet-note {
+      font-size: 12px;
+      line-height: 1.6;
+      color: #706A61;
+      margin: 10px 0 0;
+    }
+
+    /* Proposal B: Inbox */
+    .b-tray-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+      color: #C85A32;
+      margin: 0 0 8px 4px;
+    }
+    .b-tray-label.muted { color: #6E685F; margin-top: 18px; }
+    .b-action-card {
+      background: #FFFFFF;
+      border: 1px solid #E9C6B8;
+      border-top: 3px solid #C85A32;
+      border-radius: 16px;
+      padding: 15px;
+      box-shadow: 0 4px 14px rgba(200, 90, 50, 0.07);
+      margin-bottom: 10px;
+      cursor: pointer;
+    }
+    .b-item-card {
+      background: #FFFFFF;
+      border: 1px solid #E6E0D4;
+      border-radius: 15px;
+      padding: 14px 15px;
+      margin-bottom: 9px;
+      cursor: pointer;
+      transition: border-color 140ms ease;
+    }
+    .b-item-card:hover { border-color: #C9C0B1; }
+    .b-card-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: #706A61;
+      margin-bottom: 5px;
+    }
+    .b-badge-terra {
+      background: #FDF0EB;
+      color: #B44822;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 11px;
+    }
+    .b-badge-pine {
+      background: #EBF6F1;
+      color: #1D6F52;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 11px;
+    }
+    .b-badge-stone {
+      background: #F1EDE5;
+      color: #5C564E;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 500;
+      font-size: 11px;
+    }
+    .b-card-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #171614;
+      margin: 0 0 4px;
+      line-height: 1.4;
+    }
+    .b-card-desc {
+      font-size: 12.5px;
+      color: #5C564E;
+      margin: 0 0 7px;
+      line-height: 1.5;
+    }
+    .b-card-path {
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 11px;
+      color: #827B71;
+    }
+
+    /* Proposal B: Thread */
+    .b-thread-bar {
+      padding: 10px 16px;
+      background: #FFFFFF;
+      border-bottom: 1px solid #E5DFD3;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .b-stop-pill {
+      appearance: none;
+      border: 1px solid #E2C5B9;
+      background: #FDF0EB;
+      color: #B44822;
+      border-radius: 999px;
+      min-height: 48px;
+      padding: 0 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .b-user-note {
+      background: #EAE5DA;
+      border-radius: 16px 16px 4px 16px;
+      padding: 11px 14px;
+      margin-left: 40px;
+      margin-bottom: 12px;
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: #171614;
+    }
+    .b-prose-block {
+      background: #FFFFFF;
+      border: 1px solid #E6E0D4;
+      border-radius: 16px;
+      padding: 14px;
+      margin-bottom: 12px;
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: #1F1E1B;
+    }
+    .b-tool-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      background: #F6F3EC;
+      border: 1px solid #E4DDD1;
+      border-radius: 999px;
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 11px;
+      color: #5C564E;
+      margin-bottom: 10px;
+    }
+    .b-img-sheet {
+      display: block;
+      width: 100%;
+      padding: 8px;
+      border: 1px solid #E4DDD1;
+      border-radius: 12px;
+      background: #FAF8F4;
+      cursor: pointer;
+      text-align: left;
+      margin-top: 10px;
+    }
+    .b-decision-sheet {
+      background: #FFFFFF;
+      border: 1px solid #E5B9A7;
+      border-radius: 16px;
+      overflow: hidden;
+      margin-bottom: 10px;
+      box-shadow: 0 4px 14px rgba(23,22,20,0.05);
+    }
+    .b-decision-band {
+      background: #FDF0EB;
+      color: #B44822;
+      padding: 8px 14px;
+      font-size: 11.5px;
+      font-weight: 700;
+      border-bottom: 1px solid #F3D9CE;
+    }
+    .b-decision-body { padding: 13px 14px 14px; }
+    .b-decision-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .b-btn-reject {
+      flex: 1;
+      min-height: 48px;
+      border-radius: 12px;
+      border: 1px solid #D5CEC2;
+      background: #FAF8F4;
+      color: #3D3933;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .b-btn-approve {
+      flex: 1.35;
+      min-height: 48px;
+      border-radius: 12px;
+      border: none;
+      background: #C85A32;
+      color: #FFFFFF;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .b-btn-approve:hover { background: #B14B26; }
+    .b-composer {
+      padding: 10px 14px 12px;
+      background: #FFFFFF;
+      border-top: 1px solid #E5DFD3;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .b-composer-input {
+      flex: 1;
+      min-width: 0;
+      min-height: 48px;
+      border-radius: 12px;
+      border: 1px solid #DDD6CA;
+      background: #FAF8F4;
+      padding: 0 13px;
+      font-family: 'IBM Plex Sans JP', sans-serif;
+      font-size: 13.5px;
+      color: #171614;
+    }
+    .b-composer-send {
+      min-height: 48px;
+      padding: 0 16px;
+      border-radius: 12px;
+      border: none;
+      background: #171614;
+      color: #FAF8F4;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* =====================================================================
+       PROPOSAL C: FIELD INSTRUMENT
+       Refs: #07 Teenage Engineering + #04 Vercel + #05 Raycast + #09 Stripe
+       Palette: #EAECE9 (Anodized Gray) + #0E0F10 (Black Bezel) + #F7F8F6 (Panel) + #E04318 (Signal Vermilion) + #0B8A55 (LED Green)
+       Fonts: Space Grotesk + IBM Plex Sans JP + JetBrains Mono
+       ===================================================================== */
+    .theme-c {
+      background: #E6E8E4;
+      color: #0E0F10;
+      font-family: 'IBM Plex Sans JP', sans-serif;
+      border: 2px solid #0E0F10;
+    }
+    .c-bezel {
+      background: #0E0F10;
+      color: #F4F5F3;
+      padding: 11px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .c-bezel-id {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: 'Space Grotesk', sans-serif;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .c-bezel-code {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: #A2A6A0;
+    }
+    /* Permanent 2-slot Telemetry Strip: strictly separates Connection vs Job State */
+    .c-telemetry {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border-bottom: 1px solid #0E0F10;
+      background: #F4F5F2;
+      flex-shrink: 0;
+    }
+    .c-tel-cell {
+      padding: 7px 12px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .c-tel-cell:first-child { border-right: 1px solid #C2C6C0; }
+    .c-tel-k { color: #676B65; font-size: 9.5px; letter-spacing: 0.06em; }
+    .c-tel-v { font-weight: 700; display: inline-flex; align-items: center; gap: 5px; }
+    .c-led { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .c-led.green { background: #0B8A55; }
+    .c-led.orange { background: #E04318; }
+
+    .c-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      scrollbar-width: thin;
+      scrollbar-color: #B4B8B2 transparent;
+    }
+    .c-module {
+      background: #F7F8F6;
+      border: 1px solid #BDC1BB;
+      border-radius: 3px;
+      margin-bottom: 10px;
+      overflow: hidden;
+    }
+    .c-module-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 11px;
+      border-bottom: 1px solid #D4D7D1;
+      background: #EFEFED;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      color: #4D514B;
+    }
+    .c-module-body { padding: 14px 12px; }
+    .c-h1 {
+      font-family: 'Space Grotesk', 'IBM Plex Sans JP', sans-serif;
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      margin: 0 0 6px;
+      color: #0E0F10;
+    }
+    .c-copy {
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: #494D47;
+      margin: 0 0 12px;
+    }
+    /* Hardware tactile keycap button */
+    .c-key-btn {
+      width: 100%;
+      min-height: 48px;
+      border: 1px solid #0E0F10;
+      border-bottom: 3px solid #0E0F10;
+      border-radius: 3px;
+      background: #0E0F10;
+      color: #F7F8F6;
+      font-family: 'JetBrains Mono', 'IBM Plex Sans JP', monospace;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 80ms ease;
+    }
+    .c-key-btn:active { transform: translateY(1px); border-bottom-width: 2px; }
+    .c-key-btn.light {
+      background: #FFFFFF;
+      color: #0E0F10;
+      border-color: #8E938C;
+      border-bottom-color: #5C615A;
+    }
+    .c-key-btn.signal {
+      background: #E04318;
+      border-color: #9C290B;
+      border-bottom-color: #7D1F07;
+      color: #FFFFFF;
+    }
+    .c-input {
+      width: 100%;
+      min-height: 48px;
+      border: 1px solid #9FA49D;
+      border-radius: 2px;
+      background: #FFFFFF;
+      padding: 10px 11px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12.5px;
+      color: #0E0F10;
+      outline: none;
+    }
+    .c-input:focus { border-color: #0E0F10; }
+
+    /* Proposal C: Numbered Session Slots */
+    .c-slot {
+      display: grid;
+      grid-template-columns: 36px 1fr;
+      border: 1px solid #BDC1BB;
+      border-radius: 3px;
+      background: #F7F8F6;
+      margin-bottom: 8px;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .c-slot:hover { border-color: #0E0F10; }
+    .c-slot-num {
+      background: #EFEFED;
+      border-right: 1px solid #D4D7D1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 0;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 700;
+      color: #4D514B;
+    }
+    .c-slot.is-alert .c-slot-num {
+      background: #E04318;
+      color: #FFFFFF;
+      border-right-color: #9C290B;
+    }
+    .c-slot-main { padding: 10px 11px; min-width: 0; }
+    .c-slot-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      color: #5E625C;
+      margin-bottom: 4px;
+    }
+    .c-slot-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      margin: 0 0 3px;
+      color: #0E0F10;
+    }
+    .c-slot-sub {
+      font-size: 12px;
+      color: #4E524C;
+      margin: 0;
+      line-height: 1.45;
+    }
+
+    /* Proposal C: Thread */
+    .c-log-entry {
+      border: 1px solid #C5C9C3;
+      background: #F7F8F6;
+      border-radius: 2px;
+      margin-bottom: 8px;
+      overflow: hidden;
+    }
+    .c-log-head {
+      padding: 5px 10px;
+      background: #EAECE8;
+      border-bottom: 1px solid #D4D7D1;
+      display: flex;
+      justify-content: space-between;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      color: #4D514B;
+    }
+    .c-log-head.user { background: #1E2022; color: #E4E6E2; }
+    .c-log-body { padding: 10px; font-size: 13px; line-height: 1.55; }
+    .c-interlock {
+      border: 2px solid #E04318;
+      background: #FFFFFF;
+      border-radius: 3px;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    .c-interlock-bar {
+      background: #E04318;
+      color: #FFFFFF;
+      padding: 6px 10px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      display: flex;
+      justify-content: space-between;
+    }
+    .c-interlock-body { padding: 11px; }
+    .c-interlock-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.35fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .c-composer {
+      padding: 9px 10px;
+      background: #EFEFED;
+      border-top: 1px solid #0E0F10;
+      display: flex;
+      gap: 7px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .c-composer-input {
+      flex: 1;
+      min-width: 0;
+      min-height: 48px;
+      border: 1px solid #8E938C;
+      background: #FFFFFF;
+      border-radius: 2px;
+      padding: 0 10px;
+      font-family: 'IBM Plex Sans JP', sans-serif;
+      font-size: 13px;
+    }
+    .c-composer-send {
+      min-height: 48px;
+      padding: 0 14px;
+      border: 1px solid #0E0F10;
+      border-bottom: 3px solid #0E0F10;
+      background: #0E0F10;
+      color: #FFFFFF;
+      border-radius: 2px;
+      font-family: 'JetBrains Mono', 'IBM Plex Sans JP', monospace;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    /* Interactive resolved confirmation pill */
+    .resolved-msg {
+      display: none;
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 4px;
+      font-family: 'JetBrains Mono', 'IBM Plex Sans JP', monospace;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .resolved-msg.is-visible { display: block; }
+
+    /* =====================================================================
+       RESPONSIVE RULES — CLEAN 375PX MOBILE VERIFICATION
+       ===================================================================== */
+    @media (max-width: 1240px) {
+      .comparison-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    @media (max-width: 840px) {
+      .studio-header { padding: 18px 16px 16px; }
+      .studio-title { font-size: 20px; }
+      .studio-desc { font-size: 13px; }
+      .mobile-proposal-tabs { display: flex; }
+      .comparison-grid {
+        grid-template-columns: 1fr;
+        padding: 14px 0 36px;
+        gap: 0;
+      }
+      .proposal-column { display: none; padding: 0; }
+      .proposal-column.mobile-visible { display: flex; }
+      .proposal-meta { padding: 0 16px; max-width: 375px; }
+      .phone-screen-tabs { padding: 0 16px; max-width: 375px; }
+      .device-shell {
+        width: 100%;
+        max-width: 375px;
+        border-radius: 0;
+        border-left: none;
+        border-right: none;
+        box-shadow: none;
+        height: 760px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="studio-header">
+    <div class="studio-inner">
+      <p class="studio-eyebrow">HERMES ANDROID // UI REDESIGN EXPLORATION — 3 DIRECTIONS</p>
+      <div class="studio-title-row">
+        <h1 class="studio-title">Hermes Android デザイン一新：3つの初期案</h1>
+      </div>
+      <p class="studio-desc">
+        本家 Hermes 1.0.0（<code>LENS_0</code>・<code>nous-alt</code>・<code>hermesagent.com</code>）と実在10サイトのリファレンス（<code>DESIGN.md</code>）に基づき、レイアウト・書体・色・質感のすべてが異なる3方向を1ページに並べています。各フレームは実寸 <strong>375px</strong> 幅で、「接続・起動」「会話一覧」「会話・承認・画像」の3画面を操作できます。
+      </p>
+      <div class="studio-controls" role="group" aria-label="全案の画面を一括切替">
+        <span class="studio-controls-label">ALL SCREENS:</span>
+        <button class="sync-btn" data-sync="connect" aria-pressed="false">1. 接続・起動</button>
+        <button class="sync-btn" data-sync="inbox" aria-pressed="false">2. 会話一覧 (Inbox)</button>
+        <button class="sync-btn" data-sync="thread" aria-pressed="true">3. 会話・承認・画像</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile (375px) Proposal Switcher -->
+  <nav class="mobile-proposal-tabs" aria-label="デザイン案の切替">
+    <button class="mobile-prop-btn is-active" data-mobile-prop="a">案 A</button>
+    <button class="mobile-prop-btn" data-mobile-prop="b">案 B</button>
+    <button class="mobile-prop-btn" data-mobile-prop="c">案 C</button>
+  </nav>
+
+  <main class="comparison-grid">
+
+    <!-- ===================================================================
+         PROPOSAL A: OLYMPUS SIGNAL
+         =================================================================== -->
+    <section class="proposal-column mobile-visible" data-proposal="a">
+      <div class="proposal-meta">
+        <div class="proposal-tag-row">
+          <span class="proposal-badge">PROPOSAL A</span>
+          <span class="proposal-refs">#01 Hermes · #06 Zed · #03 Linear</span>
+        </div>
+        <h2 class="proposal-name">Olympus Signal（本家1.0.0直系）</h2>
+        <p class="proposal-pitch">
+          本家 <code>LENS_0</code> の深ティール黒と羊皮紙クリーム、<code>hermesagent.com</code> の電動コバルト外枠、<code>Oswald</code> 建築見出しをスマホへ凝縮。
+        </p>
+        <div class="swatch-strip">
+          <span class="swatch-dot" style="background:#041C1C"></span>#041C1C
+          <span class="swatch-dot" style="background:#FFE6CB"></span>#FFE6CB
+          <span class="swatch-dot" style="background:#0053FD"></span>#0053FD
+          <span class="swatch-dot" style="background:#E57A44"></span>#E57A44
+        </div>
+      </div>
+
+      <div class="phone-screen-tabs" data-tabs="a">
+        <button class="screen-tab" data-target="connect">接続・起動</button>
+        <button class="screen-tab" data-target="inbox">会話一覧</button>
+        <button class="screen-tab is-active" data-target="thread">会話・承認</button>
+      </div>
+
+      <div class="device-shell theme-a" aria-label="案A Olympus Signal モックアップ">
+        <div class="a-statusbar">
+          <span>22:31</span>
+          <span>GATEWAY v1.0.0 · TLS</span>
+        </div>
+
+        <!-- A / SCREEN 1: CONNECT -->
+        <div class="screen-pane" data-screen="connect">
+          <div class="a-brand-strip">
+            <div class="a-wordmark">
+              <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+                <path fill="#FFE6CB" d="M3,7H30L26,12H10L8,16H23L19,21H13L10,27H4L11,12H6Z"/>
+              </svg>
+              <div>
+                <span class="a-wordmark-text">Hermes Agent</span>
+                <span class="a-wordmark-sub">// ANDROID COMPANION</span>
+              </div>
+            </div>
+            <span class="a-pill-online"><span class="a-dot"></span>READY</span>
+          </div>
+
+          <div class="a-scroll">
+            <div class="a-hero-stage">
+              <svg class="a-hero-rays" viewBox="0 0 340 160" preserveAspectRatio="none" aria-hidden="true">
+                <g stroke="#FFE6CB" stroke-width="0.7" fill="none">
+                  <line x1="290" y1="150" x2="10" y2="10"/>
+                  <line x1="290" y1="150" x2="80" y2="0"/>
+                  <line x1="290" y1="150" x2="155" y2="0"/>
+                  <line x1="290" y1="150" x2="220" y2="0"/>
+                  <line x1="290" y1="150" x2="275" y2="0"/>
+                  <line x1="290" y1="150" x2="335" y2="20"/>
+                  <line x1="290" y1="150" x2="10" y2="75"/>
+                </g>
+              </svg>
+              <p class="a-eyebrow">// OLYMPUS GATEWAY LINK</p>
+              <h3 class="a-h1">PCの作業を、手元で<br>見届ける。</h3>
+              <p class="a-lead">保存済みの Hermes Webapp へ1タップで復帰。通知・承認・画像確認まで会話を分けずにつながります。</p>
+            </div>
+
+            <div class="a-saved-box">
+              <div class="a-saved-head">
+                <span>SAVED ORIGIN</span>
+                <span style="color:#34D399">● 認証有効</span>
+              </div>
+              <p class="a-saved-url">https://hermes.studio.ts.net</p>
+              <button class="a-btn-primary" data-jump-proposal="a" data-jump-screen="inbox">Hermes を開く →</button>
+            </div>
+
+            <div class="a-field-label-row">
+              <label class="a-field-label" for="a-url">別のサーバーに接続</label>
+              <button class="a-inline-btn" data-paste-target="a-url">貼り付け</button>
+            </div>
+            <input id="a-url" class="a-input" type="url" placeholder="https://hermes.example.com" />
+            <div style="margin-top:10px;">
+              <button class="a-btn-cobalt" data-jump-proposal="a" data-jump-screen="inbox">接続先を確認して開く</button>
+            </div>
+            <p class="a-note">端末に保存するのは接続先 URL のみ。パスワードや会話本文は保存しません。</p>
+
+            <div class="a-cmd-block">
+              <span class="a-field-label">URLの確認コマンド（サーバー側）</span>
+              <div class="a-cmd-code">$ hermes config get webapp.public_url</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- A / SCREEN 2: INBOX -->
+        <div class="screen-pane" data-screen="inbox">
+          <div class="a-brand-strip">
+            <div class="a-wordmark">
+              <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
+                <path fill="#FFE6CB" d="M3,7H30L26,12H10L8,16H23L19,21H13L10,27H4L11,12H6Z"/>
+              </svg>
+              <div>
+                <span class="a-wordmark-text">Agent Inbox</span>
+                <span class="a-wordmark-sub">hermes.studio.ts.net</span>
+              </div>
+            </div>
+            <span class="a-pill-online"><span class="a-dot"></span>オンライン</span>
+          </div>
+
+          <div class="a-scroll">
+            <div class="a-section-head">
+              <span>// 要対応 (1)</span>
+              <span>PC 共有中</span>
+            </div>
+            <div class="a-session-list">
+              <article class="a-session-card is-action" data-jump-proposal="a" data-jump-screen="thread">
+                <div class="a-session-top">
+                  <span class="a-state-chip action">承認待ち</span>
+                  <span class="a-time">2分前</span>
+                </div>
+                <h4 class="a-session-title">売上グラフの凡例調整とPNG再出力</h4>
+                <p class="a-session-sub">スクリプト再実行の「今回のみ許可」を待っています</p>
+                <span class="a-session-path">~/projects/q4-report · Desktop起点</span>
+              </article>
+            </div>
+
+            <div class="a-section-head">
+              <span>// 進行中・最近の会話 (3)</span>
+              <span>更新順</span>
+            </div>
+            <div class="a-session-list">
+              <article class="a-session-card is-running" data-jump-proposal="a" data-jump-screen="thread">
+                <div class="a-session-top">
+                  <span class="a-state-chip running">実行中 · 3ツール</span>
+                  <span class="a-time">いま</span>
+                </div>
+                <h4 class="a-session-title">Android CI テスト失敗のログ調査</h4>
+                <p class="a-session-sub">Robolectric の SDK 35 差分を解析中…</p>
+                <span class="a-session-path">~/github/hermes-android</span>
+              </article>
+
+              <article class="a-session-card" data-jump-proposal="a" data-jump-screen="thread">
+                <div class="a-session-top">
+                  <span class="a-state-chip done">完了 · 画像2枚</span>
+                  <span class="a-time">19:40</span>
+                </div>
+                <h4 class="a-session-title">AQUOS 実機試験の画面レポート作成</h4>
+                <p class="a-session-sub">Mintで確認しました。検証画像を添付済み</p>
+                <span class="a-session-path">~/github/hermes-android</span>
+              </article>
+
+              <article class="a-session-card" data-jump-proposal="a" data-jump-screen="thread">
+                <div class="a-session-top">
+                  <span class="a-state-chip done">閲覧専用</span>
+                  <span class="a-time">昨日</span>
+                </div>
+                <h4 class="a-session-title">Gateway 1.0.0 認証設定チェック</h4>
+                <p class="a-session-sub">過去のCLIアーカイブ（追記不可）</p>
+                <span class="a-session-path">~/.hermes/archive</span>
+              </article>
+            </div>
+          </div>
+
+          <div class="a-composer">
+            <button class="a-btn-primary" data-jump-proposal="a" data-jump-screen="thread">＋ 新しい会話を開始</button>
+          </div>
+        </div>
+
+        <!-- A / SCREEN 3: THREAD + APPROVAL + IMAGE -->
+        <div class="screen-pane is-active" data-screen="thread">
+          <div class="a-thread-head">
+            <div class="a-thread-meta">
+              <p class="a-thread-title">売上グラフの凡例調整とPNG再出力</p>
+              <div class="a-dual-status">
+                <span style="color:#34D399">● 接続: オンライン</span>
+                <span style="color:rgba(255,230,203,0.35)">|</span>
+                <span style="color:#FFA270">仕事: 承認待ち</span>
+              </div>
+            </div>
+            <button class="a-stop-btn" type="button" onclick="this.textContent='停止要求中'">停止</button>
+          </div>
+
+          <div class="a-scroll">
+            <div class="a-msg-user">
+              仕上がりの図を確認したよ。凡例をもう少し大きくして、背景を印刷向けに明るくして再出力して。
+            </div>
+
+            <details class="a-tool-fold">
+              <summary>
+                <span>▸ ツール履歴 (2件成功) · plot_sales.py</span>
+                <span style="color:#34D399">OK</span>
+              </summary>
+              <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,230,203,0.1);line-height:1.5;">
+                1. read_file("scripts/plot_sales.py") — 0.1s<br>
+                2. preview_diff("legend_pt: 10 → 14") — 0.2s
+              </div>
+            </details>
+
+            <div class="a-msg-ai">
+              現在の図（v1）をプレビューします。凡例を <strong>14pt</strong> に拡大し、背景色を白地へ変更する準備ができました。
+              <button class="a-figure-btn" type="button" data-open-lightbox="q4_revenue_v1.png (1600×900 · PNG)">
+                <svg viewBox="0 0 320 120" width="100%" height="114" style="display:block;background:#071819">
+                  <g stroke="rgba(255,230,203,0.12)" stroke-width="1">
+                    <line x1="24" y1="24" x2="304" y2="24"/><line x1="24" y1="56" x2="304" y2="56"/><line x1="24" y1="88" x2="304" y2="88"/>
+                  </g>
+                  <polyline fill="none" stroke="#34D399" stroke-width="2.5" points="32,82 96,68 160,72 224,42 288,28"/>
+                  <polyline fill="none" stroke="#FFE6CB" stroke-width="2" stroke-dasharray="4 3" points="32,88 96,79 160,64 224,58 288,46"/>
+                  <circle cx="288" cy="28" r="4" fill="#34D399"/>
+                  <text x="26" y="16" fill="#FFE6CB" font-size="9" font-family="JetBrains Mono">Q1–Q4 REVENUE TREND (v1)</text>
+                  <text x="225" y="106" fill="#34D399" font-size="8.5" font-family="JetBrains Mono">● 実績</text>
+                  <text x="266" y="106" fill="#FFE6CB" font-size="8.5" font-family="JetBrains Mono">-- 予測</text>
+                </svg>
+                <div class="a-figure-cap">
+                  <span>q4_revenue_v1.png</span>
+                  <span style="color:#6BA3FF">タップで全画面拡大 ↗</span>
+                </div>
+              </button>
+            </div>
+
+            <div class="a-decision-card" data-decision-box>
+              <p class="a-decision-kicker">// APPROVAL REQUIRED · 今回のみ許可</p>
+              <p class="a-decision-title">PC上で図の再生成コマンドを実行しますか？</p>
+              <div class="a-decision-cmd">~/projects/q4-report $ python scripts/plot_sales.py --legend 14 --bg white</div>
+              <div class="a-decision-actions">
+                <button class="a-btn-deny" type="button" data-decide="拒否しました（実行をキャンセル）">拒否</button>
+                <button class="a-btn-allow" type="button" data-decide="今回のみ許可を送信しました">今回のみ許可</button>
+              </div>
+              <div class="resolved-msg" style="background:rgba(52,211,153,0.14);color:#34D399;border:1px solid rgba(52,211,153,0.35);"></div>
+            </div>
+          </div>
+
+          <div class="a-composer">
+            <input class="a-composer-input" type="text" placeholder="指示を入力（変換Enterでは送信しません）" />
+            <button class="a-composer-send" type="button">送信</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         PROPOSAL B: PAPER & TERRA
+         =================================================================== -->
+    <section class="proposal-column" data-proposal="b">
+      <div class="proposal-meta">
+        <div class="proposal-tag-row">
+          <span class="proposal-badge">PROPOSAL B</span>
+          <span class="proposal-refs">#02 Anthropic · #08 Things · #10 Craft</span>
+        </div>
+        <h2 class="proposal-name">Paper &amp; Terra（静謐ペーパークラフト）</h2>
+        <p class="proposal-pitch">
+          外出先の自然光でも読みやすい石膏紙ライト基調。要判断を独立トレイへ分離し、物理シートの安心感で誤承認を防ぐ設計。
+        </p>
+        <div class="swatch-strip">
+          <span class="swatch-dot" style="background:#F6F3EC"></span>#F6F3EC
+          <span class="swatch-dot" style="background:#171614"></span>#171614
+          <span class="swatch-dot" style="background:#C85A32"></span>#C85A32
+          <span class="swatch-dot" style="background:#1D6F52"></span>#1D6F52
+        </div>
+      </div>
+
+      <div class="phone-screen-tabs" data-tabs="b">
+        <button class="screen-tab" data-target="connect">接続・起動</button>
+        <button class="screen-tab" data-target="inbox">会話一覧</button>
+        <button class="screen-tab is-active" data-target="thread">会話・承認</button>
+      </div>
+
+      <div class="device-shell theme-b" aria-label="案B Paper & Terra モックアップ">
+        <!-- B / SCREEN 1: CONNECT -->
+        <div class="screen-pane" data-screen="connect">
+          <div class="b-topbar">
+            <span class="b-brand">
+              <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
+                <path fill="#C85A32" d="M3,7H30L26,12H10L8,16H23L19,21H13L10,27H4L11,12H6Z"/>
+              </svg>
+              Hermes
+            </span>
+            <span class="b-status-pill"><span class="a-dot"></span>接続準備完了</span>
+          </div>
+
+          <div class="b-scroll">
+            <div class="b-sheet">
+              <h3 class="b-h1">いつもの Hermes に、<br>そのまま戻る。</h3>
+              <p class="b-lead">PCで始めた仕事の続きをスマホから確認できます。承認や画像確認のあと、PCへ戻っても経緯は一続きです。</p>
+
+              <div class="b-bridge-pill">
+                <span>hermes.studio.ts.net</span>
+                <span style="color:#1D6F52;font-weight:600;">TLS確認済</span>
+              </div>
+              <button class="b-btn-ink" data-jump-proposal="b" data-jump-screen="inbox">Hermes を開く</button>
+
+              <div class="b-input-wrap">
+                <div class="b-label-row">
+                  <label for="b-url">別のサーバー URL を設定</label>
+                  <button class="b-paste-link" data-paste-target="b-url">貼り付け</button>
+                </div>
+                <input id="b-url" class="b-input" type="url" placeholder="https://hermes.example.com" />
+                <button type="button" data-jump-proposal="b" data-jump-screen="inbox" style="width:100%;min-height:46px;margin-top:9px;border-radius:12px;border:1px solid #D5CEC2;background:#FAF8F4;color:#171614;font-family:'IBM Plex Sans JP',sans-serif;font-size:13.5px;font-weight:600;cursor:pointer;">接続先を確認して開く</button>
+                <p class="b-quiet-note">アプリに保存するのは確認済みの URL だけです。認証は安全なブラウザ側で行います。</p>
+              </div>
+            </div>
+
+            <div class="b-sheet" style="padding:14px 16px;">
+              <p style="margin:0 0 6px;font-size:12.5px;font-weight:600;color:#3D3933;">URL はどこで確認できますか？</p>
+              <p style="margin:0 0 8px;font-size:12px;line-height:1.6;color:#6E685F;">サーバー上で以下のコマンドを実行すると、接続先の公開 URL が表示されます。</p>
+              <div style="background:#F6F3EC;border:1px solid #E4DDD1;border-radius:8px;padding:9px 11px;font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#171614;overflow-x:auto;white-space:nowrap;">
+                hermes config get webapp.public_url
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- B / SCREEN 2: INBOX -->
+        <div class="screen-pane" data-screen="inbox">
+          <div class="b-topbar">
+            <span class="b-brand">受信トレイ</span>
+            <span class="b-status-pill"><span class="a-dot"></span>オンライン</span>
+          </div>
+
+          <div class="b-scroll">
+            <div class="b-tray-label">
+              <span>確認が必要 · 1件</span>
+              <span style="font-weight:500;font-size:11px;">通知から1タップ</span>
+            </div>
+            <article class="b-action-card" data-jump-proposal="b" data-jump-screen="thread">
+              <div class="b-card-meta">
+                <span class="b-badge-terra">承認待ち</span>
+                <span>2分前</span>
+              </div>
+              <h4 class="b-card-title">売上グラフの凡例調整とPNG再出力</h4>
+              <p class="b-card-desc"><code>plot_sales.py</code> の実行許可を待っています。内容を確認してから選べます。</p>
+              <span class="b-card-path">q4-report · PCから継続</span>
+            </article>
+
+            <div class="b-tray-label muted">
+              <span>進行中・最近の作業</span>
+              <span>3件</span>
+            </div>
+            <article class="b-item-card" data-jump-proposal="b" data-jump-screen="thread">
+              <div class="b-card-meta">
+                <span class="b-badge-pine">実行中</span>
+                <span>いま</span>
+              </div>
+              <h4 class="b-card-title">Android CI テスト失敗のログ調査</h4>
+              <p class="b-card-desc">Robolectric の SDK 35 環境差分を確認しています…</p>
+              <span class="b-card-path">hermes-android</span>
+            </article>
+
+            <article class="b-item-card" data-jump-proposal="b" data-jump-screen="thread">
+              <div class="b-card-meta">
+                <span class="b-badge-stone">完了 · 画像2枚</span>
+                <span>19:40</span>
+              </div>
+              <h4 class="b-card-title">AQUOS 実機試験の画面レポート作成</h4>
+              <p class="b-card-desc">Mintで確認しました。仕上がったPNG画像を添付しています。</p>
+              <span class="b-card-path">hermes-android</span>
+            </article>
+
+            <article class="b-item-card" data-jump-proposal="b" data-jump-screen="thread">
+              <div class="b-card-meta">
+                <span class="b-badge-stone">閲覧専用</span>
+                <span>昨日</span>
+              </div>
+              <h4 class="b-card-title">Gateway 1.0.0 認証設定チェック</h4>
+              <p class="b-card-desc">旧CLIセッションの履歴（閲覧のみ可能）</p>
+              <span class="b-card-path">.hermes/archive</span>
+            </article>
+          </div>
+
+          <div class="b-composer">
+            <button class="b-btn-ink" data-jump-proposal="b" data-jump-screen="thread">新しい仕事を依頼する</button>
+          </div>
+        </div>
+
+        <!-- B / SCREEN 3: THREAD + APPROVAL + IMAGE -->
+        <div class="screen-pane is-active" data-screen="thread">
+          <div class="b-thread-bar">
+            <div style="min-width:0;">
+              <p style="margin:0;font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">売上グラフの凡例調整とPNG再出力</p>
+              <p style="margin:2px 0 0;font-size:11px;color:#5C564E;">
+                <span style="color:#1D6F52;font-weight:600;">● オンライン</span> ・ <span style="color:#B44822;font-weight:600;">仕事：承認待ち</span>
+              </p>
+            </div>
+            <button class="b-stop-pill" type="button" onclick="this.textContent='停止要求中'">停止</button>
+          </div>
+
+          <div class="b-scroll">
+            <div class="b-user-note">
+              仕上がりの図を確認したよ。凡例をもう少し大きくして、背景を印刷向けに明るくして再出力して。
+            </div>
+
+            <div class="b-prose-block">
+              <span class="b-tool-pill">✓ 2つのツールを完了 · plot_sales.py</span>
+              <p style="margin:0;">現在のプレビュー（v1）です。凡例を <strong>14pt</strong> に広げ、印刷向けの白背景へ切り替える変更を準備しました。</p>
+
+              <button class="b-img-sheet" type="button" data-open-lightbox="q4_revenue_v1.png (1600×900 · PNG)">
+                <svg viewBox="0 0 320 116" width="100%" height="110" style="display:block;background:#FFFFFF;border-radius:8px;border:1px solid #ECE6DC">
+                  <g stroke="#EFECE5" stroke-width="1">
+                    <line x1="22" y1="24" x2="300" y2="24"/><line x1="22" y1="54" x2="300" y2="54"/><line x1="22" y1="84" x2="300" y2="84"/>
+                  </g>
+                  <polyline fill="none" stroke="#1D6F52" stroke-width="2.5" points="30,80 95,64 160,68 225,38 290,26"/>
+                  <polyline fill="none" stroke="#C85A32" stroke-width="2" stroke-dasharray="4 3" points="30,86 95,76 160,61 225,54 290,44"/>
+                  <circle cx="290" cy="26" r="4" fill="#1D6F52"/>
+                  <text x="24" y="16" fill="#5C564E" font-size="9" font-family="IBM Plex Mono">Q1–Q4 REVENUE (v1)</text>
+                  <text x="220" y="102" fill="#1D6F52" font-size="8.5" font-family="IBM Plex Mono">● 実績</text>
+                  <text x="262" y="102" fill="#C85A32" font-size="8.5" font-family="IBM Plex Mono">-- 予測</text>
+                </svg>
+                <div style="display:flex;justify-content:space-between;padding:7px 4px 2px;font-size:11.5px;color:#5C564E;">
+                  <span style="font-family:'IBM Plex Mono',monospace;">q4_revenue_v1.png</span>
+                  <span style="color:#C85A32;font-weight:600;">拡大して確認</span>
+                </div>
+              </button>
+            </div>
+
+            <div class="b-decision-sheet" data-decision-box>
+              <div class="b-decision-band">承認のお願い · 対象とコマンドを確認してください</div>
+              <div class="b-decision-body">
+                <p style="margin:0 0 6px;font-size:13.5px;font-weight:700;">図を再生成するスクリプトを実行します</p>
+                <div style="background:#F6F3EC;border:1px solid #E4DDD1;border-radius:8px;padding:8px 10px;font-family:'IBM Plex Mono',monospace;font-size:11px;line-height:1.45;color:#2E2B26;white-space:pre-wrap;word-break:break-all;">python scripts/plot_sales.py --legend 14 --bg white</div>
+                <p style="margin:6px 0 0;font-size:11px;color:#706A61;">場所：<code>~/projects/q4-report</code>（今回のみ）</p>
+                <div class="b-decision-actions">
+                  <button class="b-btn-reject" type="button" data-decide="拒否しました（実行を停止）">拒否</button>
+                  <button class="b-btn-approve" type="button" data-decide="今回のみ許可を送信しました">今回のみ許可</button>
+                </div>
+                <div class="resolved-msg" style="background:#EBF6F1;color:#1D6F52;border:1px solid #BFE3D2;"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="b-composer">
+            <input class="b-composer-input" type="text" placeholder="Hermes へ返信を書く…" />
+            <button class="b-composer-send" type="button">送信</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         PROPOSAL C: FIELD INSTRUMENT
+         =================================================================== -->
+    <section class="proposal-column" data-proposal="c">
+      <div class="proposal-meta">
+        <div class="proposal-tag-row">
+          <span class="proposal-badge">PROPOSAL C</span>
+          <span class="proposal-refs">#07 Teenage Eng · #04 Vercel · #05 Raycast</span>
+        </div>
+        <h2 class="proposal-name">Field Instrument（計器・スイスグリッド）</h2>
+        <p class="proposal-pitch">
+          スマホを「自律エージェントを遠隔操縦する専用ハンドヘルド計器」として再定義。常設の2分割テレメトリ帯で接続と仕事状態を完全分離。
+        </p>
+        <div class="swatch-strip">
+          <span class="swatch-dot" style="background:#E6E8E4"></span>#E6E8E4
+          <span class="swatch-dot" style="background:#0E0F10"></span>#0E0F10
+          <span class="swatch-dot" style="background:#E04318"></span>#E04318
+          <span class="swatch-dot" style="background:#0B8A55"></span>#0B8A55
+        </div>
+      </div>
+
+      <div class="phone-screen-tabs" data-tabs="c">
+        <button class="screen-tab" data-target="connect">接続・起動</button>
+        <button class="screen-tab" data-target="inbox">会話一覧</button>
+        <button class="screen-tab is-active" data-target="thread">会話・承認</button>
+      </div>
+
+      <div class="device-shell theme-c" aria-label="案C Field Instrument モックアップ">
+        <div class="c-bezel">
+          <span class="c-bezel-id">
+            <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
+              <path fill="#E04318" d="M3,7H30L26,12H10L8,16H23L19,21H13L10,27H4L11,12H6Z"/>
+            </svg>
+            HERMES / UNIT-01
+          </span>
+          <span class="c-bezel-code">GW 1.0.0</span>
+        </div>
+
+        <!-- Permanent Hardware Telemetry Strip (LINK vs STATE strictly separated) -->
+        <div class="c-telemetry">
+          <div class="c-tel-cell">
+            <span class="c-tel-k">LINK</span>
+            <span class="c-tel-v" style="color:#0B8A55"><span class="c-led green"></span>ONLINE 18ms</span>
+          </div>
+          <div class="c-tel-cell">
+            <span class="c-tel-k">TASK</span>
+            <span class="c-tel-v" id="c-task-tel" style="color:#E04318"><span class="c-led orange"></span>承認待ち</span>
+          </div>
+        </div>
+
+        <!-- C / SCREEN 1: CONNECT -->
+        <div class="screen-pane" data-screen="connect">
+          <div class="c-scroll">
+            <div class="c-module">
+              <div class="c-module-head">
+                <span>MOD 01 // SAVED GATEWAY</span>
+                <span>TLS VERIFIED</span>
+              </div>
+              <div class="c-module-body">
+                <h3 class="c-h1">保存済みの接続先へ復帰</h3>
+                <p class="c-copy">PC側で稼働中の Hermes Gateway と同じセッションへ1タップで接続します。</p>
+                <div style="background:#EFEFED;border:1px solid #C6CAC4;padding:9px 10px;font-family:'JetBrains Mono',monospace;font-size:12px;margin-bottom:12px;word-break:break-all;">
+                  https://hermes.studio.ts.net
+                </div>
+                <button class="c-key-btn" data-jump-proposal="c" data-jump-screen="inbox">OPEN WORKSPACE →</button>
+              </div>
+            </div>
+
+            <div class="c-module">
+              <div class="c-module-head">
+                <span>MOD 02 // MANUAL ENDPOINT</span>
+                <button type="button" data-paste-target="c-url" style="border:1px solid #8E938C;background:#FFFFFF;font-family:'JetBrains Mono',monospace;font-size:10px;padding:2px 7px;cursor:pointer;">PASTE</button>
+              </div>
+              <div class="c-module-body">
+                <label for="c-url" style="display:block;font-family:'JetBrains Mono',monospace;font-size:10.5px;color:#4D514B;margin-bottom:6px;">WEBAPP ORIGIN (HTTPS ONLY)</label>
+                <input id="c-url" class="c-input" type="url" placeholder="https://hermes.example.com" />
+                <div style="margin-top:10px;">
+                  <button class="c-key-btn light" data-jump-proposal="c" data-jump-screen="inbox">VERIFY &amp; CONNECT</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="c-module">
+              <div class="c-module-head">
+                <span>MOD 03 // CLI LOOKUP</span>
+                <span>NO CREDENTIALS STORED</span>
+              </div>
+              <div class="c-module-body" style="padding:10px 12px;">
+                <div style="background:#0E0F10;color:#EAECE9;padding:9px 10px;font-family:'JetBrains Mono',monospace;font-size:11px;border-radius:2px;overflow-x:auto;white-space:nowrap;">
+                  $ hermes config get webapp.public_url
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- C / SCREEN 2: INBOX -->
+        <div class="screen-pane" data-screen="inbox">
+          <div class="c-scroll">
+            <div style="display:flex;justify-content:space-between;font-family:'JetBrains Mono',monospace;font-size:10px;color:#4D514B;margin:2px 2px 8px;">
+              <span>ACTIVE CHANNELS [04]</span>
+              <span>SORT: UPDATED</span>
+            </div>
+
+            <article class="c-slot is-alert" data-jump-proposal="c" data-jump-screen="thread">
+              <div class="c-slot-num">
+                <span>01</span>
+                <span style="font-size:9px;">REQ</span>
+              </div>
+              <div class="c-slot-main">
+                <div class="c-slot-row">
+                  <span style="color:#E04318;font-weight:700;">● 承認待ち</span>
+                  <span>2m ago · ~/projects/q4-report</span>
+                </div>
+                <h4 class="c-slot-title">売上グラフの凡例調整とPNG再出力</h4>
+                <p class="c-slot-sub">plot_sales.py 実行のワンタイム許可待機</p>
+              </div>
+            </article>
+
+            <article class="c-slot" data-jump-proposal="c" data-jump-screen="thread">
+              <div class="c-slot-num">
+                <span>02</span>
+                <span class="c-led green"></span>
+              </div>
+              <div class="c-slot-main">
+                <div class="c-slot-row">
+                  <span style="color:#0B8A55;font-weight:700;">● 実行中</span>
+                  <span>LIVE · ~/github/hermes-android</span>
+                </div>
+                <h4 class="c-slot-title">Android CI テスト失敗のログ調査</h4>
+                <p class="c-slot-sub">Robolectric SDK 35 差分を検査中 (3 tools)</p>
+              </div>
+            </article>
+
+            <article class="c-slot" data-jump-proposal="c" data-jump-screen="thread">
+              <div class="c-slot-num">
+                <span>03</span>
+                <span style="font-size:9px;">IMG</span>
+              </div>
+              <div class="c-slot-main">
+                <div class="c-slot-row">
+                  <span>完了 · PNG ×2</span>
+                  <span>19:40 · hermes-android</span>
+                </div>
+                <h4 class="c-slot-title">AQUOS 実機試験の画面レポート作成</h4>
+                <p class="c-slot-sub">Mintで確認しました。検証画像を添付</p>
+              </div>
+            </article>
+
+            <article class="c-slot" data-jump-proposal="c" data-jump-screen="thread">
+              <div class="c-slot-num">
+                <span>04</span>
+                <span style="font-size:9px;">RO</span>
+              </div>
+              <div class="c-slot-main">
+                <div class="c-slot-row">
+                  <span>閲覧専用</span>
+                  <span>YESTERDAY · archive</span>
+                </div>
+                <h4 class="c-slot-title">Gateway 1.0.0 認証設定チェック</h4>
+                <p class="c-slot-sub">過去アーカイブ（追記不可）</p>
+              </div>
+            </article>
+          </div>
+
+          <div class="c-composer">
+            <button class="c-key-btn" data-jump-proposal="c" data-jump-screen="thread">+ NEW SESSION</button>
+          </div>
+        </div>
+
+        <!-- C / SCREEN 3: THREAD + INTERLOCK + IMAGE -->
+        <div class="screen-pane is-active" data-screen="thread">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#EFEFED;border-bottom:1px solid #C2C6C0;flex-shrink:0;">
+            <span style="font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">CH-01 · 売上グラフの凡例調整</span>
+            <button type="button" onclick="this.textContent='STOPPING'" style="border:1px solid #E04318;background:#FFFFFF;color:#E04318;font-family:'JetBrains Mono',monospace;font-size:10.5px;font-weight:700;min-height:48px;padding:0 12px;border-radius:2px;cursor:pointer;flex-shrink:0;">STOP</button>
+          </div>
+
+          <div class="c-scroll">
+            <div class="c-log-entry">
+              <div class="c-log-head user">
+                <span>USER // ANDROID</span>
+                <span>22:28</span>
+              </div>
+              <div class="c-log-body">
+                仕上がりの図を確認したよ。凡例をもう少し大きくして、背景を印刷向けに明るくして再出力して。
+              </div>
+            </div>
+
+            <div class="c-log-entry">
+              <div class="c-log-head">
+                <span>HERMES // 2 TOOLS OK</span>
+                <span>v1 PREVIEW</span>
+              </div>
+              <div class="c-log-body">
+                凡例を <strong>14pt</strong> に拡大し、白地出力へ変更する準備が完了しました。現行の図（v1）を添付します。
+                <button type="button" data-open-lightbox="q4_revenue_v1.png (1600×900 · PNG)" style="display:block;width:100%;margin-top:8px;padding:0;border:1px solid #9FA49D;background:#FFFFFF;cursor:pointer;text-align:left;">
+                  <svg viewBox="0 0 320 108" width="100%" height="104" style="display:block;background:#F9FAF8">
+                    <g stroke="#DFE2DC" stroke-width="1">
+                      <line x1="20" y1="22" x2="300" y2="22"/><line x1="20" y1="52" x2="300" y2="52"/><line x1="20" y1="82" x2="300" y2="82"/>
+                    </g>
+                    <polyline fill="none" stroke="#0E0F10" stroke-width="2.5" points="28,78 96,62 162,66 226,36 290,24"/>
+                    <polyline fill="none" stroke="#E04318" stroke-width="2" stroke-dasharray="4 3" points="28,84 96,74 162,60 226,52 290,42"/>
+                    <rect x="286" y="20" width="8" height="8" fill="#0B8A55"/>
+                    <text x="22" y="14" fill="#4D514B" font-size="8.5" font-family="JetBrains Mono">FIG.01 Q1–Q4 REVENUE</text>
+                  </svg>
+                  <div style="display:flex;justify-content:space-between;padding:6px 8px;background:#EFEFED;border-top:1px solid #C5C9C3;font-family:'JetBrains Mono',monospace;font-size:10px;">
+                    <span>q4_revenue_v1.png</span>
+                    <span style="color:#0E0F10;font-weight:700;">[ ZOOM ]</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="c-interlock" data-decision-box>
+              <div class="c-interlock-bar">
+                <span>INTERLOCK // ONE-TIME APPROVAL</span>
+                <span>ID #409</span>
+              </div>
+              <div class="c-interlock-body">
+                <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">PC上でコマンドを実行します（今回のみ）</div>
+                <div style="background:#0E0F10;color:#EAECE9;padding:8px 9px;font-family:'JetBrains Mono',monospace;font-size:10.5px;line-height:1.45;border-radius:2px;white-space:pre-wrap;word-break:break-all;">python scripts/plot_sales.py --legend 14 --bg white</div>
+                <div class="c-interlock-grid">
+                  <button class="c-key-btn light" type="button" data-decide="DENIED // 実行を拒否しました">拒否</button>
+                  <button class="c-key-btn signal" type="button" data-decide="ALLOWED // 今回のみ許可を送信">今回のみ許可</button>
+                </div>
+                <div class="resolved-msg" style="background:#E6F5EE;color:#0B8A55;border:1px solid #0B8A55;"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="c-composer">
+            <input class="c-composer-input" type="text" placeholder="テキスト指示を入力…" />
+            <button class="c-composer-send" type="button">SEND</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Fullscreen Image Zoom Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="画像プレビュー">
+    <div class="lightbox-card">
+      <div class="lightbox-bar">
+        <span id="lightbox-name">q4_revenue_v1.png</span>
+        <button class="lightbox-close" id="lightbox-close" type="button">閉じる</button>
+      </div>
+      <div class="lightbox-stage">
+        <svg viewBox="0 0 480 220" width="100%" style="background:#FFFFFF;border-radius:6px;">
+          <g stroke="#E6E4DD" stroke-width="1">
+            <line x1="36" y1="40" x2="450" y2="40"/><line x1="36" y1="95" x2="450" y2="95"/><line x1="36" y1="150" x2="450" y2="150"/>
+          </g>
+          <polyline fill="none" stroke="#1D6F52" stroke-width="4" points="48,144 148,116 248,122 348,66 440,46"/>
+          <polyline fill="none" stroke="#C85A32" stroke-width="3" stroke-dasharray="6 4" points="48,158 148,140 248,108 348,96 440,78"/>
+          <circle cx="440" cy="46" r="6" fill="#1D6F52"/>
+          <text x="36" y="24" fill="#171614" font-size="13" font-family="JetBrains Mono" font-weight="600">Q1–Q4 REVENUE TREND (PREVIEW)</text>
+          <text x="330" y="196" fill="#1D6F52" font-size="13" font-family="JetBrains Mono">● 実績値</text>
+          <text x="400" y="196" fill="#C85A32" font-size="13" font-family="JetBrains Mono">-- 予測</text>
+        </svg>
+        <p class="lightbox-caption">実機ではピンチ拡大・ドラッグ移動に対応し、閉じると元のスクロール位置へ復帰します（要件 F16）。</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function setProposalScreen(proposalKey, screenKey) {
+      const col = document.querySelector(`.proposal-column[data-proposal="${proposalKey}"]`);
+      if (!col) return;
+      col.querySelectorAll('.screen-pane').forEach(p => {
+        p.classList.toggle('is-active', p.dataset.screen === screenKey);
+      });
+      col.querySelectorAll('.screen-tab').forEach(t => {
+        t.classList.toggle('is-active', t.dataset.target === screenKey);
+      });
+      if (proposalKey === 'c') {
+        const tel = document.getElementById('c-task-tel');
+        if (tel && !tel.dataset.resolved) {
+          if (screenKey === 'connect') {
+            tel.style.color = '#0B8A55';
+            tel.innerHTML = '<span class="c-led green"></span>READY';
+          } else {
+            tel.style.color = '#E04318';
+            tel.innerHTML = '<span class="c-led orange"></span>承認待ち';
+          }
+        }
+      }
+    }
+
+    // Per-proposal screen tabs
+    document.querySelectorAll('.phone-screen-tabs').forEach(group => {
+      const proposalKey = group.dataset.tabs;
+      group.querySelectorAll('.screen-tab').forEach(btn => {
+        btn.addEventListener('click', () => setProposalScreen(proposalKey, btn.dataset.target));
+      });
+    });
+
+    // Global screen sync buttons
+    document.querySelectorAll('.sync-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.sync;
+        document.querySelectorAll('.sync-btn').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+        ['a', 'b', 'c'].forEach(p => setProposalScreen(p, target));
+      });
+    });
+
+    // Mobile 375px proposal switcher
+    document.querySelectorAll('.mobile-prop-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.mobileProp;
+        document.querySelectorAll('.mobile-prop-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+        document.querySelectorAll('.proposal-column').forEach(col => {
+          col.classList.toggle('mobile-visible', col.dataset.proposal === key);
+        });
+      });
+    });
+
+    // Clickable flows inside mockups
+    document.querySelectorAll('[data-jump-proposal]').forEach(el => {
+      el.addEventListener('click', () => {
+        setProposalScreen(el.dataset.jumpProposal, el.dataset.jumpScreen);
+      });
+    });
+
+    // Paste demo buttons
+    document.querySelectorAll('[data-paste-target]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const input = document.getElementById(btn.dataset.pasteTarget);
+        if (input) input.value = 'https://hermes.my-home.ts.net:8443';
+      });
+    });
+
+    // Interactive approval decision cards
+    document.querySelectorAll('[data-decide]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const box = btn.closest('[data-decision-box]');
+        if (!box) return;
+        const msg = box.querySelector('.resolved-msg');
+        box.querySelectorAll('[data-decide]').forEach(b => {
+          b.disabled = true;
+          b.style.opacity = '0.42';
+          b.style.cursor = 'default';
+        });
+        if (msg) {
+          msg.textContent = '✓ ' + btn.dataset.decide;
+          msg.classList.add('is-visible');
+          msg.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        if (btn.closest('.theme-c')) {
+          const tel = document.getElementById('c-task-tel');
+          if (tel) {
+            tel.dataset.resolved = '1';
+            tel.style.color = '#0B8A55';
+            tel.innerHTML = '<span class="c-led green"></span>処理済み';
+          }
+        }
+      });
+    });
+
+    // Image lightbox
+    const lightbox = document.getElementById('lightbox');
+    const lightboxName = document.getElementById('lightbox-name');
+    const lightboxClose = document.getElementById('lightbox-close');
+    let lightboxOpener = null;
+    function closeLightbox() {
+      lightbox.classList.remove('is-open');
+      if (lightboxOpener) { lightboxOpener.focus(); lightboxOpener = null; }
+    }
+    document.querySelectorAll('[data-open-lightbox]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        lightboxOpener = btn;
+        lightboxName.textContent = btn.dataset.openLightbox;
+        lightbox.classList.add('is-open');
+        lightboxClose.focus();
+      });
+    });
+    lightboxClose.addEventListener('click', closeLightbox);
+    lightbox.addEventListener('click', e => { if (e.target === lightbox) closeLightbox(); });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && lightbox.classList.contains('is-open')) closeLightbox();
+    });
+  </script>
+</body>
+</html>
