@@ -93,11 +93,17 @@ final class ChatAlerts {
             default -> { return; }
         }
         boolean viewing = id.equals(((TrialApp)app).visibleChat);
-        if (!viewing && !manager.areNotificationsEnabled()) return;
-        remember(tag, epoch, seq);
-        if (stamp.equals(seen.getString(tag, null))) return;
-        seen.edit().putString(tag, stamp).apply();
-        if (viewing) read(id);
-        else notify(id, label);
+        if (stamp.equals(seen.getString(tag, null))) {
+            remember(tag, epoch, seq);
+            return;
+        }
+        if (viewing) {
+            remember(tag, epoch, seq);
+            seen.edit().putString(tag, stamp).apply();
+            read(id);
+        } else if (notify(id, label)) {
+            remember(tag, epoch, seq);
+            seen.edit().putString(tag, stamp).apply();
+        }
     }
 }

@@ -21,7 +21,7 @@ final class WatchFeed {
         String token = "", epoch = "";
         long sequence = -1;
         boolean gap;
-        JSONObject early;
+        final java.util.List<JSONObject> early = new java.util.ArrayList<>();
 
         boolean covers(JSONObject frame) {
             long seq = frame.optLong("seq", -1);
@@ -206,16 +206,23 @@ final class WatchFeed {
             sub.sequence = snapshot.optLong("last_sequence", -1);
             // Fanout starts before the RPC reply. Only a newer alert supersedes the
             // snapshot; by now we also have the right token to detach on completion.
-            JSONObject early = sub.early;
-            sub.early = null;
+            java.util.List<JSONObject> early = new java.util.ArrayList<>(sub.early);
+            sub.early.clear();
             JSONArray prompts = snapshot.optJSONArray("prompts");
             for (int i = 0; i < prompts.length(); i++) {
                 JSONObject prompt = prompts.optJSONObject(i);
                 deliver.accept(fields("session_id", id, "type", text(prompt, "kind") + ".request", "payload", prompt,
                         "seq", sub.sequence, "replay_epoch", sub.epoch));
             }
-            if (early != null && !sub.covers(early)) event(early);
-            if (!snapshot.optBoolean("running")) {
+            boolean newerActive = false;
+            for (JSONObject frame : early) {
+                if (sub.covers(frame)) continue;
+                String t = text(frame, "type");
+                if ("approval.request".equals(t) || "clarify.request".equals(t)) newerActive = true;
+                else if ("message.complete".equals(t)) newerActive = false;
+                event(frame);
+            }
+            if (!snapshot.optBoolean("running") && !newerActive && attached.get(id) == sub) {
                 detach(id);
                 recover(id, snapshot.optInt("message_count", -1), false);
             }
@@ -241,8 +248,10 @@ final class WatchFeed {
             return;
         }
         if (sub.token.isEmpty()) {
-            if ("message.complete".equals(type) || type.startsWith("approval.") || type.startsWith("clarify."))
-                sub.early = event;
+            if ("message.complete".equals(type) || type.startsWith("approval.") || type.startsWith("clarify.")) {
+                if (sub.early.size() >= 16) sub.early.remove(0);
+                sub.early.add(event);
+            }
             return;
         }
         if (sub.covers(event)) return;

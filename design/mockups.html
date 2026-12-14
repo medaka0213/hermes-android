@@ -683,7 +683,7 @@
       border: 1px solid rgba(229, 122, 68, 0.55);
       background: rgba(229, 122, 68, 0.12);
       color: #FFA270;
-      min-height: 36px;
+      min-height: 48px;
       padding: 0 11px;
       border-radius: 3px;
       font-family: 'JetBrains Mono', 'Noto Sans JP', monospace;
@@ -1093,7 +1093,7 @@
       background: #FDF0EB;
       color: #B44822;
       border-radius: 999px;
-      min-height: 36px;
+      min-height: 48px;
       padding: 0 12px;
       font-size: 12px;
       font-weight: 600;
@@ -2184,7 +2184,7 @@
         <div class="screen-pane is-active" data-screen="thread">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#EFEFED;border-bottom:1px solid #C2C6C0;flex-shrink:0;">
             <span style="font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">CH-01 · 売上グラフの凡例調整</span>
-            <button type="button" onclick="this.textContent='STOPPING'" style="border:1px solid #E04318;background:#FFFFFF;color:#E04318;font-family:'JetBrains Mono',monospace;font-size:10.5px;font-weight:700;min-height:32px;padding:0 10px;border-radius:2px;cursor:pointer;flex-shrink:0;">STOP</button>
+            <button type="button" onclick="this.textContent='STOPPING'" style="border:1px solid #E04318;background:#FFFFFF;color:#E04318;font-family:'JetBrains Mono',monospace;font-size:10.5px;font-weight:700;min-height:48px;padding:0 12px;border-radius:2px;cursor:pointer;flex-shrink:0;">STOP</button>
           </div>
 
           <div class="c-scroll">
@@ -2371,14 +2371,25 @@
     // Image lightbox
     const lightbox = document.getElementById('lightbox');
     const lightboxName = document.getElementById('lightbox-name');
+    const lightboxClose = document.getElementById('lightbox-close');
+    let lightboxOpener = null;
+    function closeLightbox() {
+      lightbox.classList.remove('is-open');
+      if (lightboxOpener) { lightboxOpener.focus(); lightboxOpener = null; }
+    }
     document.querySelectorAll('[data-open-lightbox]').forEach(btn => {
       btn.addEventListener('click', () => {
+        lightboxOpener = btn;
         lightboxName.textContent = btn.dataset.openLightbox;
         lightbox.classList.add('is-open');
+        lightboxClose.focus();
       });
     });
-    document.getElementById('lightbox-close').addEventListener('click', () => lightbox.classList.remove('is-open'));
-    lightbox.addEventListener('click', e => { if (e.target === lightbox) lightbox.classList.remove('is-open'); });
+    lightboxClose.addEventListener('click', closeLightbox);
+    lightbox.addEventListener('click', e => { if (e.target === lightbox) closeLightbox(); });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && lightbox.classList.contains('is-open')) closeLightbox();
+    });
   </script>
 </body>
 </html>

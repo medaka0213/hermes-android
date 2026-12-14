@@ -89,6 +89,26 @@ JDK 17、Android SDK Platform 35 と Build Tools 35.0.0 を使います。Python
 
 `versionName` に対応する `vX.Y.Z-trial` または `vX.Y.Z-trial.N` タグを push すると、検査済み APK に配布専用の署名を付け、APK と `SHA256SUMS` を GitHub Releases にプレリリースとして掲載します。**インストールには Releases 版を推奨します。** ローカルビルドや Actions のデバッグ成果物は署名が異なるため、配布版に上書きできません。
 
+### GitHub Releases から自動更新する（Obtainium）
+
+Google Play ストアを経由せず、GitHub Releases の新しい版をスマホで自動検知・上書き更新したい場合は [Obtainium](https://github.com/ImranR98/Obtainium) を利用できます（同一の配布署名鍵で署名されるため、保存済み URL・ログイン状態・通知設定を維持したまま更新できます）。
+
+1. Android 端末に Obtainium をインストールし、**アプリを追加** から以下を入力します。
+   - **アプリのソース URL**: `https://github.com/medaka0213/hermes-android`
+   - **プレリリースを含める**: **ON**（`vX.Y.Z-trial` はプレリリースとして配信されるため）
+   - **APK フィルター（任意）**: `hermes-android-.*\.apk$`
+2. または Obtainium の **インポート / エクスポート → アプリ JSON をインポート** から以下を貼り付けて追加できます。
+
+```json
+{
+  "id": "io.github.medaka0213.hermes.trial",
+  "url": "https://github.com/medaka0213/hermes-android",
+  "author": "medaka0213",
+  "name": "Hermes Android",
+  "additionalSettings": "{\"includePrereleases\":true,\"fallbackToOlderReleases\":true,\"apkFilterRegEx\":\"hermes-android-.*\\\\.apk$\"}"
+}
+```
+
 配布証明書の SHA-256（`apksigner verify --print-certs` で確認）:
 
 ```text

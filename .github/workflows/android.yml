@@ -32,13 +32,6 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Cache Robolectric runtime artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-robolectric-${{ hashFiles('app/build.gradle') }}
-          restore-keys: |
-            ${{ runner.os }}-robolectric-
       - name: Prepare Android SDK and verify Gradle wrapper
         run: |
           if [[ ! -s "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
@@ -46,21 +39,7 @@ jobs:
           fi
           echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
       - name: Run Android unit tests and lint
-        run: |
-          set -uo pipefail
-          log="$RUNNER_TEMP/gradle-test.log"
-          for attempt in 1 2 3; do
-            if ./gradlew --console=plain :app:testDebugUnitTest :app:lintDebug 2>&1 | tee "$log"; then
-              exit 0
-            fi
-            if [[ "$attempt" -lt 3 ]] && grep -qE 'MavenArtifactFetcher|HTTP response code: 429|429 Too Many Requests|Could not GET|Connection reset' "$log"; then
-              delay=$((attempt * 15))
-              echo "::warning::Transient Maven/Robolectric fetch failure on attempt $attempt; retrying in ${delay}s..."
-              sleep "$delay"
-              continue
-            fi
-            exit 1
-          done
+        run: ./gradlew --console=plain :app:testDebugUnitTest :app:lintDebug
       - name: Build and verify debuggable trial APK
         run: |
           set -euo pipefail

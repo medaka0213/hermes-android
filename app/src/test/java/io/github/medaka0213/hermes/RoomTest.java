@@ -599,4 +599,29 @@ public class RoomTest {
             assertTrue(a.findViewById(R.id.model_btn).isEnabled());
         }
     }
+
+    @Test public void preservesIndentationNewerErrorCardAndApprovalOnTranscriptFailure() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject snap = approvalSnapshot().put("messages_omitted", true)
+                    .put("replay_epoch", "e1").put("last_sequence", 10);
+            Room room = new Room(a, recorder, () -> {}, snap, "Chat");
+            // Newer error arrives at seq 11 while transcript for seq 10 is in flight
+            room.event(fields("type", "error", "session_id", "A", "replay_epoch", "e1", "seq", 11,
+                    "payload", fields("message", "Rate limit", "code", "rate_limit")));
+            assertTrue(a.findViewById(R.id.error_card).isShown());
+            // Transcript fails -> approval button must STILL be enabled for review, and send stays disabled
+            calls.get(0).done().accept(null);
+            assertTrue(a.findViewById(R.id.review).isShown());
+            assertTrue(a.findViewById(R.id.review).isEnabled());
+            assertFalse(a.findViewById(R.id.send).isEnabled());
+
+            // Non-MEDIA assistant reply preserves leading indentation
+            JSONObject indented = snapshot();
+            indented.getJSONArray("display_messages").put(fields("role", "assistant", "text", "    indented code"));
+            new Room(a, recorder, () -> {}, indented, "Chat");
+            ListView messages = a.findViewById(R.id.messages);
+            assertEquals("    indented code", body(messages, 1));
+        }
+    }
 }

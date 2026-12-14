@@ -146,7 +146,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     @Override public void disconnected(int reason) {
         if (isFinishing() || isDestroyed()) return;
         closeImage();
-        connected = busy = false;
+        connected = busy = pickingProject = false;
         if (!signedIn || reason == R.string.expired) {
             if (room != null) { stopViewing(room.id()); target = room.id(); targetUser = username; }
             room = null;
@@ -170,6 +170,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     private void showList() {
+        pickingProject = false;
         setContentView(R.layout.chats);
         ((TextView)findViewById(R.id.host)).setText(origin);
         history = findViewById(R.id.history);
@@ -234,7 +235,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                     if (p != null && !p.optBoolean("archived")) choices.add(p);
                 }
             }
-            if (choices.isEmpty()) {
+            if (choices.isEmpty() && activeProjectId.isEmpty()) {
                 Toast.makeText(this, R.string.no_projects, Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -251,29 +252,39 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             var dialog = new android.app.AlertDialog.Builder(this)
                     .setTitle(R.string.choose_project)
                     .setItems(labels, (d, which) -> {
+                        if (!connected || gateway == null) return;
+                        final String nextId, nextName, nextPath;
+                        final List<String> nextFolders;
                         if (which == 0) {
-                            activeProjectId = "";
-                            activeProjectName = "";
-                            activeProjectPath = "";
-                            activeProjectFolders = new ArrayList<>();
-                            if (connected && gateway != null)
-                                gateway.rpc("projects.set_active", fields("id", JSONObject.NULL), ignored -> {});
+                            nextId = "";
+                            nextName = "";
+                            nextPath = "";
+                            nextFolders = new ArrayList<>();
                         } else {
                             JSONObject chosen = choices.get(which - 1);
-                            activeProjectId = text(chosen, "id");
-                            activeProjectName = text(chosen, "name");
-                            activeProjectPath = text(chosen, "primary_path");
-                            activeProjectFolders = extractFolders(chosen);
-                            if (activeProjectPath.isEmpty() && !activeProjectFolders.isEmpty())
-                                activeProjectPath = activeProjectFolders.get(0);
-                            if (connected && gateway != null)
-                                gateway.rpc("projects.set_active", fields("id", activeProjectId), ignored -> {});
+                            nextId = text(chosen, "id");
+                            nextName = text(chosen, "name");
+                            nextFolders = extractFolders(chosen);
+                            String p = text(chosen, "primary_path");
+                            nextPath = p.isEmpty() && !nextFolders.isEmpty() ? nextFolders.get(0) : p;
                         }
-                        updateProjectButton();
-                        applyProjectFilter();
-                        Toast.makeText(this, getString(R.string.project_changed,
-                                activeProjectId.isEmpty() ? getString(R.string.all_projects) : activeProjectName),
-                                Toast.LENGTH_SHORT).show();
+                        gateway.rpc("projects.set_active",
+                                fields("id", nextId.isEmpty() ? JSONObject.NULL : nextId), res -> {
+                            if (isFinishing() || isDestroyed() || history == null) return;
+                            if (res == null) {
+                                Toast.makeText(this, withReason(R.string.err_load_projects), Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            activeProjectId = nextId;
+                            activeProjectName = nextName;
+                            activeProjectPath = nextPath;
+                            activeProjectFolders = nextFolders;
+                            updateProjectButton();
+                            applyProjectFilter();
+                            Toast.makeText(this, getString(R.string.project_changed,
+                                    activeProjectId.isEmpty() ? getString(R.string.all_projects) : activeProjectName),
+                                    Toast.LENGTH_SHORT).show();
+                        });
                     })
                     .setNegativeButton(android.R.string.cancel, null)
                     .create();
@@ -303,6 +314,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         String cwd = text(row, "cwd");
         if (cwd.isEmpty()) return false;
         for (String dir : activeProjectFolders) {
+            if ("/".equals(dir)) { if (cwd.startsWith("/")) return true; continue; }
             String base = dir.endsWith("/") && dir.length() > 1 ? dir.substring(0, dir.length() - 1) : dir;
             if (cwd.equals(base) || cwd.startsWith(base + "/")) return true;
         }
@@ -440,9 +452,9 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                     JSONObject row = sessions.optJSONObject(i);
                     if (id.equals(text(row, "session_id"))) { openChat(row); return; }
                 }
-                if (scope.equals("live")) { resolveTarget(id, "stored"); return; }
-                target = ""; // Never resume an unlisted ID or fall back to another chat.
             }
+            if (scope.equals("live")) { resolveTarget(id, "stored"); return; }
+            if (sessions != null) target = ""; // Never resume an unlisted ID or fall back to another chat.
             setBusy(false, R.string.rpc_failed);
         });
     }
@@ -606,9 +618,9 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         if (request != PICK_IMAGE || result != RESULT_OK || data == null || data.getData() == null || room == null) return;
         android.net.Uri uri = data.getData();
         Room targetRoom = room;
-        String name = queryDisplayName(uri);
         targetRoom.attaching(true);
         app.io.execute(() -> {
+            String name = queryDisplayName(uri);
             String encoded = null;
             try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
                 encoded = ReplyImage.encodeForUpload(in);

@@ -43,10 +43,11 @@ final class Room {
     private final java.util.Map<String, android.graphics.Bitmap> mediaCache = new java.util.HashMap<>();
     private final java.util.Set<String> mediaPending = new java.util.HashSet<>();
     private final java.util.Set<String> mediaFailed = new java.util.HashSet<>();
-    private boolean online = true, attached, running, loading, submitting, dirty, left;
+    private boolean online = true, attached, hasSubscription, running, loading, submitting, dirty, left;
     private boolean failed, uncertain, waiting, stopping, attaching, pickingModel, pickingFolder;
     private long failedSequence = -2;
     private long errorSequence = -2;
+    private String errorEpoch = "";
     private TurnError turnError;
     private String prompt = "";
     private String messageDraft = "";
@@ -110,6 +111,7 @@ final class Room {
         if (errorDismiss != null) errorDismiss.setOnClickListener(v -> {
             turnError = null;
             errorSequence = -2;
+            errorEpoch = "";
             failed = false;
             failedSequence = -2;
             closeErrorDialog();
@@ -162,7 +164,11 @@ final class Room {
             // during its automatic tool-row skip would otherwise restart the same read forever.
             boolean reset = !before.isEmpty() && page != null && page.optBoolean("reset");
             if (rows == null || !id.equals(text(page, "session_id")) || (initial && reset)) {
-                if (initial) { loading = false; refreshDeltas.clear(); }
+                if (initial) {
+                    loading = false;
+                    refreshDeltas.clear();
+                    extractPendingApproval(snap);
+                }
                 controls(R.string.rpc_failed);
                 return;
             }
@@ -199,7 +205,26 @@ final class Room {
 
     private void loseSubscription() {
         attached = false;
+        hasSubscription = false;
         activity.stopViewing(id);
+    }
+
+    private void extractPendingApproval(JSONObject snap) {
+        if (snap == null) return;
+        subscription = text(snap, "subscription_id");
+        hasSubscription = !subscription.isEmpty();
+        applyInfo(snap.optJSONObject("info"));
+        closeReview();
+        approval = null;
+        JSONArray prompts = snap.optJSONArray("prompts");
+        if (prompts != null && prompts.length() > 0) {
+            JSONObject q = prompts.optJSONObject(0);
+            if ("approval".equals(text(q, "kind")) && !text(q, "prompt_id").isEmpty()
+                    && q.optLong("execution_generation", -1) >= 0 && !text(q, "command").trim().isEmpty()
+                    && !location.trim().isEmpty() && !q.has("edit") && permits(q, "once") && permits(q, "deny")) {
+                approval = q;
+            }
+        }
     }
 
     void apply(JSONObject snap) {
@@ -262,32 +287,35 @@ final class Room {
         return out.toString();
     }
 
-    private void apply(JSONObject snap, List<Message> visible) {
+    private boolean applySnapshotState(JSONObject snap, boolean markViewing, boolean appendClarify) {
         attached = true;
-        activity.viewing(id);
+        if (markViewing) activity.viewing(id);
         subscription = text(snap, "subscription_id");
+        hasSubscription = !subscription.isEmpty();
         running = snap.optBoolean("running") || snap.optJSONArray("pending") != null && snap.optJSONArray("pending").length() > 0;
         if (!running) stopping = false;
         long snapSeq = snap.optLong("last_sequence", -1);
-        if (running || snapSeq != failedSequence) { failed = false; failedSequence = -2; }
+        if (running || (snapSeq != failedSequence && !(failedSequence >= 0 && snapSeq >= 0 && snapSeq <= failedSequence))) {
+            failed = false;
+            failedSequence = -2;
+        }
         TurnError snapError = parseError(activity, snap.optJSONObject("inflight"));
         if (snapError == null && (snap.has("error_surface") || snap.has("billing") || !text(snap, "error").isEmpty()))
             snapError = parseError(activity, snap);
+        boolean keepError = !running && turnError != null && errorEpoch.equals(epoch)
+                && (errorSequence == snapSeq || (errorSequence >= 0 && snapSeq >= 0 && snapSeq <= errorSequence));
         if (snapError != null) {
             turnError = snapError;
             errorSequence = snapSeq;
+            errorEpoch = epoch;
             failed = true;
             failedSequence = snapSeq;
-        } else if (running || snapSeq != errorSequence) {
+        } else if (!keepError) {
             turnError = null;
             errorSequence = -2;
+            errorEpoch = "";
             closeErrorDialog();
         }
-        stream.setLength(0);
-        for (Delta delta : refreshDeltas) stream.append(delta.text);
-        refreshDeltas.clear();
-        transcript.rows.clear();
-        transcript.rows.addAll(visible);
         JSONArray prompts = snap.optJSONArray("prompts");
         waiting = prompts.length() > 0;
         String previous = prompt;
@@ -306,10 +334,12 @@ final class Room {
             if ("clarify".equals(text(q, "kind")) && !text(q, "question").isEmpty() && q.optLong("execution_generation", -1) >= 0) {
                 prompt = text(q, "prompt_id");
                 generation = q.optLong("execution_generation");
-                StringBuilder question = new StringBuilder(text(q, "question"));
-                JSONArray choices = q.optJSONArray("choices");
-                if (choices != null) for (int i = 0; i < choices.length(); i++) question.append("\n• ").append(choices.optString(i));
-                transcript.add(false, question.toString());
+                if (appendClarify) {
+                    StringBuilder question = new StringBuilder(text(q, "question"));
+                    JSONArray choices = q.optJSONArray("choices");
+                    if (choices != null) for (int i = 0; i < choices.length(); i++) question.append("\n• ").append(choices.optString(i));
+                    transcript.add(false, question.toString());
+                }
             }
         }
         boolean changed = !prompt.equals(previous) || !prompt.isEmpty() && oldGeneration != generation;
@@ -322,6 +352,16 @@ final class Room {
                 messageDraft = "";
             } else draft.setText("");
         }
+        return staleAnswer;
+    }
+
+    private void apply(JSONObject snap, List<Message> visible) {
+        stream.setLength(0);
+        for (Delta delta : refreshDeltas) stream.append(delta.text);
+        refreshDeltas.clear();
+        transcript.rows.clear();
+        transcript.rows.addAll(visible);
+        boolean staleAnswer = applySnapshotState(snap, true, true);
         transcript.notifyDataSetChanged();
         if (transcript.getCount() > 0) messages.setSelection(transcript.getCount() - 1);
         controls(staleAnswer ? R.string.answer_stale : 0);
@@ -701,7 +741,7 @@ final class Room {
         older.setEnabled(online && attached && idle && !paging);
         older.setText(paging ? R.string.history_wait : R.string.older);
         reviewButton.setVisibility(approval == null ? View.GONE : View.VISIBLE);
-        reviewButton.setEnabled(approval != null && idle && online && attached);
+        reviewButton.setEnabled(approval != null && idle && online && (attached || hasSubscription));
         boolean question = !prompt.isEmpty();
         refresh.setEnabled(idle);
         refresh.setText(online ? R.string.refresh : R.string.reconnect);
@@ -791,6 +831,7 @@ final class Room {
         failed = uncertain = false;
         turnError = null;
         errorSequence = -2;
+        errorEpoch = "";
         closeErrorDialog();
         controls(R.string.sent_pending);
         rpc.call(answer ? "clarify.respond" : "prompt.submit", params, result -> {
@@ -861,6 +902,7 @@ final class Room {
                 failed = false;
                 turnError = null;
                 errorSequence = -2;
+                errorEpoch = "";
                 closeErrorDialog();
                 // While loading, running still describes the previous turn, not the pending snapshot.
                 if (loading || (!running && !submitting)) sync();
@@ -877,12 +919,16 @@ final class Room {
             }
             case "message.complete" -> {
                 stopping = false;
+                String evEpoch = text(event, "replay_epoch");
+                if (evEpoch.isEmpty()) evEpoch = epoch == null ? "" : epoch;
                 TurnError parsed = parseError(activity, payload);
                 if (parsed != null) {
                     turnError = parsed;
                     errorSequence = sequence;
+                    errorEpoch = evEpoch;
                 } else if (turnError != null && failed(payload)) {
                     errorSequence = sequence;
+                    errorEpoch = evEpoch;
                 }
                 failed = failed(payload) || parsed != null;
                 failedSequence = failed ? sequence : -2;
@@ -890,10 +936,13 @@ final class Room {
             }
             case "error" -> {
                 stopping = false;
+                String evEpoch = text(event, "replay_epoch");
+                if (evEpoch.isEmpty()) evEpoch = epoch == null ? "" : epoch;
                 TurnError parsed = parseError(activity, payload != null ? payload : event);
                 if (parsed != null) {
                     turnError = parsed;
                     errorSequence = sequence;
+                    errorEpoch = evEpoch;
                 }
                 failed = true;
                 failedSequence = sequence;
@@ -1083,7 +1132,9 @@ final class Room {
         if (submitting) uncertain = true;
         loseSubscription();
         refreshDeltas.clear();
+        mediaPending.clear();
         online = submitting = loading = dirty = stopping = attaching = pickingModel = pickingFolder = false;
+        transcript.notifyDataSetChanged();
         controls(uncertain ? R.string.unknown_result : reason);
     }
 
@@ -1136,13 +1187,14 @@ final class Room {
     private static void render(List<Message> rows, boolean mine, String body, int alert) {
         if (mine || alert > 0) { rows.add(new Message(mine, body, false, alert)); return; }
         var markers = ReplyImage.MARKER.matcher(body);
+        if (!markers.find()) { rows.add(new Message(false, body, false, 0)); return; }
         int start = 0;
-        while (markers.find()) {
+        do {
             String before = body.substring(start, markers.start()).trim();
             if (!before.isEmpty()) rows.add(new Message(false, before, false, 0));
             rows.add(new Message(false, markers.group(1), true, 0));
             start = markers.end();
-        }
+        } while (markers.find());
         String after = body.substring(start).trim();
         if (!after.isEmpty()) rows.add(new Message(false, after, false, 0));
     }
