@@ -72,7 +72,7 @@ final class Room {
         older = activity.findViewById(R.id.older);
         older.setOnClickListener(v -> {
             if (!attached || !online || paging || loading || cursor.isEmpty()) return;
-            fetchPage(null, cursor, TOOL_ONLY_SKIPS);
+            fetchPage(null, cursor, MANUAL_TOOL_SKIPS);
         });
         refresh = activity.findViewById(R.id.refresh);
         status = activity.findViewById(R.id.status);
@@ -110,6 +110,8 @@ final class Room {
     private static final int PAGE_ROWS = 8;
     // Extra automatic older reads past tool-only pages before the thread is shown.
     private static final int TOOL_ONLY_SKIPS = 2;
+    // Manual "Show earlier messages" digs deeper past long tool-call chains.
+    private static final int MANUAL_TOOL_SKIPS = 8;
     private int pageGeneration;
     private boolean paging;
     private String cursor = "";
@@ -127,6 +129,7 @@ final class Room {
         int request = ++pageGeneration;
         paging = true;
         older.setEnabled(false);
+        if (snap == null) older.setText(R.string.history_wait);
         JSONObject params = fields("session_id", id, "order", "latest", "limit", PAGE_ROWS,
                 "cursor", before.isEmpty() ? null : before);
         rpc.call("session.transcript", params, page -> {
@@ -162,7 +165,7 @@ final class Room {
                 transcript.rows.addAll(0, visible);
                 transcript.notifyDataSetChanged();
                 if (anchor != null) messages.setSelectionFromTop(first + visible.size(), y);
-                controls(0);
+                controls(visible.isEmpty() && !cursor.isEmpty() ? R.string.tool_only_range : 0);
             }
         });
     }
@@ -205,11 +208,30 @@ final class Room {
             JSONObject row = rows.optJSONObject(i);
             String role = text(row, "role");
             if ((!role.equals("user") && !role.equals("assistant")) || "hidden".equals(text(row, "display_kind"))) continue;
-            String body = text(row, "text");
-            if (body.isEmpty()) body = text(row, "content");
+            String body = extractBody(row);
             if (!body.trim().isEmpty()) render(visible, role.equals("user"), body);
         }
         return visible;
+    }
+
+    static String extractBody(JSONObject row) {
+        if (row == null) return "";
+        String body = text(row, "text");
+        if (!body.isEmpty()) return body;
+        body = text(row, "content");
+        if (!body.isEmpty()) return body;
+        JSONArray parts = row.optJSONArray("content");
+        if (parts == null) return "";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject part = parts.optJSONObject(i);
+            if (part == null) continue;
+            String chunk = text(part, "text");
+            if (chunk.isEmpty()) continue;
+            if (out.length() > 0) out.append('\n');
+            out.append(chunk);
+        }
+        return out.toString();
     }
 
     private void apply(JSONObject snap, List<Message> visible) {
@@ -579,6 +601,7 @@ final class Room {
         boolean idle = !loading && !submitting && !attaching;
         older.setVisibility(cursor.isEmpty() ? View.GONE : View.VISIBLE);
         older.setEnabled(online && attached && idle && !paging);
+        older.setText(paging ? R.string.history_wait : R.string.older);
         reviewButton.setVisibility(approval == null ? View.GONE : View.VISIBLE);
         reviewButton.setEnabled(approval != null && idle && online && attached);
         boolean question = !prompt.isEmpty();

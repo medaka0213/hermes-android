@@ -128,4 +128,5 @@
     <string name="stop">停止</string>
     <string name="stopping">停止要求中…</string>
     <string name="stop_failed">実行を停止できませんでした。</string>
+    <string name="tool_only_range">この範囲はツール実行ログのみでした。もう一度「以前のメッセージを表示」を押してください。</string>
 </resources>

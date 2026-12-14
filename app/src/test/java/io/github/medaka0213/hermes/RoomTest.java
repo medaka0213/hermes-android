@@ -484,4 +484,12 @@ public class RoomTest {
             assertEquals(0, list2.getChildCount());
         }
     }
+
+    @Test public void extractsStructuredContentArrayTextBlocks() throws Exception {
+        JSONObject row = fields("role", "user", "content", new JSONArray()
+                .put(fields("type", "text", "text", "Check this chart"))
+                .put(fields("type", "image_url", "image_url", fields("url", "data:image/png;base64,AAAA")))
+                .put(fields("type", "text", "text", "Increase font size")));
+        assertEquals("Check this chart\nIncrease font size", Room.extractBody(row));
+    }
 }
