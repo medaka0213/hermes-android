@@ -48,10 +48,24 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Project / Workspace Selector Strip -->
+    <LinearLayout android:id="@+id/project_bar" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:background="@drawable/module_header"
+        android:gravity="center_vertical" android:paddingHorizontal="12dp"
+        android:paddingVertical="4dp">
+        <TextView style="@style/ModuleLabel" android:text="@string/tel_project"
+            android:layout_marginEnd="8dp" />
+        <Button style="@style/KeycapSecondary" android:id="@+id/project_pick"
+            android:layout_width="0dp" android:layout_weight="1" android:minHeight="48dp"
+            android:gravity="start|center_vertical" android:fontFamily="monospace"
+            android:textSize="12sp" android:maxLines="1" android:ellipsize="end"
+            android:text="@string/all_projects" />
+    </LinearLayout>
+
     <!-- Channel Rack Body -->
     <LinearLayout android:layout_width="match_parent" android:layout_height="0dp"
         android:layout_weight="1" android:orientation="vertical"
-        android:paddingHorizontal="12dp" android:paddingTop="10dp">
+        android:paddingHorizontal="12dp" android:paddingTop="8dp">
         <TextView style="@style/ModuleLabel" android:text="@string/channels_label"
             android:layout_marginBottom="6dp" android:layout_marginStart="2dp" />
 

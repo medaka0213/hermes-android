@@ -24,12 +24,17 @@
     <!-- Channel Content -->
     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
         android:layout_weight="1" android:orientation="vertical"
-        android:paddingHorizontal="12dp" android:paddingVertical="11dp">
+        android:paddingHorizontal="12dp" android:paddingVertical="10dp">
         <TextView style="@style/Body" android:id="@+id/name" android:textSize="15sp"
             android:textStyle="bold" android:textColor="@color/ink_primary"
             android:maxLines="2" android:ellipsize="end" />
         <TextView style="@style/Body" android:id="@+id/preview" android:layout_marginTop="3dp"
             android:textSize="13sp" android:textColor="@color/ink_secondary"
             android:maxLines="2" android:ellipsize="end" />
+        <TextView android:id="@+id/meta" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="4dp"
+            android:fontFamily="monospace" android:textSize="11sp"
+            android:textColor="@color/ink_hint" android:maxLines="1" android:ellipsize="end"
+            android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

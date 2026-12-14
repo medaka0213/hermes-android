@@ -841,4 +841,35 @@ public class ChatTest {
             assertEquals(0, ((EditText)screen.get().findViewById(R.id.password)).length());
         }
     }
+
+    @Test public void projectPickerFiltersConversationsAndSeedsNewSessionCwd() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            ChatActivity a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.reply("session.list", fields("sessions", new JSONArray()
+                    .put(fields("session_id", "A", "title", "Alpha work", "cwd", "/work/alpha", "model", "gpt-5.4"))
+                    .put(fields("session_id", "B", "title", "Beta work", "cwd", "/work/beta"))));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+            android.widget.ListView list = a.findViewById(R.id.history);
+            assertEquals(2, list.getCount());
+
+            a.findViewById(R.id.project_pick).performClick();
+            socket.reply("projects.list", fields("projects", new JSONArray()
+                    .put(fields("id", "proj-1", "slug", "alpha", "name", "Alpha", "primary_path", "/work/alpha", "archived", false))));
+            var dlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            org.robolectric.Shadows.shadowOf(dlg).clickOnItem(1);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+
+            JSONObject activeReq = socket.reply("projects.set_active", fields("active_id", "proj-1"));
+            assertEquals("proj-1", activeReq.getString("id"));
+            assertEquals(1, list.getCount());
+            assertEquals("Alpha work", ((TextView)list.getAdapter().getView(0, null, list).findViewById(R.id.name)).getText().toString());
+
+            a.findViewById(R.id.create).performClick();
+            JSONObject createParams = socket.reply("session.create", snapshot("C"));
+            assertEquals("/work/alpha", createParams.getString("cwd"));
+            assertTrue(createParams.getBoolean("cwd_explicit"));
+        }
+    }
 }

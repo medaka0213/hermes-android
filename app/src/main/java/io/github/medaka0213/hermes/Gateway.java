@@ -71,6 +71,7 @@ final class Gateway {
     private final Map<String, Consumer<JSONObject>> pending = new HashMap<>();
     private WebSocket socket;
     private volatile int generation;
+    private String lastError = "";
 
     Gateway(String origin, Executor io, OkHttpClient.Builder builder, Events events) {
         this.origin = Webapp.address(origin);
@@ -168,13 +169,22 @@ final class Gateway {
         private void lost(WebSocket ws) { ui.post(() -> { if (ws == socket) fail(R.string.socket_failed); }); }
     }
 
+    String lastError() { return lastError; }
+
     private void receive(JSONObject packet) {
         if ("event".equals(packet.optString("method"))) {
             JSONObject event = packet.optJSONObject("params");
             if (event != null) events.event(event);
         } else if (!packet.has("method")) {
             Consumer<JSONObject> done = pending.remove(packet.optString("id"));
-            if (done != null) done.accept(packet.has("error") ? null : packet.optJSONObject("result"));
+            if (packet.has("error")) {
+                JSONObject err = packet.optJSONObject("error");
+                lastError = err != null ? err.optString("message", "") : "";
+                if (done != null) done.accept(null);
+            } else {
+                lastError = "";
+                if (done != null) done.accept(packet.optJSONObject("result"));
+            }
         }
     }
 
@@ -185,13 +195,20 @@ final class Gateway {
             return;
         }
         pending.put(id, done);
-        // Only these reads can be dropped without losing a subscription or advancing a replay cursor.
-        boolean localTimeout = "session.list".equals(method) || "session.transcript".equals(method);
+        // Only these reads/auxiliary controls can be dropped without losing a subscription or replay cursor.
+        boolean localTimeout = "session.list".equals(method) || "session.transcript".equals(method)
+                || "projects.list".equals(method) || "projects.project_sessions".equals(method)
+                || "projects.set_active".equals(method) || "model.options".equals(method)
+                || "config.get".equals(method) || "config.set".equals(method)
+                || "image.attach_bytes".equals(method) || "image.detach".equals(method)
+                || "session.interrupt".equals(method) || "session.cwd.set".equals(method);
         ui.postDelayed(() -> {
             Consumer<JSONObject> expired = pending.remove(id);
             if (expired == null) return;
-            if (localTimeout) expired.accept(null);
-            else fail(R.string.timeout);
+            if (localTimeout) {
+                lastError = "";
+                expired.accept(null);
+            } else fail(R.string.timeout);
         }, 30000);
     }
 

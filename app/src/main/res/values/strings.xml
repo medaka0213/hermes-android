@@ -130,4 +130,51 @@
     <string name="tel_failed" translatable="false">CHECK</string>
     <string name="tel_interlock" translatable="false">INTERLOCK</string>
     <string name="channels_label" translatable="false">ACTIVE CHANNELS</string>
+    <string name="tel_project" translatable="false">PROJECT</string>
+    <string name="tel_model" translatable="false">MODEL</string>
+    <string name="tel_effort" translatable="false">EFFORT</string>
+    <string name="tel_stopping" translatable="false">STOPPING</string>
+    <string name="all_projects">All projects</string>
+    <string name="choose_project">Select project</string>
+    <string name="no_projects">No projects configured on this server.</string>
+    <string name="project_changed">Project filter: %1$s</string>
+    <string name="choose_model">Select model</string>
+    <string name="no_models">No models returned by the server.</string>
+    <string name="model_updated">Model set to %1$s</string>
+    <string name="model_failed">Could not change model.</string>
+    <string name="confirm_model">Confirm model switch</string>
+    <string name="choose_effort">Reasoning effort</string>
+    <string name="effort_auto">auto</string>
+    <string name="effort_updated">Reasoning effort: %1$s</string>
+    <string name="choose_folder">Change working folder</string>
+    <string name="folder_updated">Folder set to %1$s</string>
+    <string name="folder_failed">Could not change folder while busy or unavailable.</string>
+    <string name="attach_image">Image</string>
+    <string name="attaching_image">Attaching image…</string>
+    <string name="attach_failed">Could not attach image.</string>
+    <string name="attach_remove">Remove %1$s</string>
+    <string name="media_loading">Loading preview…</string>
+    <string name="media_retry">Retry image · %1$s</string>
+    <string name="media_zoom">Zoom</string>
+    <string name="stop">Stop</string>
+    <string name="stopping">Stopping…</string>
+    <string name="stop_failed">Could not stop the current run.</string>
+    <string name="tool_only_range">Only tool calls in this range. Tap Show earlier messages again.</string>
+    <string name="err_rate_limit">%1$s rate limit reached</string>
+    <string name="err_rate_limit_generic">Provider rate limit reached</string>
+    <string name="err_usage_limit">Usage or token limit reached</string>
+    <string name="err_billing">Credit or billing limit reached</string>
+    <string name="err_auth">Provider authentication error</string>
+    <string name="err_context">Context window limit reached</string>
+    <string name="err_generic">Turn failed</string>
+    <string name="err_resets_at">Resets at %1$s</string>
+    <string name="err_switch_model">Switch model</string>
+    <string name="err_details">Details</string>
+    <string name="err_details_title">Error details</string>
+    <string name="err_dismiss">Dismiss</string>
+    <string name="err_load_projects">Could not load projects.</string>
+    <string name="err_load_models">Could not load model list.</string>
+    <string name="err_detach_failed">Could not remove attached image.</string>
+    <string name="err_interrupted_tag" translatable="false">ALERT // INTERRUPTED</string>
+    <string name="err_error_tag" translatable="false">ALERT // ERROR</string>
 </resources>
