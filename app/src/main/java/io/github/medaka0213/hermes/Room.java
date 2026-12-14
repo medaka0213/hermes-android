@@ -295,22 +295,29 @@ final class Room {
         running = snap.optBoolean("running") || snap.optJSONArray("pending") != null && snap.optJSONArray("pending").length() > 0;
         if (!running) stopping = false;
         long snapSeq = snap.optLong("last_sequence", -1);
-        if (running || (snapSeq != failedSequence && !(failedSequence >= 0 && snapSeq >= 0 && snapSeq <= failedSequence))) {
+        boolean newerFailed = failed && errorEpoch.equals(epoch)
+                && failedSequence >= 0 && snapSeq >= 0 && snapSeq < failedSequence;
+        if (!newerFailed && (running || snapSeq != failedSequence)) {
             failed = false;
             failedSequence = -2;
         }
         TurnError snapError = parseError(activity, snap.optJSONObject("inflight"));
         if (snapError == null && (snap.has("error_surface") || snap.has("billing") || !text(snap, "error").isEmpty()))
             snapError = parseError(activity, snap);
-        boolean keepError = !running && turnError != null && errorEpoch.equals(epoch)
-                && (errorSequence == snapSeq || (errorSequence >= 0 && snapSeq >= 0 && snapSeq <= errorSequence));
-        if (snapError != null) {
+        boolean newerError = turnError != null && errorEpoch.equals(epoch)
+                && errorSequence >= 0 && snapSeq >= 0 && snapSeq < errorSequence;
+        boolean sameError = !running && turnError != null && errorEpoch.equals(epoch) && errorSequence == snapSeq;
+        if (newerError) {
+            failed = true;
+            running = false;
+            stopping = false;
+        } else if (snapError != null) {
             turnError = snapError;
             errorSequence = snapSeq;
             errorEpoch = epoch;
             failed = true;
             failedSequence = snapSeq;
-        } else if (!keepError) {
+        } else if (!sameError) {
             turnError = null;
             errorSequence = -2;
             errorEpoch = "";
@@ -932,6 +939,7 @@ final class Room {
                 }
                 failed = failed(payload) || parsed != null;
                 failedSequence = failed ? sequence : -2;
+                if (failed) errorEpoch = evEpoch;
                 sync();
             }
             case "error" -> {
@@ -942,8 +950,8 @@ final class Room {
                 if (parsed != null) {
                     turnError = parsed;
                     errorSequence = sequence;
-                    errorEpoch = evEpoch;
                 }
+                errorEpoch = evEpoch;
                 failed = true;
                 failedSequence = sequence;
                 controls(0);

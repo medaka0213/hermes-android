@@ -147,6 +147,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         if (isFinishing() || isDestroyed()) return;
         closeImage();
         connected = busy = pickingProject = false;
+        openingId = null;
+        openingEvents.clear();
         if (!signedIn || reason == R.string.expired) {
             if (room != null) { stopViewing(room.id()); target = room.id(); targetUser = username; }
             room = null;
@@ -428,7 +430,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             for (JSONObject row : allRows) {
                 if (target.equals(text(row, "session_id"))) { openChat(row); return; }
             }
-            resolveTarget(target, "live");
+            resolveTarget(target, "live", false);
         }
         // Both background reads fill the same displayed rows, even for IDs in both lists.
         var missing = new java.util.HashMap<String, JSONObject>();
@@ -441,7 +443,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     // A tapped or restored chat may have left the live list. Keep the picker usable during lookup.
-    private void resolveTarget(String id, String scope) {
+    private void resolveTarget(String id, String scope, boolean earlierFailed) {
         var adapter = history.getAdapter();
         gateway.rpc("session.list", fields("scope", scope, "limit", 200), page -> {
             if (history == null || history.getAdapter() != adapter || busy || !connected
@@ -453,8 +455,9 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                     if (id.equals(text(row, "session_id"))) { openChat(row); return; }
                 }
             }
-            if (scope.equals("live")) { resolveTarget(id, "stored"); return; }
-            if (sessions != null) target = ""; // Never resume an unlisted ID or fall back to another chat.
+            boolean failedRead = earlierFailed || sessions == null;
+            if (scope.equals("live")) { resolveTarget(id, "stored", failedRead); return; }
+            if (!failedRead) target = ""; // Never resume an unlisted ID or fall back to another chat.
             setBusy(false, R.string.rpc_failed);
         });
     }
