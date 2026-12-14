@@ -71,6 +71,7 @@ final class Gateway {
     private final Map<String, Consumer<JSONObject>> pending = new HashMap<>();
     private WebSocket socket;
     private volatile int generation;
+    private String lastError = "";
 
     Gateway(String origin, Executor io, OkHttpClient.Builder builder, Events events) {
         this.origin = Webapp.address(origin);
@@ -168,13 +169,22 @@ final class Gateway {
         private void lost(WebSocket ws) { ui.post(() -> { if (ws == socket) fail(R.string.socket_failed); }); }
     }
 
+    String lastError() { return lastError; }
+
     private void receive(JSONObject packet) {
         if ("event".equals(packet.optString("method"))) {
             JSONObject event = packet.optJSONObject("params");
             if (event != null) events.event(event);
         } else if (!packet.has("method")) {
             Consumer<JSONObject> done = pending.remove(packet.optString("id"));
-            if (done != null) done.accept(packet.has("error") ? null : packet.optJSONObject("result"));
+            if (packet.has("error")) {
+                JSONObject err = packet.optJSONObject("error");
+                lastError = err != null ? err.optString("message", "") : "";
+                if (done != null) done.accept(null);
+            } else {
+                lastError = "";
+                if (done != null) done.accept(packet.optJSONObject("result"));
+            }
         }
     }
 
@@ -195,8 +205,10 @@ final class Gateway {
         ui.postDelayed(() -> {
             Consumer<JSONObject> expired = pending.remove(id);
             if (expired == null) return;
-            if (localTimeout) expired.accept(null);
-            else fail(R.string.timeout);
+            if (localTimeout) {
+                lastError = "";
+                expired.accept(null);
+            } else fail(R.string.timeout);
         }, 30000);
     }
 

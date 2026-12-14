@@ -38,6 +38,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     private SharedPreferences prefs;
     private String binding = "", target = "", username = "", targetUser = "";
     private boolean resumed;
+    private boolean pickingProject;
     private static final int ASK = 73;
     private static final int PICK_IMAGE = 74;
     private String activeProjectId = "", activeProjectName = "", activeProjectPath = "";
@@ -212,10 +213,20 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     private void pickProject() {
-        if (!connected || busy || gateway == null) return;
+        if (!connected || busy || gateway == null || pickingProject) return;
+        pickingProject = true;
+        TextView btn = findViewById(R.id.project_pick);
+        if (btn != null) { btn.setEnabled(false); btn.setText("…"); }
         gateway.rpc("projects.list", fields(), result -> {
+            pickingProject = false;
             if (isFinishing() || isDestroyed() || history == null) return;
-            JSONArray projects = result == null ? null : result.optJSONArray("projects");
+            updateProjectButton();
+            if (btn != null) btn.setEnabled(!busy && connected);
+            if (result == null) {
+                Toast.makeText(this, withReason(R.string.err_load_projects), Toast.LENGTH_LONG).show();
+                return;
+            }
+            JSONArray projects = result.optJSONArray("projects");
             List<JSONObject> choices = new ArrayList<>();
             if (projects != null) {
                 for (int i = 0; i < projects.length(); i++) {
@@ -237,7 +248,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 String prefix = id.equals(activeProjectId) ? "● " : "   ";
                 labels[i + 1] = path.isEmpty() ? prefix + name : prefix + name + " (" + path + ")";
             }
-            new android.app.AlertDialog.Builder(this)
+            var dialog = new android.app.AlertDialog.Builder(this)
                     .setTitle(R.string.choose_project)
                     .setItems(labels, (d, which) -> {
                         if (which == 0) {
@@ -265,7 +276,9 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                                 Toast.LENGTH_SHORT).show();
                     })
                     .setNegativeButton(android.R.string.cancel, null)
-                    .show();
+                    .create();
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.show();
         });
     }
 
@@ -526,6 +539,17 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     private final java.util.ArrayList<JSONObject> openingEvents = new java.util.ArrayList<>();
+
+    String lastGatewayError() { return gateway == null ? "" : gateway.lastError(); }
+
+    String withReason(int fallback) {
+        String base = getString(fallback);
+        String reason = lastGatewayError();
+        if (reason == null || reason.trim().isEmpty()) return base;
+        String shortReason = reason.trim();
+        if (shortReason.length() > 140) shortReason = shortReason.substring(0, 139) + "…";
+        return base + " (" + shortReason + ")";
+    }
 
     boolean canLoadMedia() { return connected && gateway != null; }
 

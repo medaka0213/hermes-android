@@ -160,4 +160,21 @@
     <string name="stopping">Stopping…</string>
     <string name="stop_failed">Could not stop the current run.</string>
     <string name="tool_only_range">Only tool calls in this range. Tap Show earlier messages again.</string>
+    <string name="err_rate_limit">%1$s rate limit reached</string>
+    <string name="err_rate_limit_generic">Provider rate limit reached</string>
+    <string name="err_usage_limit">Usage or token limit reached</string>
+    <string name="err_billing">Credit or billing limit reached</string>
+    <string name="err_auth">Provider authentication error</string>
+    <string name="err_context">Context window limit reached</string>
+    <string name="err_generic">Turn failed</string>
+    <string name="err_resets_at">Resets at %1$s</string>
+    <string name="err_switch_model">Switch model</string>
+    <string name="err_details">Details</string>
+    <string name="err_details_title">Error details</string>
+    <string name="err_dismiss">Dismiss</string>
+    <string name="err_load_projects">Could not load projects.</string>
+    <string name="err_load_models">Could not load model list.</string>
+    <string name="err_detach_failed">Could not remove attached image.</string>
+    <string name="err_interrupted_tag" translatable="false">ALERT // INTERRUPTED</string>
+    <string name="err_error_tag" translatable="false">ALERT // ERROR</string>
 </resources>

@@ -129,4 +129,19 @@
     <string name="stopping">停止要求中…</string>
     <string name="stop_failed">実行を停止できませんでした。</string>
     <string name="tool_only_range">この範囲はツール実行ログのみでした。もう一度「以前のメッセージを表示」を押してください。</string>
+    <string name="err_rate_limit">%1$s のレート制限に達しました</string>
+    <string name="err_rate_limit_generic">プロバイダのレート制限に達しました</string>
+    <string name="err_usage_limit">トークン・利用上限に達しました</string>
+    <string name="err_billing">クレジット・課金上限に達しました</string>
+    <string name="err_auth">プロバイダ認証エラーが発生しました</string>
+    <string name="err_context">コンテキスト長の上限に達しました</string>
+    <string name="err_generic">ターン実行エラーが発生しました</string>
+    <string name="err_resets_at">%1$s にリセット予定</string>
+    <string name="err_switch_model">モデル切替</string>
+    <string name="err_details">詳細</string>
+    <string name="err_details_title">エラー詳細</string>
+    <string name="err_dismiss">閉じる</string>
+    <string name="err_load_projects">プロジェクト一覧を取得できませんでした。</string>
+    <string name="err_load_models">モデル一覧を取得できませんでした。</string>
+    <string name="err_detach_failed">添付画像を解除できませんでした。</string>
 </resources>

@@ -492,4 +492,111 @@ public class RoomTest {
                 .put(fields("type", "text", "text", "Increase font size")));
         assertEquals("Check this chart\nIncrease font size", Room.extractBody(row));
     }
+
+    @Test public void inflightRateLimitErrorSurfaceRendersCardWithResetTimeAndActions() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            long resetSec = (System.currentTimeMillis() + 3600_000L) / 1000L;
+            String expectedTime = Room.formatResetTime(resetSec * 1000L);
+            JSONObject surface = fields("layer", "provider", "code", "rate_limit",
+                    "provider", "anthropic", "model", "claude-sonnet-4-6", "resets_at", resetSec);
+            JSONObject inflight = fields("status", "failed", "recoverable", true,
+                    "error", "You've hit Anthropic's rate limit.", "error_surface", surface);
+            JSONObject snap = snapshot().put("inflight", inflight);
+            new Room(a, recorder, () -> {}, snap, "Chat");
+
+            assertTrue(a.findViewById(R.id.error_card).isShown());
+            String title = ((TextView)a.findViewById(R.id.error_title)).getText().toString();
+            String body = ((TextView)a.findViewById(R.id.error_body)).getText().toString();
+            assertTrue("Expected Anthropic in title: " + title, title.contains("Anthropic"));
+            assertTrue("Expected formatted reset time in body: " + body, body.contains(expectedTime));
+            assertTrue(a.findViewById(R.id.error_switch_model).isShown());
+            assertTrue(a.findViewById(R.id.error_details).isShown());
+            assertEquals(a.getString(R.string.tel_failed), ((TextView)a.findViewById(R.id.task_state)).getText().toString());
+
+            // Tapping Details opens error details dialog
+            a.findViewById(R.id.error_details).performClick();
+            var detailsDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(detailsDlg.isShowing());
+
+            // Tapping Switch model queries model.options
+            a.findViewById(R.id.error_switch_model).performClick();
+            assertEquals("model.options", calls.get(0).method());
+            calls.get(0).done().accept(null);
+
+            // Tapping Dismiss hides error card
+            a.findViewById(R.id.error_dismiss).performClick();
+            assertFalse(a.findViewById(R.id.error_card).isShown());
+            assertEquals(a.getString(R.string.tel_ready), ((TextView)a.findViewById(R.id.task_state)).getText().toString());
+        }
+    }
+
+    @Test public void liveErrorEventAndUsageLimitShowErrorCardAndSurviveSync() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, recorder, () -> {}, snapshot().put("replay_epoch", "e1").put("last_sequence", 4), "Chat");
+            long resetMs = System.currentTimeMillis() + 1800_000L;
+            JSONObject usageLimit = fields("gauge_id", "g1", "limit_name", "5h window",
+                    "resets_at_ms", resetMs, "message", "5-hour token limit reached");
+            JSONObject surface = fields("layer", "provider", "code", "usage_limit",
+                    "provider", "anthropic", "usage_limit", usageLimit);
+            room.event(fields("type", "error", "session_id", "A", "replay_epoch", "e1", "seq", 5,
+                    "payload", fields("message", "Usage limit exceeded", "code", "usage_limit", "error_surface", surface)));
+
+            assertTrue(a.findViewById(R.id.error_card).isShown());
+            assertEquals(a.getString(R.string.err_usage_limit),
+                    ((TextView)a.findViewById(R.id.error_title)).getText().toString());
+            assertTrue(((TextView)a.findViewById(R.id.error_body)).getText().toString()
+                    .contains("5-hour token limit reached"));
+
+            // message.complete at next seq triggers sync; snapshot at seq 6 preserves turnError
+            room.event(fields("type", "message.complete", "session_id", "A", "replay_epoch", "e1", "seq", 6,
+                    "payload", fields("status", "failed")));
+            assertEquals("session.resume", calls.get(0).method());
+            calls.get(0).done().accept(snapshot().put("replay_epoch", "e1").put("last_sequence", 6));
+            assertTrue(a.findViewById(R.id.error_card).isShown());
+        }
+    }
+
+    @Test public void interruptedTranscriptRowRendersAlertBannerAndCheckState() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject snap = snapshot();
+            snap.getJSONArray("display_messages").put(fields("role", "assistant",
+                    "text", "This turn did not complete. Some actions may already have run; verify their effects before resending."));
+            new Room(a, recorder, () -> {}, snap, "Chat");
+
+            ListView messages = a.findViewById(R.id.messages);
+            android.view.View alertRow = messages.getAdapter().getView(1, null, messages);
+            assertEquals(a.getString(R.string.err_interrupted_tag),
+                    ((TextView)alertRow.findViewById(R.id.speaker)).getText().toString());
+            assertEquals(a.getString(R.string.tel_failed),
+                    ((TextView)a.findViewById(R.id.task_state)).getText().toString());
+        }
+    }
+
+    @Test public void failedImageDetachPreservesQueuedAttachmentAndModelPickGuardsDoubleTap() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, recorder, () -> {}, snapshot(), "Chat");
+            room.attachImage("keep.png", "ZmFrZQ==");
+            calls.get(0).done().accept(fields("attached", true, "path", "/tmp/keep.png", "name", "keep.png"));
+            android.widget.LinearLayout list = a.findViewById(R.id.attachments_list);
+            assertEquals(1, list.getChildCount());
+
+            // Server error on detach must NOT drop the attachment chip
+            list.getChildAt(0).performClick();
+            assertEquals("image.detach", calls.get(1).method());
+            calls.get(1).done().accept(null);
+            assertEquals(1, list.getChildCount());
+
+            // Double tapping model_btn only triggers one model.options RPC while in flight
+            a.findViewById(R.id.model_btn).performClick();
+            a.findViewById(R.id.model_btn).performClick();
+            assertEquals(3, calls.size());
+            assertEquals("model.options", calls.get(2).method());
+            calls.get(2).done().accept(null);
+            assertTrue(a.findViewById(R.id.model_btn).isEnabled());
+        }
+    }
 }
