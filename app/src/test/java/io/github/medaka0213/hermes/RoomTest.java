@@ -249,11 +249,11 @@ public class RoomTest {
             a.findViewById(R.id.older).performClick();
             assertEquals(4, calls.size());
             assertPage(3, "c3");
-            calls.get(3).done().accept(toolOnly("c4"));
-            calls.get(4).done().accept(toolOnly("c5"));
-            assertPage(5, "c5");
-            calls.get(5).done().accept(toolOnly("c6"));
-            assertEquals(6, calls.size());
+            for (int k = 3; k < 12; k++) {
+                calls.get(k).done().accept(toolOnly("c" + (k + 1)));
+            }
+            assertEquals(12, calls.size());
+            assertEquals(a.getString(R.string.tool_only_range), ((TextView)a.findViewById(R.id.status)).getText().toString());
         }
     }
 
