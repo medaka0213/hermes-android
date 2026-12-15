@@ -23,7 +23,7 @@ final class MarkdownBlocks {
     private static final Pattern TABLE_DELIM = Pattern.compile("^ {0,3}\\|?(?:\\s*:?-+:?\\s*\\|)+\\s*:?-+:?\\s*\\|?\\s*$");
     private static final Pattern TABLE_SINGLE_COL_DELIM = Pattern.compile("^ {0,3}(?:\\|\\s*:?-+:?\\s*\\|?|\\s*:?-+:?\\s*\\|)\\s*$");
     private static final Pattern HTML_BLOCK_START = Pattern.compile(
-            "^ {0,3}(?:<!--|<\\?|<![A-Za-z]|<!\\[CDATA\\[|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \\t>]|/>|$))",
+            "^ {0,3}(?:<(?:pre|script|style|textarea)(?:[ \\t>]|$)|<!--|<\\?|<![A-Za-z]|<!\\[CDATA\\[|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \\t>]|/>|$))",
             Pattern.CASE_INSENSITIVE);
     private static final org.commonmark.parser.Parser CM_PARSER = org.commonmark.parser.Parser.builder().build();
 
@@ -85,7 +85,8 @@ final class MarkdownBlocks {
                     body.append(stripped);
                     i++;
                 }
-                out.add(new Callout(kind, body.toString().trim()));
+                String calloutBody = body.toString().replaceAll("^(?:[ \\t]*\\n)+", "").replaceAll("(?:\\n[ \\t]*)+$", "");
+                out.add(new Callout(kind, calloutBody));
                 continue;
             }
 

@@ -182,6 +182,12 @@ public class MarkdownTest {
         assertTrue(htmlBlocks.get(1) instanceof MarkdownBlocks.Prose);
         assertTrue(((MarkdownBlocks.Prose) htmlBlocks.get(1)).markdown().startsWith("<div>"));
 
+        // Closing Type 1 tag (</script>) does not interrupt a table
+        String closingType1 = "| A | B |\n| - | - |\n</script> | x\nok | y";
+        List<MarkdownBlocks.Block> t1Blocks = MarkdownBlocks.parse(closingType1, false);
+        assertEquals(1, t1Blocks.size());
+        assertEquals(2, ((MarkdownBlocks.Table) t1Blocks.get(0)).rows().size());
+
         String listWithFence = "1. First step\n   ```sh\n   echo hi\n   ```\n1. Second step";
         List<MarkdownBlocks.Block> listBlocks = MarkdownBlocks.parse(listWithFence, false);
         assertEquals(1, listBlocks.size());

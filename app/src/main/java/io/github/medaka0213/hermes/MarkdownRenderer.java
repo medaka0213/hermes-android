@@ -378,6 +378,7 @@ final class MarkdownRenderer {
         });
         cell.setMaxWidth(Math.round(260 * d));
         cell.setEllipsize(TextUtils.TruncateAt.END);
+        cell.setTextIsSelectable(true);
         boolean hasRefs = refDefs != null && !refDefs.isEmpty();
         if (hasRefs || MarkdownBlocks.looksLikeMarkdown(text)) {
             setTrimmedMarkdown(cell, withRefDefs(text, refDefs));
