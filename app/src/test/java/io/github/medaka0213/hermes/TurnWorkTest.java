@@ -144,6 +144,13 @@ public class TurnWorkTest {
         assertEquals(1, work.tools.size());
         assertEquals("ls", work.tools.get(0).argsSummary);
 
+        // A result row without arguments still lists the file its call changed
+        TurnWork edit = new TurnWork();
+        edit.addToolCalls(fields("tool_calls", new JSONArray().put(fields("id", "e1", "function",
+                fields("name", "write_file", "arguments", "{\"path\": \"notes.md\"}")))));
+        edit.addHistoricalToolRow(fields("role", "tool", "name", "write_file", "tool_call_id", "e1"));
+        assertTrue(edit.changedFiles.contains("notes.md"));
+
         work.onToolProgress(fields("tool_id", "", "name", ""));
         work.onToolComplete(fields("tool_id", "t2", "name", "patch", "result", fields("success", false)));
         assertEquals(2, work.tools.size());

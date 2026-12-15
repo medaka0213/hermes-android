@@ -26,6 +26,8 @@ final class TurnWork {
         final String id;
         final String name;
         String argsSummary = "";
+        /** The call's arguments, kept for the result row when it does not repeat them. */
+        JSONObject args;
         String outputSummary = "";
         String progress = "";
         double durationS = -1;
@@ -230,7 +232,7 @@ final class TurnWork {
         if (args == null) args = row.optJSONObject("arguments");
         if (args != null) step.argsSummary = clip(summarizeArgs(args), 140);
         if (step.argsSummary.isEmpty()) step.argsSummary = clip(text(row, "context"), 140);
-        addChanged(name, errored, args, text(row, "inline_diff"));
+        addChanged(step.name, errored, args != null ? args : step.args, text(row, "inline_diff"));
     }
 
     private static JSONObject parse(String json) {
@@ -274,6 +276,7 @@ final class TurnWork {
                     if (!rawArgs.isEmpty() && step.argsSummary.isEmpty()) {
                         try {
                             JSONObject parsed = new JSONObject(rawArgs);
+                            step.args = parsed;
                             step.argsSummary = clip(summarizeArgs(parsed), 140);
                         } catch (org.json.JSONException ignored) {
                             step.argsSummary = clip(rawArgs, 140);
