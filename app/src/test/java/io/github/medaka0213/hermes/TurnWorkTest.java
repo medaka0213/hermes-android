@@ -60,6 +60,11 @@ public class TurnWorkTest {
             assertTrue(todoToggle.getText().toString().contains("1/2"));
             todoToggle.performClick();
             assertEquals(2, ((LinearLayout)todoHost.getChildAt(0)).getChildCount());
+            // An older snapshot must not revert what an event already showed
+            room.apply(fields("session_id", "A", "subscription_id", "s1", "prompts", new JSONArray(),
+                    "running", true, "replay_epoch", "e", "last_sequence", 4, "display_messages", new JSONArray(),
+                    "todo_state", fields("todos", new JSONArray().put(fields("content", "Build APK", "status", "pending")))));
+            assertTrue(((TextView)todoHost.findViewWithTag("todo_toggle")).getText().toString().contains("1/2"));
         }
     }
 
@@ -83,6 +88,16 @@ public class TurnWorkTest {
                     "payload", fields("text", "")));
             assertEquals(View.GONE, liveHost.getVisibility());
         }
+    }
+
+    @Test public void workSplitAcrossPagesMergesWithoutDuplicateCalls() throws Exception {
+        TurnWork older = new TurnWork(), newer = new TurnWork();
+        older.addToolCalls(fields("tool_calls", new JSONArray().put(fields("id", "t1", "name", "terminal"))
+                .put(fields("id", "t2", "name", "read_file"))));
+        newer.addHistoricalToolRow(fields("role", "tool", "name", "read_file", "tool_call_id", "t2", "context", "a.txt"));
+        older.absorb(newer);
+        assertEquals(2, older.tools.size());
+        assertEquals("a.txt", older.tools.get(1).argsSummary);
     }
 
     @Test public void oneStepPerCallAndFailuresReadFromTheResult() throws Exception {

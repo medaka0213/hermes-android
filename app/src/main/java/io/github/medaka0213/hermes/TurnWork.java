@@ -7,6 +7,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -64,6 +65,17 @@ final class TurnWork {
         tools.clear();
         subagents.clear();
         changedFiles.clear();
+    }
+
+    /** Appends the later part of the same turn; a call present in both keeps its later state. */
+    void absorb(TurnWork later) {
+        appendThinking(later.thinking.toString());
+        for (ToolStep step : later.tools) {
+            if (!step.id.isEmpty()) tools.removeIf(old -> old.id.equals(step.id));
+            tools.add(step);
+        }
+        subagents.addAll(later.subagents);
+        changedFiles.addAll(later.changedFiles);
     }
 
     boolean isEmpty() {
@@ -426,12 +438,23 @@ final class TurnWork {
                 : (live || hasRunning) ? R.drawable.led_green : R.drawable.led_muted);
         ((TextView) card.findViewWithTag("work_fold_summary")).setText(summaryLine(ctx, live));
         ((TextView) card.findViewWithTag("work_fold_chevron")).setText(expanded ? "▴" : "▾");
-        while (card.getChildCount() > 1) card.removeViewAt(card.getChildCount() - 1);
+        // The live card's scroller is kept across updates, so reading it is not interrupted.
+        ScrollView scroll = card.findViewWithTag("work_fold_scroll");
+        if (!expanded || scroll == null) {
+            while (card.getChildCount() > 1) card.removeViewAt(card.getChildCount() - 1);
+        }
 
         if (expanded) {
-            View div = new View(ctx);
-            div.setBackgroundColor(ctx.getColor(R.color.grid_hairline));
-            card.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(1 * d)));
+            if (scroll == null) {
+                View div = new View(ctx);
+                div.setBackgroundColor(ctx.getColor(R.color.grid_hairline));
+                card.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(1 * d)));
+                if (live) {
+                    scroll = new BoundedScrollView(ctx);
+                    scroll.setTag("work_fold_scroll");
+                    card.addView(scroll);
+                }
+            }
 
             LinearLayout body = new LinearLayout(ctx);
             body.setOrientation(LinearLayout.VERTICAL);
@@ -500,7 +523,12 @@ final class TurnWork {
                     body.addView(row);
                 }
             }
-            card.addView(body);
+            if (scroll == null) {
+                card.addView(body);
+            } else {
+                scroll.removeAllViews();
+                scroll.addView(body);
+            }
         }
     }
 

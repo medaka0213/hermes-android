@@ -42,6 +42,8 @@ final class Room {
     private final TurnWork liveWork = new TurnWork();
     private boolean liveWorkExpanded;
     private List<TurnWork.TodoItem> todos = new ArrayList<>();
+    private long todoSequence = -1;
+    private String todoEpoch = "";
     private boolean todoExpanded;
     private final java.util.Set<TurnWork> expandedWork = new java.util.HashSet<>();
     private final TextView errorTitle, errorBody, errorSwitchModel, errorDetails, errorDismiss;
@@ -228,7 +230,8 @@ final class Room {
             }
             if (reset) { sync(); return; }
             String next = text(page, "next_cursor");
-            List<Message> visible = renderRows(rows);
+            TurnWork[] trailing = {new TurnWork()};
+            List<Message> visible = renderRows(rows, trailing);
             // Don't mistake a page of tool traces for an empty conversation. Bound automatic reads.
             if (visible.isEmpty() && !next.isEmpty() && !next.equals(before) && skips > 0) {
                 fetchPage(snap, next, skips - 1);
@@ -242,6 +245,7 @@ final class Room {
                 int first = messages.getFirstVisiblePosition();
                 View anchor = messages.getChildAt(0);
                 int y = anchor == null ? 0 : anchor.getTop() - messages.getPaddingTop();
+                attachEarlierWork(trailing[0]);
                 transcript.rows.addAll(0, visible);
                 transcript.notifyDataSetChanged();
                 if (anchor != null) messages.setSelectionFromTop(first + visible.size(), y);
@@ -298,10 +302,27 @@ final class Room {
         }
         JSONArray rows = snap.optJSONArray("display_messages");
         cursor = "";
-        apply(snap, renderRows(rows != null ? rows : snap.optJSONArray("messages")));
+        apply(snap, renderRows(rows != null ? rows : snap.optJSONArray("messages"), null));
     }
 
-    private List<Message> renderRows(JSONArray rows) {
+    /** The first reply already shown continues a turn whose earlier calls arrived with an older page. */
+    private void attachEarlierWork(TurnWork earlier) {
+        if (earlier.isEmpty()) return;
+        for (int k = 0; k < transcript.rows.size(); k++) {
+            Message m = transcript.rows.get(k);
+            if (m.mine || m.alert > 0) return;
+            if (m.image) continue;
+            if (m.work != null) {
+                earlier.absorb(m.work);
+                if (expandedWork.remove(m.work)) expandedWork.add(earlier);
+            }
+            transcript.rows.set(k, m.withWork(earlier));
+            return;
+        }
+    }
+
+    /** {@code trailing}, when given, receives the work after the last reply of these rows. */
+    private List<Message> renderRows(JSONArray rows, TurnWork[] trailing) {
         List<Message> visible = new ArrayList<>();
         TurnWork pendingWork = new TurnWork();
         if (rows != null) for (int i = 0; i < rows.length(); i++) {
@@ -332,6 +353,7 @@ final class Room {
             render(visible, role.equals("user"), body, alert, attachedWork);
             if (role.equals("assistant")) pendingWork.addToolCalls(row);
         }
+        if (trailing != null) trailing[0] = pendingWork;
         return visible;
     }
 
@@ -373,7 +395,10 @@ final class Room {
             renderLiveWork();
         }
         JSONObject todoState = snap.optJSONObject("todo_state");
-        if (todoState != null) {
+        // History arrives after the snapshot, so a Todo event shown meanwhile may be newer than it.
+        boolean todoStale = todoEpoch.equals(text(snap, "replay_epoch"))
+                && snap.optLong("last_sequence", -1) >= 0 && todoSequence > snap.optLong("last_sequence", -1);
+        if (todoState != null && !todoStale) {
             todos = TurnWork.parseTodos(todoState.optJSONArray("todos"));
             renderTodos();
         }
@@ -1166,8 +1191,7 @@ final class Room {
             case "tool.complete" -> {
                 liveWork.onToolComplete(payload);
                 if (payload != null && payload.optJSONArray("todos") != null) {
-                    todos = TurnWork.parseTodos(payload.optJSONArray("todos"));
-                    renderTodos();
+                    liveTodos(event, payload);
                 }
                 renderLiveWork();
             }
@@ -1176,10 +1200,7 @@ final class Room {
                 renderLiveWork();
             }
             case "todo.updated" -> {
-                if (payload != null) {
-                    todos = TurnWork.parseTodos(payload.optJSONArray("todos"));
-                    renderTodos();
-                }
+                if (payload != null) liveTodos(event, payload);
             }
             case "message.delta" -> {
                 String part = text(payload, "text");
@@ -1545,6 +1566,13 @@ final class Room {
         updateJumpBottom();
     }
 
+    private void liveTodos(JSONObject event, JSONObject payload) {
+        todoSequence = event.optLong("seq", -1);
+        todoEpoch = text(event, "replay_epoch");
+        todos = TurnWork.parseTodos(payload.optJSONArray("todos"));
+        renderTodos();
+    }
+
     private void renderLiveWork() {
         if (liveWorkHost == null) return;
         if (liveWork.isEmpty()) {
@@ -1606,12 +1634,16 @@ final class Room {
                 row.setPadding(0, Math.round(2 * d), 0, Math.round(2 * d));
                 list.addView(row);
             }
-            card.addView(list);
+            BoundedScrollView scroll = new BoundedScrollView(activity);
+            scroll.addView(list);
+            card.addView(scroll);
         }
         todoHost.addView(card);
     }
 
-    private record Message(boolean mine, String body, boolean image, int alert, TurnWork work) {}
+    private record Message(boolean mine, String body, boolean image, int alert, TurnWork work) {
+        Message withWork(TurnWork next) { return new Message(mine, body, image, alert, next); }
+    }
     private static void render(List<Message> rows, boolean mine, String body, int alert, TurnWork work) {
         if (mine || alert > 0) { rows.add(new Message(mine, body, false, alert, null)); return; }
         var markers = ReplyImage.MARKER.matcher(body);
