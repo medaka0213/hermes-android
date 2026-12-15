@@ -1024,14 +1024,28 @@ final class Room {
         controls(R.string.sent_pending);
         JSONObject params = fields("session_id", id, "execution_generation", current.optLong("execution_generation"),
                 "prompt_id", text(current, "prompt_id"), "choice", choice);
-        if (reason != null && !reason.isEmpty()) {
-            try { params.put("reason", reason.length() > 500 ? reason.substring(0, 500) : reason); }
-            catch (org.json.JSONException ignored) {}
-        }
+        // The gateway refuses approval.respond with any other key, so a reason follows as a correction.
         rpc.call("approval.respond", params, result -> {
             submitting = false;
             uncertain = result == null;
             approval = null;
+            if (result != null && reason != null && !reason.isEmpty()) sendDenyReason(current, reason);
+            else sync();
+        });
+    }
+
+    private void sendDenyReason(JSONObject denied, String reason) {
+        steering = true;
+        rpc.call("session.steer", fields("session_id", id, "text", reason,
+                "execution_generation", denied.optLong("execution_generation")), result -> {
+            steering = false;
+            if (left) return;
+            if (result == null || "rejected".equals(text(result, "status"))) {
+                // Keep the words for the user to send themselves.
+                if (draft.getText().toString().trim().isEmpty()) draft.setText(reason);
+                android.widget.Toast.makeText(activity, activity.withReason(R.string.steer_failed),
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
             sync();
         });
     }

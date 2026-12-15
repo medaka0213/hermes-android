@@ -119,6 +119,32 @@ public class ClarifyApprovalTest {
         }
     }
 
+    @Test public void denyReasonFollowsAsACorrectionBecauseRespondTakesNoExtraKeys() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject p = fields("kind", "approval", "prompt_id", "D1", "execution_generation", 6,
+                    "command", "rm -rf build", "choices", new JSONArray().put("once").put("deny"));
+            new Room(a, recorder, () -> {}, baseSnap().put("prompts", new JSONArray().put(p)), "Chat");
+
+            a.findViewById(R.id.approval_more).performClick();
+            org.robolectric.Shadows.shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog())
+                    .clickOnItem(0); // the only extra entry: deny with a reason
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            var ask = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            android.view.ViewGroup box = (android.view.ViewGroup)org.robolectric.Shadows.shadowOf(ask).getView();
+            ((android.widget.EditText)box.getChildAt(0)).setText("keep the build dir");
+            ask.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+
+            assertEquals("approval.respond", calls.get(0).method());
+            assertEquals(4, calls.get(0).params().length());
+            calls.get(0).done().accept(fields("status", "resolved"));
+            assertEquals("session.steer", calls.get(1).method());
+            assertEquals("keep the build dir", calls.get(1).params().getString("text"));
+            assertEquals(6, calls.get(1).params().getInt("execution_generation"));
+        }
+    }
+
     @Test public void renderableEditDiffApprovalIsReviewableInline() throws Exception {
         try (var screen = ChatTest.open("https://home.example.org")) {
             ChatActivity a = screen.get();
