@@ -387,8 +387,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             String t = text(row, "title");
             if (t.isEmpty()) t = text(row, "preview");
             if (!sid.isEmpty() && !t.isEmpty()) app.sessionTitles.put(sid, t);
-            String lr = text(row, "last_reply");
-            if (!sid.isEmpty() && !lr.isEmpty()) app.sessionReplies.put(sid, lr);
             if (matchesProject(row)) visibleRows.add(row);
         }
         listAdapter = new BaseAdapter() {

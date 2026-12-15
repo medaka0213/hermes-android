@@ -22,6 +22,7 @@ final class WatchFeed {
         long sequence = -1;
         boolean gap;
         final java.util.List<JSONObject> early = new java.util.ArrayList<>();
+        final StringBuilder streamed = new StringBuilder();
 
         boolean covers(JSONObject frame) {
             long seq = frame.optLong("seq", -1);
@@ -35,7 +36,6 @@ final class WatchFeed {
     private boolean refreshing, full;
     Consumer<Boolean> onListed = ok -> {};
     java.util.function.BiConsumer<String, String> onTitle = (id, title) -> {};
-    java.util.function.BiConsumer<String, String> onLastReply = (id, reply) -> {};
 
     WatchFeed(Room.Rpc rpc, Consumer<JSONObject> deliver, SharedPreferences cursors) {
         this.rpc = rpc;
@@ -87,8 +87,6 @@ final class WatchFeed {
                 String title = text(row, "title");
                 if (title.isEmpty()) title = text(row, "preview");
                 if (!title.isEmpty()) onTitle.accept(id, title);
-                String lastReply = text(row, "last_reply");
-                if (!lastReply.isEmpty()) onLastReply.accept(id, lastReply);
                 String key = "sid:" + id;
                 int count = row.optInt("message_count", 0);
                 if (row.optBoolean("running")) {
@@ -273,8 +271,27 @@ final class WatchFeed {
         long seq = event.optLong("seq", -1);
         String epoch = text(event, "replay_epoch");
         if (seq >= 0) { sub.sequence = seq; sub.epoch = epoch; }
-        deliver.accept(event);
+        if ("message.start".equals(type)) {
+            sub.streamed.setLength(0);
+        } else if ("message.delta".equals(type)) {
+            String chunk = text(event.optJSONObject("payload"), "text");
+            if (!chunk.isEmpty() && sub.streamed.length() < 600) sub.streamed.append(chunk);
+        }
+        JSONObject toDeliver = event;
+        if ("message.complete".equals(type) && sub.streamed.length() > 0) {
+            JSONObject payload = event.optJSONObject("payload");
+            if (payload != null && text(payload, "text").isEmpty() && text(payload, "rendered").isEmpty()) {
+                try {
+                    JSONObject copyEvent = new JSONObject(event.toString());
+                    JSONObject copyPayload = copyEvent.optJSONObject("payload");
+                    if (copyPayload != null) copyPayload.put("text", sub.streamed.toString());
+                    toDeliver = copyEvent;
+                } catch (org.json.JSONException ignored) {}
+            }
+        }
+        deliver.accept(toDeliver);
         if ("message.complete".equals(type)) {
+            sub.streamed.setLength(0);
             if (!epoch.isEmpty() && seq >= 0) remember(id, -1, epoch, seq);
             detach(id);
         }

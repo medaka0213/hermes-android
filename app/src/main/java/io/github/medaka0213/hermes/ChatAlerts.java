@@ -58,8 +58,8 @@ final class ChatAlerts {
         return s;
     }
 
-    static String extractPreview(String type, JSONObject payload, String fallbackReply) {
-        if (payload == null) return cleanPreview(fallbackReply, PREVIEW_MAX);
+    static String extractPreview(String type, JSONObject payload) {
+        if (payload == null) return "";
         return switch (type) {
             case "message.complete" -> {
                 if (Room.failed(payload)) {
@@ -74,7 +74,6 @@ final class ChatAlerts {
                 }
                 String reply = text(payload, "text");
                 if (reply.isEmpty()) reply = text(payload, "rendered");
-                if (reply.isEmpty()) reply = fallbackReply;
                 yield cleanPreview(reply, PREVIEW_MAX);
             }
             case "clarify.request" -> {
@@ -203,8 +202,7 @@ final class ChatAlerts {
         String roomTitle = text(event, "title");
         if (roomTitle.isEmpty()) roomTitle = text(payload, "title");
         if (roomTitle.isEmpty() && trialApp != null) roomTitle = trialApp.sessionTitles.getOrDefault(id, "");
-        String fallbackReply = trialApp != null ? trialApp.sessionReplies.getOrDefault(id, "") : "";
-        String preview = extractPreview(type, payload, fallbackReply);
+        String preview = extractPreview(type, payload);
         if (viewing) {
             remember(tag, epoch, seq);
             seen.edit().putString(tag, stamp).apply();
