@@ -767,7 +767,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 String subtitle = text(row, "last_reply");
                 if (subtitle.isEmpty()) subtitle = text(row, "source");
                 TextView preview = v.findViewById(R.id.preview);
-                preview.setText(running ? getString(R.string.active) : subtitle);
+                preview.setText(running ? getString(R.string.active) : ChatAlerts.cleanPreview(subtitle, 160));
                 preview.setTextColor(getColor(running ? R.color.signal_vermilion : R.color.ink_secondary));
                 TextView meta = v.findViewById(R.id.meta);
                 if (meta != null) {
