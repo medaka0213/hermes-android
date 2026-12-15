@@ -969,9 +969,9 @@ final class Room {
             if (ok) {
                 draft.setText("");
                 android.widget.Toast.makeText(activity, R.string.steer_sent, android.widget.Toast.LENGTH_SHORT).show();
-                controls(0);
+                if (dirty) sync(); else controls(0);
             } else {
-                controls(0);
+                if (dirty) sync(); else controls(0);
                 android.widget.Toast.makeText(activity, activity.withReason(R.string.steer_failed),
                         android.widget.Toast.LENGTH_LONG).show();
             }
@@ -1036,7 +1036,7 @@ final class Room {
     private void sync() {
         if (!online || left) return;
         closeReview();
-        if (loading || submitting) { dirty = true; return; }
+        if (loading || submitting || steering) { dirty = true; return; }
         dirty = false;
         pageGeneration++; // A pending older page belongs to the previous snapshot.
         paging = false;

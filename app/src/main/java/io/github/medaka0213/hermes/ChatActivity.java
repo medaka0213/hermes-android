@@ -68,12 +68,18 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             target = state.getString("conversation", "");
             username = state.getString("username", "");
             targetUser = state.getString("targetUser", "");
-        } else if (notification) {
-            target = getIntent().getStringExtra("conversation");
-            if (target.isEmpty()) new ChatAlerts(app, app.access.binding()).read("");
+            pendingShare = state.getString("pendingShare", "");
+        } else {
+            if (notification) {
+                target = getIntent().getStringExtra("conversation");
+                if (target.isEmpty()) new ChatAlerts(app, app.access.binding()).read("");
+            }
+            String shared = getIntent().getStringExtra("shared_text");
+            if (shared != null && !shared.trim().isEmpty()) {
+                pendingShare = shared.trim();
+                getIntent().removeExtra("shared_text");
+            }
         }
-        String shared = getIntent().getStringExtra("shared_text");
-        if (shared != null && !shared.trim().isEmpty()) pendingShare = shared.trim();
         restore(notification);
     }
 
@@ -754,6 +760,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         out.putString("conversation", room == null ? target : room.id());
         out.putString("username", username);
         out.putString("targetUser", targetUser);
+        out.putString("pendingShare", pendingShare);
     }
 
     private void logout() {
