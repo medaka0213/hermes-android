@@ -145,6 +145,28 @@ public class ClarifyApprovalTest {
         }
     }
 
+    @Test public void editTargetShowsBesideADescriptionAndPicksDoNotCarryOver() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject edit = fields("path", "deploy.yaml", "diff", "-a\n+b");
+            new Room(a, recorder, () -> {}, baseSnap().put("prompts", new JSONArray().put(fields("kind", "approval",
+                    "prompt_id", "E2", "execution_generation", 2, "description", "Update the config", "edit", edit,
+                    "choices", new JSONArray().put("once").put("deny")))), "Chat");
+            String card = ((TextView)a.findViewById(R.id.approval_desc)).getText().toString();
+            assertTrue(card.contains("deploy.yaml") && card.contains("Update the config"));
+
+            Room room = new Room(a, recorder, () -> {}, baseSnap().put("prompts", new JSONArray().put(
+                    fields("kind", "clarify", "prompt_id", "M1", "execution_generation", 3, "question", "First",
+                            "multi_select", true, "choices", new JSONArray().put("A")))), "Chat");
+            ((LinearLayout)a.findViewById(R.id.clarify_choices)).getChildAt(0).performClick();
+            assertTrue(a.findViewById(R.id.clarify_multi_send).isShown());
+            room.apply(baseSnap().put("prompts", new JSONArray().put(fields("kind", "clarify", "prompt_id", "M2",
+                    "execution_generation", 3, "question", "Second", "multi_select", true,
+                    "choices", new JSONArray().put("B")))));
+            assertFalse(a.findViewById(R.id.clarify_multi_send).isShown());
+        }
+    }
+
     @Test public void renderableEditDiffApprovalIsReviewableInline() throws Exception {
         try (var screen = ChatTest.open("https://home.example.org")) {
             ChatActivity a = screen.get();

@@ -533,6 +533,7 @@ final class Room {
         boolean changed = !prompt.equals(previous) || !prompt.isEmpty() && oldGeneration != generation;
         boolean staleAnswer = changed && !previous.isEmpty() && draft.length() > 0;
         if (changed) {
+            clarifySelected.clear(); // Picks belong to one question.
             if (previous.isEmpty()) messageDraft = draft.getText().toString();
             if (prompt.isEmpty()) {
                 draft.setText(messageDraft);
@@ -945,8 +946,16 @@ final class Room {
     }
 
     /** The command or edit a decision applies to, in full. */
-    private static String approvalDetail(JSONObject q) {
-        return q.has("edit") ? renderEditDiff(q.optJSONObject("edit")) : text(q, "command");
+    private String approvalDetail(JSONObject q) {
+        if (!q.has("edit")) return text(q, "command");
+        String target = editTarget(q.optJSONObject("edit"));
+        String diff = renderEditDiff(q.optJSONObject("edit"));
+        return target.isEmpty() ? diff : target + "\n\n" + diff;
+    }
+
+    private String editTarget(JSONObject edit) {
+        String path = text(edit, "path");
+        return path.isEmpty() ? "" : activity.getString(R.string.edit_preview_label, path);
     }
 
     private boolean approvalPreviewClipped() {
@@ -1146,10 +1155,8 @@ final class Room {
         }
         String desc = text(approval, "description");
         JSONObject edit = approval.optJSONObject("edit");
-        if (desc.isEmpty() && edit != null) {
-            String path = text(edit, "path");
-            if (!path.isEmpty()) desc = activity.getString(R.string.edit_preview_label, path);
-        }
+        String target = editTarget(edit);
+        if (!target.isEmpty()) desc = desc.isEmpty() ? target : target + "\n" + desc;
         if (approvalDesc != null) {
             approvalDesc.setText(desc);
             approvalDesc.setVisibility(desc.isEmpty() ? View.GONE : View.VISIBLE);
