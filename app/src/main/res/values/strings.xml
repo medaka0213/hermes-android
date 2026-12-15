@@ -210,6 +210,26 @@
     <string name="deny_with_reason">Deny with reason</string>
     <string name="deny_reason_hint">Optional reason for Hermes</string>
     <string name="edit_preview_label" translatable="false">EDIT // %1$s</string>
+    <string name="msg_copy">Copy</string>
+    <string name="msg_regen">Retry</string>
+    <string name="msg_branch">Branch</string>
+    <string name="msg_edit">Edit</string>
+    <string name="branch_created">Branched to new chat</string>
+    <string name="branch_failed">Could not branch conversation.</string>
+    <string name="tel_usage" translatable="false">USAGE</string>
+    <string name="tel_rollback" translatable="false">ROLLBACK</string>
+    <string name="usage_title">Context &amp; Token Usage</string>
+    <string name="usage_failed">Could not load usage details.</string>
+    <string name="compact_action">Compact (/compact)</string>
+    <string name="compact_done">Context compacted</string>
+    <string name="compact_failed">Could not compact context.</string>
+    <string name="rollback_title">Checkpoints (/rollback)</string>
+    <string name="rollback_empty">No checkpoints available for this session.</string>
+    <string name="rollback_failed">Could not load checkpoints.</string>
+    <string name="rollback_confirm">Restore checkpoint?</string>
+    <string name="rollback_restore">Restore</string>
+    <string name="rollback_done">Restored checkpoint</string>
+    <string name="rollback_diff">View diff</string>
     <plurals name="work_tools_count">
         <item quantity="one">%1$d tool</item>
         <item quantity="other">%1$d tools</item>

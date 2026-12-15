@@ -35,10 +35,10 @@ final class Room {
     private final TextView send, refresh, status, older;
     private final TextView linkState, taskState;
     private final View linkDot, taskDot;
-    private final TextView modelBtn, effortBtn, cwdBtn, attachBtn;
+    private final TextView modelBtn, effortBtn, cwdBtn, usageBtn, rollbackBtn, attachBtn;
     private final TextView controlsToggle, queueBanner, queueBtn, stopCompact;
-    private final View controlsStrip, attachmentsBar, errorCard, clarifyCard, approvalCard, approvalCodeScroll;
-    private final android.widget.LinearLayout attachmentsList, liveWorkHost, todoHost, clarifyChoices;
+    private final View controlsStrip, attachmentsBar, completionBar, errorCard, clarifyCard, approvalCard, approvalCodeScroll;
+    private final android.widget.LinearLayout attachmentsList, completionList, liveWorkHost, todoHost, clarifyChoices;
     private final TextView clarifyQuestion, clarifyMultiSend;
     private final TextView approvalTitle, approvalDesc, approvalCwd, approvalCode;
     private final TextView approvalOnce, approvalDeny, approvalMore;
@@ -54,6 +54,10 @@ final class Room {
     private JSONObject clarifyPrompt;
     private final java.util.LinkedHashSet<String> clarifySelected = new java.util.LinkedHashSet<>();
     private int approvalQueueTotal;
+    private int contextPercent = -1;
+    private int completionGeneration;
+    private Runnable pendingCompletion;
+    private android.app.AlertDialog auxDialog;
     private final TextView errorTitle, errorBody, errorSwitchModel, errorDetails, errorDismiss;
     private final Transcript transcript = new Transcript();
     private final StringBuilder stream = new StringBuilder();
@@ -141,6 +145,8 @@ final class Room {
         modelBtn = activity.findViewById(R.id.model_btn);
         effortBtn = activity.findViewById(R.id.effort_btn);
         cwdBtn = activity.findViewById(R.id.cwd_btn);
+        usageBtn = activity.findViewById(R.id.usage_btn);
+        rollbackBtn = activity.findViewById(R.id.rollback_btn);
         controlsToggle = activity.findViewById(R.id.controls_toggle);
         controlsStrip = activity.findViewById(R.id.controls_strip);
         queueBanner = activity.findViewById(R.id.queue_banner);
@@ -149,6 +155,8 @@ final class Room {
         attachBtn = activity.findViewById(R.id.attach);
         attachmentsBar = activity.findViewById(R.id.attachments_bar);
         attachmentsList = activity.findViewById(R.id.attachments_list);
+        completionBar = activity.findViewById(R.id.completion_bar);
+        completionList = activity.findViewById(R.id.completion_list);
         liveWorkHost = activity.findViewById(R.id.live_work_host);
         todoHost = activity.findViewById(R.id.todo_host);
         clarifyCard = activity.findViewById(R.id.clarify_card);
@@ -208,6 +216,8 @@ final class Room {
         if (modelBtn != null) modelBtn.setOnClickListener(v -> pickModel());
         if (effortBtn != null) effortBtn.setOnClickListener(v -> pickEffort());
         if (cwdBtn != null) cwdBtn.setOnClickListener(v -> pickFolder());
+        if (usageBtn != null) usageBtn.setOnClickListener(v -> showUsage());
+        if (rollbackBtn != null) rollbackBtn.setOnClickListener(v -> showRollback());
         if (queueBtn != null) queueBtn.setOnClickListener(v -> submit(true));
         if (stopCompact != null) stopCompact.setOnClickListener(v -> interrupt());
         if (attachBtn != null) attachBtn.setOnClickListener(v -> activity.pickImage(this));
@@ -216,7 +226,10 @@ final class Room {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(android.text.Editable s) {
-                if (!left) updateComposerButtons();
+                if (!left) {
+                    updateComposerButtons();
+                    scheduleCompletion(s == null ? "" : s.toString());
+                }
             }
         });
     }
@@ -422,11 +435,31 @@ final class Room {
             if (attachedWork != null) pendingWork = new TurnWork();
             else if (role.equals("user")) pendingWork = new TurnWork();
             if (attachedWork != null) attachedWork.restoreLive(toolDurations, turnSubagents);
-            render(visible, role.equals("user"), body, alert, attachedWork);
+            String ts = formatRowTime(row);
+            render(visible, role.equals("user"), body, alert, attachedWork, ts);
             if (role.equals("assistant")) pendingWork.addToolCalls(row);
         }
         if (trailing != null) trailing[0] = pendingWork;
         return visible;
+    }
+
+    static String formatRowTime(JSONObject row) {
+        if (row == null) return "";
+        long ms = 0;
+        for (String key : new String[]{"timestamp", "created_at", "ts"}) {
+            if (!row.has(key) || row.isNull(key)) continue;
+            double num = row.optDouble(key, Double.NaN);
+            if (!Double.isNaN(num) && num > 0) {
+                ms = num > 1_000_000_000_000d ? (long)num : (long)(num * 1000d);
+                break;
+            }
+            String iso = text(row, key);
+            if (!iso.isEmpty()) {
+                try { ms = java.time.Instant.parse(iso).toEpochMilli(); break; }
+                catch (RuntimeException ignored) {}
+            }
+        }
+        return formatResetTime(ms);
     }
 
     static String extractBody(JSONObject row) {
@@ -569,6 +602,12 @@ final class Room {
         String m = text(info, "model");
         if (!m.isEmpty()) modelName = m;
         if (info.has("reasoning_effort")) effortName = text(info, "reasoning_effort");
+        JSONObject usage = info.optJSONObject("usage");
+        long ctxLen = info.optLong("context_length", 0);
+        if (usage != null && ctxLen > 0) {
+            long used = usage.optLong("total", usage.optLong("prompt", usage.optLong("input", 0)));
+            if (used > 0) contextPercent = (int)Math.min(100, Math.round(used * 100.0 / ctxLen));
+        }
         updateControlChips();
     }
 
@@ -592,6 +631,9 @@ final class Room {
                 if (dir.isEmpty()) cwdBtn.setText(R.string.tel_project);
                 else cwdBtn.setText(branch.isEmpty() ? dir : dir + "@" + branch);
             }
+        }
+        if (usageBtn != null) {
+            usageBtn.setText(contextPercent >= 0 ? "CTX " + contextPercent + "%" : activity.getString(R.string.tel_usage));
         }
         if (controlsToggle != null) {
             String m = modelName.isEmpty() ? activity.getString(R.string.tel_model) : shortModelName(modelName);
@@ -1217,6 +1259,8 @@ final class Room {
         if (modelBtn != null) modelBtn.setEnabled(idle && online && attached && !pickingModel);
         if (effortBtn != null) effortBtn.setEnabled(idle && online && attached);
         if (cwdBtn != null) cwdBtn.setEnabled(idle && online && attached && !running && !pickingFolder);
+        if (usageBtn != null) usageBtn.setEnabled(idle && online && attached);
+        if (rollbackBtn != null) rollbackBtn.setEnabled(idle && online && attached && !running);
         if (errorCard != null) {
             boolean showErr = turnError != null;
             errorCard.setVisibility(showErr ? View.VISIBLE : View.GONE);
@@ -1382,10 +1426,20 @@ final class Room {
     }
 
     private void submit(boolean queued) {
-        String body = draft.getText().toString();
+        submitText(draft.getText().toString(), queued, true);
+    }
+
+    private void submitText(String body, boolean queued, boolean clearDraft) {
         boolean answer = !prompt.isEmpty();
         boolean buttonAllowed = queued ? (queueBtn != null && queueBtn.isEnabled() || send.isEnabled()) : send.isEnabled();
         if (left || !buttonAllowed || (body.trim().isEmpty() && (answer || attachments.isEmpty()))) return;
+        hideCompletions();
+        if (clearDraft && !answer && !queued && attachments.isEmpty()) {
+            String cmd = body.trim();
+            if ("/usage".equals(cmd)) { draft.setText(""); showUsage(); return; }
+            if ("/compact".equals(cmd)) { draft.setText(""); compactSession(); return; }
+            if ("/rollback".equals(cmd)) { draft.setText(""); showRollback(); return; }
+        }
         JSONObject params = answer
                 ? fields("session_id", id, "prompt_id", prompt, "execution_generation", generation, "answer", body)
                 : fields("session_id", id, "input_id", UUID.randomUUID().toString(), "text", body);
@@ -1405,8 +1459,8 @@ final class Room {
             boolean accepted = answer ? state.equals("resolved") : !text(result, "admission_id").isEmpty()
                     && (state.equals("started") || state.equals("queued") || state.equals("terminal"));
             if (accepted) {
-                draft.setText("");
-                if (!answer && !attachments.isEmpty()) {
+                if (clearDraft) draft.setText("");
+                if (clearDraft && !answer && !attachments.isEmpty()) {
                     clearAttachments();
                 }
                 running = true;
@@ -1747,10 +1801,305 @@ final class Room {
         return new TurnError(title, summary, details.toString().trim(), suggestModel);
     }
 
+    private void closeAuxDialog() {
+        if (auxDialog != null) { auxDialog.dismiss(); auxDialog = null; }
+    }
+
+    private void hideCompletions() {
+        completionGeneration++;
+        if (pendingCompletion != null) { streamUi.removeCallbacks(pendingCompletion); pendingCompletion = null; }
+        if (completionList != null) completionList.removeAllViews();
+        if (completionBar != null) completionBar.setVisibility(View.GONE);
+    }
+
+    private void scheduleCompletion(String textValue) {
+        if (completionBar == null || completionList == null || !online || !attached || !prompt.isEmpty()) {
+            hideCompletions();
+            return;
+        }
+        if (pendingCompletion != null) { streamUi.removeCallbacks(pendingCompletion); pendingCompletion = null; }
+        if (textValue.startsWith("/") && !textValue.contains("\n") && !textValue.contains(" ")) {
+            int req = ++completionGeneration;
+            pendingCompletion = () -> querySlashCompletions(req, textValue);
+            streamUi.postDelayed(pendingCompletion, 120L);
+            return;
+        }
+        int sel = draft.getSelectionStart();
+        int cursorPos = sel < 0 ? textValue.length() : Math.min(sel, textValue.length());
+        int at = findAtTokenStart(textValue, cursorPos);
+        if (at >= 0) {
+            String word = textValue.substring(at + 1, cursorPos);
+            int req = ++completionGeneration;
+            pendingCompletion = () -> queryPathCompletions(req, at, cursorPos, word);
+            streamUi.postDelayed(pendingCompletion, 150L);
+            return;
+        }
+        hideCompletions();
+    }
+
+    static int findAtTokenStart(String text, int cursorPos) {
+        if (text == null || cursorPos <= 0 || cursorPos > text.length()) return -1;
+        int i = cursorPos - 1;
+        while (i >= 0) {
+            char c = text.charAt(i);
+            if (Character.isWhitespace(c)) return -1;
+            if (c == '@') {
+                return (i == 0 || Character.isWhitespace(text.charAt(i - 1))) ? i : -1;
+            }
+            i--;
+        }
+        return -1;
+    }
+
+    private void querySlashCompletions(int req, String prefix) {
+        List<String> builtins = new ArrayList<>();
+        for (String c : new String[]{"/compact", "/usage", "/rollback"}) {
+            if (c.startsWith(prefix)) builtins.add(c);
+        }
+        rpc.call("complete.slash", fields("session_id", id, "text", prefix), result -> {
+            if (left || req != completionGeneration) return;
+            List<String> items = new ArrayList<>();
+            JSONArray arr = result == null ? null : result.optJSONArray("items");
+            if (arr != null) {
+                for (int i = 0; i < arr.length() && items.size() < 12; i++) {
+                    JSONObject it = arr.optJSONObject(i);
+                    String val = text(it, "text");
+                    if (!val.isEmpty() && !items.contains(val)) items.add(val);
+                }
+            }
+            for (String b : builtins) if (!items.contains(b)) items.add(b);
+            renderCompletionChips(items, chosen -> {
+                String insert = chosen.startsWith("/") ? chosen : "/" + chosen;
+                draft.setText(insert + " ");
+                draft.setSelection(draft.length());
+                hideCompletions();
+            });
+        });
+    }
+
+    private void queryPathCompletions(int req, int atIndex, int endIndex, String word) {
+        JSONObject params = fields("session_id", id, "word", word);
+        if (!location.isEmpty()) {
+            try { params.put("cwd", location); } catch (org.json.JSONException ignored) {}
+        }
+        rpc.call("complete.path", params, result -> {
+            if (left || req != completionGeneration) return;
+            List<String> items = new ArrayList<>();
+            JSONArray arr = result == null ? null : result.optJSONArray("items");
+            if (arr != null) {
+                for (int i = 0; i < arr.length() && items.size() < 12; i++) {
+                    JSONObject it = arr.optJSONObject(i);
+                    String val = text(it, "text");
+                    if (!val.isEmpty() && !items.contains(val)) items.add(val);
+                }
+            }
+            renderCompletionChips(items, chosen -> {
+                String cur = draft.getText().toString();
+                int safeStart = Math.min(atIndex, cur.length());
+                int safeEnd = Math.min(Math.max(safeStart, endIndex), cur.length());
+                String replacement = (chosen.startsWith("@") ? chosen : "@" + chosen) + " ";
+                String next = cur.substring(0, safeStart) + replacement + cur.substring(safeEnd);
+                draft.setText(next);
+                draft.setSelection(Math.min(next.length(), safeStart + replacement.length()));
+                hideCompletions();
+            });
+        });
+    }
+
+    private void renderCompletionChips(List<String> items, Consumer<String> onPick) {
+        if (completionBar == null || completionList == null) return;
+        completionList.removeAllViews();
+        if (items.isEmpty()) {
+            completionBar.setVisibility(View.GONE);
+            return;
+        }
+        completionBar.setVisibility(View.VISIBLE);
+        float d = activity.getResources().getDisplayMetrics().density;
+        int gap = Math.round(6 * d);
+        int padH = Math.round(10 * d);
+        for (String item : items) {
+            android.widget.Button chip = new android.widget.Button(activity);
+            chip.setAllCaps(false);
+            chip.setBackgroundResource(R.drawable.keycap_secondary);
+            chip.setTextColor(activity.getColor(R.color.ink_primary));
+            chip.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+            chip.setTextSize(11.5f);
+            chip.setMinHeight(Math.round(40 * d));
+            chip.setPadding(padH, 0, padH, 0);
+            chip.setText(item);
+            chip.setOnClickListener(v -> onPick.accept(item));
+            android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = gap;
+            completionList.addView(chip, lp);
+        }
+    }
+
+    private void showUsage() {
+        if (left || !online || !attached) return;
+        rpc.call("session.usage", fields("session_id", id), result -> {
+            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+            if (result == null) {
+                android.widget.Toast.makeText(activity, activity.withReason(R.string.usage_failed),
+                        android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            String m = text(result, "model");
+            if (!m.isEmpty()) sb.append("Model: ").append(m).append('\n');
+            long input = result.optLong("input", result.optLong("prompt", 0));
+            long output = result.optLong("output", result.optLong("completion", 0));
+            long reasoning = result.optLong("reasoning", 0);
+            long total = result.optLong("total", input + output);
+            sb.append("Input: ").append(input).append('\n');
+            sb.append("Output: ").append(output).append('\n');
+            if (reasoning > 0) sb.append("Reasoning: ").append(reasoning).append('\n');
+            sb.append("Total: ").append(total);
+            if (contextPercent >= 0) sb.append(" (").append(contextPercent).append("%)");
+            closeAuxDialog();
+            var b = new android.app.AlertDialog.Builder(activity)
+                    .setTitle(R.string.usage_title)
+                    .setMessage(sb.toString())
+                    .setPositiveButton(android.R.string.ok, null);
+            if (!running) b.setNeutralButton(R.string.compact_action, (d, w) -> compactSession());
+            auxDialog = b.create();
+            auxDialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            auxDialog.show();
+        });
+    }
+
+    private void compactSession() {
+        if (left || !online || !attached || running) return;
+        rpc.call("session.compress", fields("session_id", id), result -> {
+            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+            if (result == null) {
+                android.widget.Toast.makeText(activity, activity.withReason(R.string.compact_failed),
+                        android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            android.widget.Toast.makeText(activity, R.string.compact_done, android.widget.Toast.LENGTH_SHORT).show();
+            sync();
+        });
+    }
+
+    private void showRollback() {
+        if (left || !online || !attached || running) return;
+        rpc.call("rollback.list", fields("session_id", id), result -> {
+            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+            if (result == null) {
+                android.widget.Toast.makeText(activity, activity.withReason(R.string.rollback_failed),
+                        android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            JSONArray checkpoints = result.optJSONArray("checkpoints");
+            if (checkpoints == null || checkpoints.length() == 0) {
+                android.widget.Toast.makeText(activity, R.string.rollback_empty, android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            List<String> labels = new ArrayList<>();
+            List<String> refs = new ArrayList<>();
+            for (int i = 0; i < checkpoints.length(); i++) {
+                JSONObject cp = checkpoints.optJSONObject(i);
+                if (cp == null) continue;
+                String ref = text(cp, "hash");
+                if (ref.isEmpty()) ref = text(cp, "id");
+                if (ref.isEmpty()) ref = String.valueOf(i + 1);
+                String msg = text(cp, "message");
+                if (msg.isEmpty()) msg = text(cp, "label");
+                if (msg.isEmpty()) msg = ref;
+                labels.add("#" + (i + 1) + " · " + msg);
+                refs.add(ref);
+            }
+            if (refs.isEmpty()) {
+                android.widget.Toast.makeText(activity, R.string.rollback_empty, android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            closeAuxDialog();
+            auxDialog = new android.app.AlertDialog.Builder(activity)
+                    .setTitle(R.string.rollback_title)
+                    .setItems(labels.toArray(new String[0]), (d, which) -> showCheckpointConfirm(refs.get(which), labels.get(which)))
+                    .setNegativeButton(android.R.string.cancel, null).create();
+            auxDialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            auxDialog.show();
+        });
+    }
+
+    private void showCheckpointConfirm(String ref, String label) {
+        if (left || !online || !attached) return;
+        closeAuxDialog();
+        auxDialog = new android.app.AlertDialog.Builder(activity)
+                .setTitle(R.string.rollback_confirm)
+                .setMessage(label)
+                .setPositiveButton(R.string.rollback_restore, (d, w) ->
+                        rpc.call("rollback.restore", fields("session_id", id, "target", ref), res -> {
+                            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+                            if (res == null) {
+                                android.widget.Toast.makeText(activity, activity.withReason(R.string.rollback_failed),
+                                        android.widget.Toast.LENGTH_LONG).show();
+                            } else {
+                                android.widget.Toast.makeText(activity, R.string.rollback_done,
+                                        android.widget.Toast.LENGTH_SHORT).show();
+                                sync();
+                            }
+                        }))
+                .setNeutralButton(R.string.rollback_diff, (d, w) ->
+                        rpc.call("rollback.diff", fields("session_id", id, "target", ref), res -> {
+                            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+                            String diff = text(res, "diff");
+                            if (diff.isEmpty()) diff = text(res, "text");
+                            if (diff.isEmpty()) diff = activity.getString(R.string.rollback_empty);
+                            closeAuxDialog();
+                            auxDialog = new android.app.AlertDialog.Builder(activity)
+                                    .setTitle(label).setMessage(diff)
+                                    .setPositiveButton(android.R.string.ok, null).create();
+                            auxDialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                            auxDialog.show();
+                        }))
+                .setNegativeButton(android.R.string.cancel, null).create();
+        auxDialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        auxDialog.show();
+    }
+
+    private void branchConversation() {
+        if (left || !online || !attached || submitting) return;
+        rpc.call("session.branch", fields("session_id", id), result -> {
+            if (left || activity.isFinishing() || activity.isDestroyed()) return;
+            String newId = text(result, "session_id");
+            if (newId.isEmpty()) {
+                android.widget.Toast.makeText(activity, activity.withReason(R.string.branch_failed),
+                        android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            android.widget.Toast.makeText(activity, R.string.branch_created, android.widget.Toast.LENGTH_SHORT).show();
+            activity.openBranchedSession(newId, text(result, "title"));
+        });
+    }
+
+    private void retryPrecedingUserMessage(int assistantIndex) {
+        if (left || !online || !attached || running || submitting || loading || waiting || !prompt.isEmpty()) return;
+        String userPrompt = "";
+        for (int i = Math.min(assistantIndex - 1, transcript.rows.size() - 1); i >= 0; i--) {
+            Message m = transcript.rows.get(i);
+            if (m.mine && !m.body.trim().isEmpty()) { userPrompt = m.body; break; }
+        }
+        if (userPrompt.isEmpty()) return;
+        submitText(userPrompt, false, false);
+    }
+
+    private void copyMessageText(String textToCopy) {
+        android.content.ClipboardManager cm = activity.getSystemService(android.content.ClipboardManager.class);
+        if (cm != null) {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("message", textToCopy));
+            android.widget.Toast.makeText(activity, R.string.copied, android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     void offline(int reason) {
         pageGeneration++;
         closeReview();
         closeErrorDialog();
+        closeAuxDialog();
+        hideCompletions();
         if (submitting) uncertain = true;
         loseSubscription();
         refreshDeltas.clear();
@@ -1804,6 +2153,8 @@ final class Room {
         if (submitting || steering) return false;
         closeReview();
         closeErrorDialog();
+        closeAuxDialog();
+        hideCompletions();
         loseSubscription();
         left = true;
         streamUi.removeCallbacksAndMessages(null);
@@ -1870,6 +2221,8 @@ final class Room {
         }
     }
 
+    private final Runnable streamFlushRunnable = this::flushStreamNow;
+
     private void scheduleStreamFlush(boolean immediate, boolean follow) {
         if (follow) streamFollowPending = true;
         long now = android.os.SystemClock.uptimeMillis();
@@ -1879,11 +2232,11 @@ final class Room {
         }
         if (streamFlushScheduled) return;
         streamFlushScheduled = true;
-        streamUi.postDelayed(this::flushStreamNow, Math.max(16L, 90L - (now - lastStreamFlushMs)));
+        streamUi.postDelayed(streamFlushRunnable, Math.max(16L, 90L - (now - lastStreamFlushMs)));
     }
 
     private void flushStreamNow() {
-        streamUi.removeCallbacksAndMessages(null);
+        streamUi.removeCallbacks(streamFlushRunnable);
         streamFlushScheduled = false;
         if (left) return;
         lastStreamFlushMs = android.os.SystemClock.uptimeMillis();
@@ -1976,32 +2329,32 @@ final class Room {
         todoHost.addView(card);
     }
 
-    private record Message(boolean mine, String body, boolean image, int alert, TurnWork work) {
-        Message withWork(TurnWork next) { return new Message(mine, body, image, alert, next); }
+    private record Message(boolean mine, String body, boolean image, int alert, TurnWork work, String time) {
+        Message withWork(TurnWork next) { return new Message(mine, body, image, alert, next, time); }
     }
-    private static void render(List<Message> rows, boolean mine, String body, int alert, TurnWork work) {
-        if (mine || alert > 0) { rows.add(new Message(mine, body, false, alert, null)); return; }
+    private static void render(List<Message> rows, boolean mine, String body, int alert, TurnWork work, String time) {
+        if (mine || alert > 0) { rows.add(new Message(mine, body, false, alert, null, time)); return; }
         var markers = ReplyImage.MARKER.matcher(body);
-        if (!markers.find()) { rows.add(new Message(false, body, false, 0, work)); return; }
+        if (!markers.find()) { rows.add(new Message(false, body, false, 0, work, time)); return; }
         TurnWork firstWork = work;
         int first = rows.size();
         int start = 0;
         do {
             String before = body.substring(start, markers.start()).trim();
-            if (!before.isEmpty()) { rows.add(new Message(false, before, false, 0, firstWork)); firstWork = null; }
-            rows.add(new Message(false, markers.group(1), true, 0, null));
+            if (!before.isEmpty()) { rows.add(new Message(false, before, false, 0, firstWork, time)); firstWork = null; }
+            rows.add(new Message(false, markers.group(1), true, 0, null, time));
             start = markers.end();
         } while (markers.find());
         String after = body.substring(start).trim();
-        if (!after.isEmpty()) rows.add(new Message(false, after, false, 0, firstWork));
-        else if (firstWork != null) rows.add(first, new Message(false, "", false, 0, firstWork));
+        if (!after.isEmpty()) rows.add(new Message(false, after, false, 0, firstWork, time));
+        else if (firstWork != null) rows.add(first, new Message(false, "", false, 0, firstWork, time));
     }
 
     private final class Transcript extends BaseAdapter {
         private final List<Message> rows = new ArrayList<>();
-        void add(boolean mine, String body) { rows.add(new Message(mine, body, false, 0, null)); }
+        void add(boolean mine, String body) { rows.add(new Message(mine, body, false, 0, null, "")); }
         public int getCount() { return rows.size() + (stream.length() == 0 ? 0 : 1); }
-        public Message getItem(int i) { return i < rows.size() ? rows.get(i) : new Message(false, stream.toString(), false, 0, null); }
+        public Message getItem(int i) { return i < rows.size() ? rows.get(i) : new Message(false, stream.toString(), false, 0, null, ""); }
         public long getItemId(int i) { return i; }
         public int getViewTypeCount() { return 2; }
         public int getItemViewType(int i) { return i < rows.size() && rows.get(i).image ? 1 : 0; }
@@ -2054,11 +2407,52 @@ final class Room {
             View card = v.findViewById(R.id.card);
             View bar = v.findViewById(R.id.speaker_bar);
             TextView speaker = v.findViewById(R.id.speaker);
+            TextView timeView = v.findViewById(R.id.msg_time);
             TextView content = v.findViewById(R.id.content);
             android.widget.LinearLayout blocks = v.findViewById(R.id.blocks);
             android.widget.LinearLayout workFold = v.findViewById(R.id.work_fold);
+            View actionsBar = v.findViewById(R.id.msg_actions);
+            View copyBtn = v.findViewById(R.id.msg_copy);
+            View editBtn = v.findViewById(R.id.msg_edit);
+            View regenBtn = v.findViewById(R.id.msg_regen);
+            View branchBtn = v.findViewById(R.id.msg_branch);
             speaker.setGravity(Gravity.START);
             boolean streamingRow = i >= rows.size();
+            if (timeView != null) {
+                boolean hasTime = message.time != null && !message.time.isEmpty();
+                timeView.setVisibility(hasTime ? View.VISIBLE : View.GONE);
+                if (hasTime) {
+                    timeView.setText(message.time);
+                    timeView.setTextColor(activity.getColor(message.mine ? R.color.bezel_muted : R.color.ink_hint));
+                }
+            }
+            if (actionsBar != null) {
+                boolean showActions = !streamingRow && message.alert == 0 && !message.body.trim().isEmpty();
+                actionsBar.setVisibility(showActions ? View.VISIBLE : View.GONE);
+                if (showActions) {
+                    final int pos = i;
+                    if (copyBtn != null) copyBtn.setOnClickListener(x -> copyMessageText(message.body));
+                    if (editBtn != null) {
+                        editBtn.setVisibility(message.mine ? View.VISIBLE : View.GONE);
+                        editBtn.setOnClickListener(x -> {
+                            draft.setText(message.body);
+                            draft.setSelection(draft.length());
+                        });
+                    }
+                    if (regenBtn != null) {
+                        boolean canRegen = !message.mine && !running && online && attached;
+                        regenBtn.setVisibility(!message.mine ? View.VISIBLE : View.GONE);
+                        regenBtn.setEnabled(canRegen);
+                        regenBtn.setOnClickListener(x -> retryPrecedingUserMessage(pos));
+                    }
+                    if (branchBtn != null) {
+                        boolean canBranch = !message.mine && online && attached;
+                        branchBtn.setVisibility(!message.mine ? View.VISIBLE : View.GONE);
+                        branchBtn.setEnabled(canBranch);
+                        branchBtn.setOnClickListener(x -> branchConversation());
+                    }
+                }
+            }
             if (workFold != null) {
                 workFold.removeAllViews();
                 if (message.work != null && !message.work.isEmpty()) {

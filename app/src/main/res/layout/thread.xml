@@ -67,6 +67,14 @@
                 android:layout_marginStart="6dp" android:minHeight="48dp"
                 android:fontFamily="monospace" android:textSize="11sp"
                 android:maxLines="1" android:ellipsize="end" android:text="@string/tel_project" />
+            <Button style="@style/KeycapSecondary" android:id="@+id/usage_btn"
+                android:layout_marginStart="6dp" android:minHeight="48dp"
+                android:fontFamily="monospace" android:textSize="11sp"
+                android:maxLines="1" android:text="@string/tel_usage" />
+            <Button style="@style/KeycapSecondary" android:id="@+id/rollback_btn"
+                android:layout_marginStart="6dp" android:minHeight="48dp"
+                android:fontFamily="monospace" android:textSize="11sp"
+                android:maxLines="1" android:text="@string/tel_rollback" />
         </LinearLayout>
     </HorizontalScrollView>
 
@@ -219,6 +227,16 @@
                 android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
+
+    <!-- Slash (/) & Path (@) Completion Strip -->
+    <HorizontalScrollView android:id="@+id/completion_bar" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:scrollbars="none"
+        android:background="@drawable/module_header" android:visibility="gone">
+        <LinearLayout android:id="@+id/completion_list" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:orientation="horizontal"
+            android:gravity="center_vertical" android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp" />
+    </HorizontalScrollView>
 
     <!-- Queued Pending Turns Indicator -->
     <TextView android:id="@+id/queue_banner" android:layout_width="match_parent"

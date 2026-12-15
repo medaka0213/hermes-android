@@ -1,0 +1,134 @@
+package io.github.medaka0213.hermes;
+
+import android.content.ClipboardManager;
+import android.os.Looper;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import static io.github.medaka0213.hermes.Gateway.fields;
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34, qualifiers = "ja-rJP-w360dp-h760dp-port")
+public class MessageActionsCommandsTest {
+    private record Req(String method, JSONObject params, Consumer<JSONObject> done) {}
+    private final List<Req> calls = new ArrayList<>();
+    private final Room.Rpc recorder = (m, p, d) -> calls.add(new Req(m, p, d));
+
+    @Test public void messageActionBarSupportsCopyEditRetryBranchAndTimestamp() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            long nowSec = System.currentTimeMillis() / 1000L;
+            JSONArray msgs = new JSONArray()
+                    .put(fields("role", "user", "text", "Explain quicksort", "timestamp", nowSec))
+                    .put(fields("role", "assistant", "text", "Quicksort picks a pivot.", "timestamp", nowSec));
+            JSONObject snap = fields("session_id", "A", "subscription_id", "sub", "prompts", new JSONArray(),
+                    "running", false, "display_messages", msgs,
+                    "info", fields("cwd", "/work/app", "context_length", 100000, "usage", fields("total", 42000)));
+            new Room(a, recorder, () -> {}, snap, "Chat");
+
+            assertEquals("CTX 42%", ((TextView)a.findViewById(R.id.usage_btn)).getText().toString());
+            ListView list = a.findViewById(R.id.messages);
+            View userRow = list.getAdapter().getView(0, null, list);
+            View botRow = list.getAdapter().getView(1, null, list);
+
+            assertEquals(View.VISIBLE, userRow.findViewById(R.id.msg_time).getVisibility());
+            assertEquals(View.VISIBLE, userRow.findViewById(R.id.msg_edit).getVisibility());
+            assertEquals(View.GONE, userRow.findViewById(R.id.msg_regen).getVisibility());
+
+            // Copy assistant reply
+            botRow.findViewById(R.id.msg_copy).performClick();
+            ClipboardManager cm = a.getSystemService(ClipboardManager.class);
+            assertEquals("Quicksort picks a pivot.", cm.getPrimaryClip().getItemAt(0).getText().toString());
+
+            // Edit user message populates draft
+            userRow.findViewById(R.id.msg_edit).performClick();
+            assertEquals("Explain quicksort", ((EditText)a.findViewById(R.id.draft)).getText().toString());
+            ((EditText)a.findViewById(R.id.draft)).setText("");
+
+            // Branch invokes session.branch
+            botRow.findViewById(R.id.msg_branch).performClick();
+            assertEquals("session.branch", calls.get(0).method());
+            assertEquals("A", calls.get(0).params().getString("session_id"));
+            calls.get(0).done().accept(null);
+
+            // Retry resends preceding user message
+            botRow.findViewById(R.id.msg_regen).performClick();
+            assertEquals("prompt.submit", calls.get(1).method());
+            assertEquals("Explain quicksort", calls.get(1).params().getString("text"));
+        }
+    }
+
+    @Test public void slashAndAtCompletionsUsageCompactAndRollbackWork() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject snap = fields("session_id", "A", "subscription_id", "sub", "prompts", new JSONArray(),
+                    "running", false, "display_messages", new JSONArray(), "info", fields("cwd", "/work/app"));
+            new Room(a, recorder, () -> {}, snap, "Chat");
+            EditText draft = a.findViewById(R.id.draft);
+
+            // Slash completion
+            draft.setText("/co");
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
+            assertEquals("complete.slash", calls.get(0).method());
+            calls.get(0).done().accept(fields("items", new JSONArray().put(fields("text", "/compact"))));
+            LinearLayout compList = a.findViewById(R.id.completion_list);
+            assertTrue(a.findViewById(R.id.completion_bar).isShown());
+            assertEquals(1, compList.getChildCount());
+            compList.getChildAt(0).performClick();
+            assertEquals("/compact ", draft.getText().toString());
+
+            // Executing /compact calls session.compress
+            a.findViewById(R.id.send).performClick();
+            assertEquals("session.compress", calls.get(1).method());
+            calls.get(1).done().accept(fields("status", "ok"));
+            assertEquals("session.resume", calls.get(2).method());
+            calls.get(2).done().accept(snap);
+
+            // @ path completion
+            draft.setText("");
+            draft.append("check @src/Ap");
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
+            assertEquals("complete.path", calls.get(3).method());
+            assertEquals("src/Ap", calls.get(3).params().getString("word"));
+            calls.get(3).done().accept(fields("items", new JSONArray().put(fields("text", "src/App.java"))));
+            compList.getChildAt(0).performClick();
+            assertEquals("check @src/App.java ", draft.getText().toString());
+
+            // Usage button -> session.usage
+            a.findViewById(R.id.usage_btn).performClick();
+            assertEquals("session.usage", calls.get(4).method());
+            calls.get(4).done().accept(fields("model", "gpt-5.4", "input", 1000, "output", 500, "total", 1500));
+            var usageDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(usageDlg.isShowing());
+            usageDlg.dismiss();
+
+            // Rollback button -> rollback.list -> confirm -> rollback.restore
+            a.findViewById(R.id.rollback_btn).performClick();
+            assertEquals("rollback.list", calls.get(5).method());
+            calls.get(5).done().accept(fields("checkpoints", new JSONArray()
+                    .put(fields("hash", "abc123", "message", "Before edit"))));
+            var listDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            shadowOf(listDlg).clickOnItem(0);
+            shadowOf(Looper.getMainLooper()).idle();
+            var confirmDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            confirmDlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("rollback.restore", calls.get(6).method());
+            assertEquals("abc123", calls.get(6).params().getString("target"));
+        }
+    }
+}
