@@ -90,6 +90,18 @@
             android:text="@string/jump_bottom" android:visibility="gone" />
     </FrameLayout>
 
+    <!-- Live Agent Activity (Thinking / Tool Ticker / Subagents) -->
+    <LinearLayout android:id="@+id/live_work_host" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical"
+        android:layout_marginHorizontal="10dp" android:layout_marginTop="4dp"
+        android:visibility="gone" />
+
+    <!-- Todo Progress Strip -->
+    <LinearLayout android:id="@+id/todo_host" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical"
+        android:layout_marginHorizontal="10dp" android:layout_marginTop="4dp"
+        android:visibility="gone" />
+
     <!-- Live Status Readout -->
     <TextView style="@style/Body" android:id="@+id/status" android:accessibilityLiveRegion="polite"
         android:fontFamily="monospace" android:textSize="12sp" android:textColor="@color/ink_primary"
