@@ -25,6 +25,7 @@ final class MarkdownBlocks {
     private static final Pattern HTML_BLOCK_START = Pattern.compile(
             "^ {0,3}(?:<(?:pre|script|style|textarea)(?:[ \\t>]|$)|<!--|<\\?|<![A-Za-z]|<!\\[CDATA\\[|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \\t>]|/>|$))",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern LIST_MARKER = Pattern.compile("^( *(?:[-*+]|\\d{1,9}[.)]))( +|$)");
     private static final org.commonmark.parser.Parser CM_PARSER = org.commonmark.parser.Parser.builder().build();
 
     static List<Block> parse(String raw, boolean streaming) {
@@ -36,7 +37,8 @@ final class MarkdownBlocks {
         while (i < lines.length) {
             String line = lines[i];
 
-            // 1. Fenced code block (``` or ~~~); leave list-indented fences inside prose to preserve list continuity.
+            // Blocks nested in a list item stay in its prose, so the list keeps its structure and numbering.
+            // 1. Fenced code block (``` or ~~~).
             Matcher fence = FENCE_OPEN.matcher(line);
             if (fence.matches()) {
                 int fenceIndent = 0;
@@ -47,8 +49,9 @@ final class MarkdownBlocks {
                 String lang = fence.group(2).trim();
                 int sp = lang.indexOf(' ');
                 if (sp > 0) lang = lang.substring(0, sp);
-                if (fenceIndent > 0 && fenceInList(prose, line)) {
-                    int end = listFenceEnd(lines, i, ch, len);
+                int column = listColumn(prose, line);
+                if (column >= 0) {
+                    int end = listFenceEnd(lines, i, ch, len, column);
                     for (int k = i; k <= end; k++) {
                         if (prose.length() > 0) prose.append('\n');
                         prose.append(lines[k]);
@@ -74,7 +77,7 @@ final class MarkdownBlocks {
 
             // 2. GitHub Alert callout (> [!NOTE], > [!WARNING], etc.)
             Matcher alert = ALERT_OPEN.matcher(line);
-            if (alert.matches()) {
+            if (alert.matches() && listColumn(prose, line) < 0) {
                 flushProse(out, prose);
                 AlertKind kind = AlertKind.valueOf(alert.group(1).toUpperCase(Locale.ROOT));
                 StringBuilder body = new StringBuilder();
@@ -95,18 +98,25 @@ final class MarkdownBlocks {
                 List<String> headers = splitTableRow(line);
                 List<Align> aligns = parseAlignments(lines[i + 1]);
                 if (!headers.isEmpty() && headers.size() == aligns.size()) {
+                    int column = listColumn(prose, line);
+                    int end = i + 2;
+                    while (end < lines.length && !lines[end].trim().isEmpty() && !isTableInterrupt(lines[end])
+                            && indentOf(lines[end]) >= column) end++;
+                    if (column >= 0) {
+                        appendNestedTable(prose, lines, i, end, column);
+                        i = end;
+                        continue;
+                    }
                     flushProse(out, prose);
                     List<List<String>> rows = new ArrayList<>();
-                    i += 2;
-                    while (i < lines.length && !lines[i].trim().isEmpty()) {
-                        if (isTableInterrupt(lines[i])) break;
-                        List<String> cells = splitTableRow(lines[i]);
+                    for (int j = i + 2; j < end; j++) {
+                        List<String> cells = splitTableRow(lines[j]);
                         while (cells.size() < headers.size()) cells.add("");
                         if (cells.size() > headers.size()) cells = new ArrayList<>(cells.subList(0, headers.size()));
                         rows.add(cells);
-                        i++;
                     }
                     out.add(new Table(headers, aligns, rows));
+                    i = end;
                     continue;
                 }
             }
@@ -180,28 +190,53 @@ final class MarkdownBlocks {
         return line.matches("^ {0,3}(?:#{1,6}(?:\\s|$)|>|(?:[-*+]|\\d+[.)])\\s+|(?:\\*{3,}|-{3,}|_{3,})\\s*$).*");
     }
 
-    /** True when CommonMark places the fence opening {@code line} inside a list item of the preceding prose. */
-    private static boolean fenceInList(StringBuilder prose, String line) {
-        if (prose.length() == 0) return false;
-        boolean inItem = false;
-        // The appended line is last in the document, so its node is on the chain of last children.
-        for (org.commonmark.node.Node node = CM_PARSER.parse(prose + "\n" + line).getLastChild();
+    /** Content column of the list item CommonMark puts {@code line} in after {@code prose}, or -1 at top level. */
+    private static int listColumn(StringBuilder prose, String line) {
+        int indent = indentOf(line);
+        // List content sits at two columns or more; anything shallower is treated as top level.
+        if (indent < 2 || prose.length() == 0 || !endsInListItem(prose + "\n" + line)) return -1;
+        String[] prev = prose.toString().split("\n", -1);
+        for (int k = prev.length - 1; k >= 0; k--) {
+            Matcher marker = LIST_MARKER.matcher(prev[k]);
+            if (!marker.lookingAt()) continue;
+            int spaces = marker.group(2).length();
+            // Five or more spaces start an indented code block, so the content begins one column after the marker.
+            int column = marker.end(1) + (spaces >= 1 && spaces <= 4 ? spaces : 1);
+            if (column <= indent) return column;
+        }
+        return -1;
+    }
+
+    private static boolean endsInListItem(String markdown) {
+        // The last line of the source belongs to the chain of last children.
+        for (org.commonmark.node.Node node = CM_PARSER.parse(markdown).getLastChild();
                 node != null; node = node.getLastChild()) {
-            if (node instanceof org.commonmark.node.ListItem) inItem = true;
-            if (node instanceof org.commonmark.node.FencedCodeBlock) return inItem;
+            if (node instanceof org.commonmark.node.ListItem) return true;
         }
         return false;
     }
 
     /** Last line of a fence inside a list item: its closing fence, or where the item itself ends. */
-    private static int listFenceEnd(String[] lines, int open, char ch, int minLen) {
+    private static int listFenceEnd(String[] lines, int open, char ch, int minLen, int column) {
         for (int j = open + 1; j < lines.length; j++) {
-            // List content is indented by at least two columns, so a shallower line has left the item.
-            if (!lines[j].trim().isEmpty() && (lines[j].startsWith(" ") ? !lines[j].startsWith("  ")
-                    : !lines[j].startsWith("\t"))) return j - 1;
-            if (isFenceClose(lines[j], ch, minLen)) return j;
+            if (!lines[j].trim().isEmpty() && indentOf(lines[j]) < column) return j - 1;
+            if (isFenceClose(stripIndent(lines[j], column), ch, minLen)) return j;
         }
         return lines.length - 1;
+    }
+
+    /** Markwon draws no tables, so one inside a list item is shown as aligned source in that item. */
+    private static void appendNestedTable(StringBuilder prose, String[] lines, int from, int to, int column) {
+        String pad = "   ".substring(0, column);
+        prose.append('\n').append(pad).append("```");
+        for (int k = from; k < to; k++) prose.append('\n').append(pad).append(lines[k].trim());
+        prose.append('\n').append(pad).append("```");
+    }
+
+    private static int indentOf(String line) {
+        int n = 0;
+        while (n < line.length() && line.charAt(n) == ' ') n++;
+        return n < line.length() && line.charAt(n) == '\t' ? n + 4 - n % 4 : n;
     }
 
     private static String stripIndent(String line, int maxSpaces) {

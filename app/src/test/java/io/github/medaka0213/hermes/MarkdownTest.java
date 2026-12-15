@@ -210,6 +210,29 @@ public class MarkdownTest {
         assertEquals("y", ((MarkdownBlocks.Code) unclosed.get(1)).code());
     }
 
+    @Test public void blocksNestedInListItemsStayWithTheirList() {
+        // A table inside an item is kept as source in that item, so the numbering survives
+        List<MarkdownBlocks.Block> table = MarkdownBlocks.parse(
+                "1. First step\n\n   | A | B |\n   |---|---|\n   | 1 | 2 |\n\n1. Second step", false);
+        assertEquals(1, table.size());
+        assertTrue(((MarkdownBlocks.Prose) table.get(0)).markdown().contains("   ```\n   | A | B |"));
+
+        List<MarkdownBlocks.Block> callout = MarkdownBlocks.parse("- a\n\n  > [!NOTE]\n  > body\n\n- b", false);
+        assertEquals(1, callout.size());
+        assertTrue(callout.get(0) instanceof MarkdownBlocks.Prose);
+
+        // "1. " items continue at column 3, so a fence at column 2 is outside and opens its own block
+        List<MarkdownBlocks.Block> shallow = MarkdownBlocks.parse(
+                "1. a\n   ```\n   x\n  ```\n| A |\n| - |\n| v |\n```", false);
+        assertEquals(2, shallow.size());
+        assertEquals("| A |\n| - |\n| v |", ((MarkdownBlocks.Code) shallow.get(1)).code());
+
+        // A bullet item continues at column 2, so the same fence closes it there
+        List<MarkdownBlocks.Block> bullet = MarkdownBlocks.parse("- a\n  ```\n  x\n  ```\n| A |\n| - |\n| v |", false);
+        assertEquals(2, bullet.size());
+        assertTrue(bullet.get(1) instanceof MarkdownBlocks.Table);
+    }
+
     @Test public void tableCellsThatJoinToTheSameTextStillRebuild() throws Exception {
         try (var screen = ChatTest.open("https://home.example.org")) {
             ChatActivity a = screen.get();
