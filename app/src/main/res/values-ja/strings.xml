@@ -138,6 +138,7 @@
     <string name="controls_toggle_desc">モデル・推論強度・作業フォルダの設定を開閉</string>
     <string name="share_pick_chat">共有テキストを貼り付ける会話を選んでください</string>
     <string name="share_cancel">共有をキャンセル</string>
+    <string name="share_too_long">下書きと共有テキストの合計が16,000文字上限を超えるため、共有テキストは保留しました。</string>
     <string name="tool_only_range">この範囲はツール実行ログのみでした。もう一度「以前のメッセージを表示」を押してください。</string>
     <string name="err_rate_limit">%1$s のレート制限に達しました</string>
     <string name="err_rate_limit_generic">プロバイダのレート制限に達しました</string>

@@ -911,4 +911,34 @@ public class ChatTest {
                     ((EditText)a.findViewById(R.id.draft)).getText().toString());
         }
     }
+
+    @Test public void keepsPendingShareWhenMergedDraftExceedsMaxLength() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            ChatActivity a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.list();
+
+            // Fill room A's draft to 16,000 characters and leave so it stays in sessionDrafts.
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A"));
+            String fullDraft = "x".repeat(16000);
+            ((EditText)a.findViewById(R.id.draft)).setText(fullDraft);
+            a.findViewById(R.id.up).performClick();
+            socket.reply("session.detach", fields());
+            socket.list();
+
+            // Receive a shared text via onNewIntent, then re-open room A.
+            a.onNewIntent(new Intent().putExtra("origin", ORIGIN).putExtra("shared_text", "shared snippet"));
+            assertTrue(a.findViewById(R.id.share_banner).isShown());
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A"));
+            // Existing draft is preserved intact, and shared text remains pending.
+            assertEquals(fullDraft, ((EditText)a.findViewById(R.id.draft)).getText().toString());
+            a.findViewById(R.id.up).performClick();
+            socket.reply("session.detach", fields());
+            socket.list();
+            assertTrue(a.findViewById(R.id.share_banner).isShown());
+        }
+    }
 }

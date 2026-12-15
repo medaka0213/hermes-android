@@ -169,6 +169,7 @@
     <string name="controls_toggle_desc">Toggle model, effort, and folder controls</string>
     <string name="share_pick_chat">Select a chat to paste the shared text</string>
     <string name="share_cancel">Cancel share</string>
+    <string name="share_too_long">Draft + shared text exceeds the 16,000-character limit. Kept shared text pending.</string>
     <string name="tool_only_range">Only tool calls in this range. Tap Show earlier messages again.</string>
     <string name="err_rate_limit">%1$s rate limit reached</string>
     <string name="err_rate_limit_generic">Provider rate limit reached</string>

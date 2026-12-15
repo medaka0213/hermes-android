@@ -557,10 +557,15 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             room.apply(snapshot);
             String initialDraft = sessionDrafts.remove(sid);
             if (!pendingShare.isEmpty()) {
-                initialDraft = (initialDraft == null || initialDraft.isEmpty())
+                String merged = (initialDraft == null || initialDraft.isEmpty())
                         ? pendingShare
                         : initialDraft + "\n" + pendingShare;
-                pendingShare = "";
+                if (merged.length() > DRAFT_MAX_LENGTH) {
+                    android.widget.Toast.makeText(this, R.string.share_too_long, android.widget.Toast.LENGTH_LONG).show();
+                } else {
+                    initialDraft = merged;
+                    pendingShare = "";
+                }
             }
             if (initialDraft != null && !initialDraft.isEmpty()) room.restoreDraft(initialDraft);
             long watermark = snapshot.optLong("last_sequence", -1);
@@ -585,6 +590,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         return p;
     }
 
+    private static final int DRAFT_MAX_LENGTH = 16000;
     private final java.util.ArrayList<JSONObject> openingEvents = new java.util.ArrayList<>();
 
     String lastGatewayError() { return gateway == null ? "" : gateway.lastError(); }
