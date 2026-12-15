@@ -18,21 +18,32 @@ import static io.github.medaka0213.hermes.Gateway.fields;
 public class AlertTest {
     private static final String ORIGIN = "https://home.example.org";
 
-    @Test public void backgroundReplyOpensOnlyItsChatAndNeverShowsText() {
+    @Test public void backgroundReplyShowsRoomNameAndCleanedPreviewWhileLockScreenStaysGeneric() {
         try (var screen = ChatTest.open(ORIGIN)) {
             ChatActivity a = screen.get();
+            TrialApp app = (TrialApp)a.getApplication();
+            app.sessionTitles.put("pc-chat", "デプロイ調査");
             var notifications = a.getSystemService(NotificationManager.class);
-            var alerts = new ChatAlerts(a.getApplication(), "binding");
+            var alerts = new ChatAlerts(app, "binding");
             JSONObject event = fields("type", "message.complete", "session_id", "pc-chat", "seq", 42,
-                    "payload", fields("status", "complete", "admission_id", "turn", "text", "private text"));
+                    "payload", fields("status", "complete", "admission_id", "turn",
+                            "text", "## 結果\n**成功**しました。詳細は[ログ](https://example.org)を確認してください。"));
             alerts.event(event);
             alerts.event(event);
             var posted = notifications.getActiveNotifications();
             assertEquals(1, posted.length);
             Notification n = posted[0].getNotification();
-            assertEquals("作業が完了しました", n.extras.getString(Notification.EXTRA_TITLE));
-            assertFalse(n.extras.toString().contains("private text"));
+            assertEquals("デプロイ調査", n.extras.getString(Notification.EXTRA_TITLE));
+            assertEquals("作業が完了しました", n.extras.getString(Notification.EXTRA_SUB_TEXT));
+            String body = n.extras.getString(Notification.EXTRA_TEXT);
+            assertNotNull(body);
+            assertTrue(body.contains("成功しました"));
+            assertFalse(body.contains("**"));
             assertEquals(Notification.VISIBILITY_PRIVATE, n.visibility);
+            assertNotNull(n.publicVersion);
+            assertEquals("作業が完了しました", n.publicVersion.extras.getString(Notification.EXTRA_TITLE));
+            assertFalse(n.publicVersion.extras.toString().contains("デプロイ調査"));
+            assertFalse(n.publicVersion.extras.toString().contains("成功"));
             assertNull(n.actions);
             Intent tap = shadowOf(n.contentIntent).getSavedIntent();
             assertEquals(ChatActivity.class.getName(), tap.getComponent().getClassName());
@@ -43,27 +54,56 @@ public class AlertTest {
         }
     }
 
+    @Test public void previewPreferenceOffHidesRoomNameAndMessageText() {
+        try (var screen = ChatTest.open(ORIGIN)) {
+            ChatActivity a = screen.get();
+            TrialApp app = (TrialApp)a.getApplication();
+            app.sessionTitles.put("pc-chat", "秘密ルーム");
+            app.getSharedPreferences("webapp", 0).edit().putBoolean(ChatAlerts.PREF_PREVIEW, false).apply();
+            var notifications = a.getSystemService(NotificationManager.class);
+            var alerts = new ChatAlerts(app, "binding");
+            alerts.event(fields("type", "message.complete", "session_id", "pc-chat", "seq", 1,
+                    "payload", fields("status", "complete", "admission_id", "t1", "text", "private text")));
+            Notification n = notifications.getActiveNotifications()[0].getNotification();
+            assertEquals("作業が完了しました", n.extras.getString(Notification.EXTRA_TITLE));
+            assertFalse(n.extras.toString().contains("秘密ルーム"));
+            assertFalse(n.extras.toString().contains("private text"));
+        }
+    }
+
     @Test public void distinguishesQuestionApprovalAndFailureAndIgnoresProgress() {
         try (var screen = ChatTest.open(ORIGIN)) {
             var a = screen.get();
+            TrialApp app = (TrialApp)a.getApplication();
+            app.sessionTitles.put("pc", "Build Fix");
             var manager = a.getSystemService(NotificationManager.class);
-            var alerts = new ChatAlerts(a.getApplication(), "binding");
-            JSONObject body = fields("execution_generation", 2, "prompt_id", "ask", "command", "private");
+            var alerts = new ChatAlerts(app, "binding");
+            JSONObject body = fields("execution_generation", 2, "prompt_id", "ask",
+                    "question", "Which branch?", "command", "rm -rf build");
             alerts.event(fields("type", "tool.complete", "session_id", "pc", "payload", body));
             assertEquals(0, manager.getActiveNotifications().length);
             alerts.event(fields("type", "clarify.request", "session_id", "pc", "payload", body));
             assertEquals(1, manager.getActiveNotifications().length);
-            assertEquals("追加の質問があります", manager.getActiveNotifications()[0].getNotification().extras.getString(Notification.EXTRA_TITLE));
+            Notification qn = manager.getActiveNotifications()[0].getNotification();
+            assertEquals("Build Fix", qn.extras.getString(Notification.EXTRA_TITLE));
+            assertEquals("追加の質問があります", qn.extras.getString(Notification.EXTRA_SUB_TEXT));
+            assertTrue(qn.extras.getString(Notification.EXTRA_TEXT).contains("Which branch?"));
+            assertEquals("追加の質問があります", qn.publicVersion.extras.getString(Notification.EXTRA_TITLE));
             alerts.event(fields("type", "clarify.settled", "session_id", "pc", "payload", body));
             assertEquals(0, manager.getActiveNotifications().length);
             alerts.event(fields("type", "approval.request", "session_id", "pc", "payload", body));
             Notification approval = manager.getActiveNotifications()[0].getNotification();
-            assertEquals("承認を待っています", approval.extras.getString(Notification.EXTRA_TITLE));
-            assertFalse(approval.extras.toString().contains("private"));
+            assertEquals("Build Fix", approval.extras.getString(Notification.EXTRA_TITLE));
+            assertEquals("承認を待っています", approval.extras.getString(Notification.EXTRA_SUB_TEXT));
+            assertTrue(approval.extras.getString(Notification.EXTRA_TEXT).contains("rm -rf build"));
+            assertFalse(approval.publicVersion.extras.toString().contains("rm -rf build"));
             alerts.event(fields("type", "message.complete", "session_id", "pc", "payload",
-                    fields("outcome", "failed", "admission_id", "error")));
+                    fields("outcome", "failed", "admission_id", "error", "error", "Rate limit exceeded")));
             assertEquals(1, manager.getActiveNotifications().length);
-            assertEquals("作業が失敗しました", manager.getActiveNotifications()[0].getNotification().extras.getString(Notification.EXTRA_TITLE));
+            Notification fn = manager.getActiveNotifications()[0].getNotification();
+            assertEquals("Build Fix", fn.extras.getString(Notification.EXTRA_TITLE));
+            assertEquals("作業が失敗しました", fn.extras.getString(Notification.EXTRA_SUB_TEXT));
+            assertTrue(fn.extras.getString(Notification.EXTRA_TEXT).contains("Rate limit exceeded"));
         }
     }
 

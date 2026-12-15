@@ -356,4 +356,20 @@ public class WatchFeedTest {
                 "type", "message.complete", "payload", fields("status", "error")))));
         assertEquals(1, events.size());
     }
+
+    @Test public void capturesSessionTitlesAndLastRepliesInMemoryFromListAndInfo() {
+        WatchFeed feed = feed();
+        var titles = new java.util.HashMap<String, String>();
+        var replies = new java.util.HashMap<String, String>();
+        feed.onTitle = titles::put;
+        feed.onLastReply = replies::put;
+        feed.refresh();
+        answer("session.list", fields("sessions", new JSONArray().put(
+                fields("session_id", "pc", "title", "Nightly Build", "last_reply", "All green",
+                        "message_count", 2, "running", false))));
+        assertEquals("Nightly Build", titles.get("pc"));
+        assertEquals("All green", replies.get("pc"));
+        feed.event(fields("type", "session.info", "session_id", "pc", "payload", fields("title", "Renamed Room")));
+        assertEquals("Renamed Room", titles.get("pc"));
+    }
 }

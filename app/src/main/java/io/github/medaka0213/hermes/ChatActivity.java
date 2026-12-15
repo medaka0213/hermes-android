@@ -383,6 +383,12 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         allRows = merge(live.optJSONArray("sessions"), stored.optJSONArray("sessions"));
         visibleRows.clear();
         for (JSONObject row : allRows) {
+            String sid = text(row, "session_id");
+            String t = text(row, "title");
+            if (t.isEmpty()) t = text(row, "preview");
+            if (!sid.isEmpty() && !t.isEmpty()) app.sessionTitles.put(sid, t);
+            String lr = text(row, "last_reply");
+            if (!sid.isEmpty() && !lr.isEmpty()) app.sessionReplies.put(sid, lr);
             if (matchesProject(row)) visibleRows.add(row);
         }
         listAdapter = new BaseAdapter() {
@@ -483,6 +489,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 if (row == null) continue;
                 try { row.put("preview", preview); }
                 catch (org.json.JSONException ignored) { /* Keep the compact row. */ }
+                if (!id.isEmpty()) app.sessionTitles.putIfAbsent(id, preview);
             }
             adapter.notifyDataSetChanged();
         });
@@ -791,7 +798,27 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     private void alertSettings() {
         boolean stop = !prefs.getBoolean("paused", false) && app.receiver != null && ChatService.allowed(app);
-        new android.app.AlertDialog.Builder(this).setMessage(R.string.notify_info)
+        boolean previewOn = ChatAlerts.previewEnabled(prefs);
+        android.widget.CheckBox previewCheck = new android.widget.CheckBox(this);
+        previewCheck.setText(R.string.notify_preview_toggle);
+        previewCheck.setChecked(previewOn);
+        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        box.setPadding(pad, Math.round(8 * getResources().getDisplayMetrics().density), pad, 0);
+        TextView info = new TextView(this);
+        info.setText(R.string.notify_info);
+        info.setTextColor(getColor(R.color.ink_secondary));
+        info.setTextSize(14);
+        box.addView(info);
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Math.round(12 * getResources().getDisplayMetrics().density);
+        box.addView(previewCheck, lp);
+        previewCheck.setOnCheckedChangeListener((buttonView, isChecked) ->
+                prefs.edit().putBoolean(ChatAlerts.PREF_PREVIEW, isChecked).apply());
+        new android.app.AlertDialog.Builder(this).setTitle(R.string.alerts_channel)
+                .setView(box)
                 .setPositiveButton(stop ? R.string.notify_disable : R.string.notify_enable, (d, w) -> {
                     prefs.edit().putBoolean("paused", stop).apply();
                     if (stop) app.stopReceiver();

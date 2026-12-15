@@ -34,6 +34,8 @@ final class WatchFeed {
     private Set<String> changed = new HashSet<>(), queued;
     private boolean refreshing, full;
     Consumer<Boolean> onListed = ok -> {};
+    java.util.function.BiConsumer<String, String> onTitle = (id, title) -> {};
+    java.util.function.BiConsumer<String, String> onLastReply = (id, reply) -> {};
 
     WatchFeed(Room.Rpc rpc, Consumer<JSONObject> deliver, SharedPreferences cursors) {
         this.rpc = rpc;
@@ -82,6 +84,11 @@ final class WatchFeed {
                 JSONObject row = rows.optJSONObject(i);
                 String id = text(row, "session_id");
                 if (id.isEmpty()) continue;
+                String title = text(row, "title");
+                if (title.isEmpty()) title = text(row, "preview");
+                if (!title.isEmpty()) onTitle.accept(id, title);
+                String lastReply = text(row, "last_reply");
+                if (!lastReply.isEmpty()) onLastReply.accept(id, lastReply);
                 String key = "sid:" + id;
                 int count = row.optInt("message_count", 0);
                 if (row.optBoolean("running")) {
@@ -204,6 +211,9 @@ final class WatchFeed {
             sub.token = text(snapshot, "subscription_id");
             sub.epoch = text(snapshot, "replay_epoch");
             sub.sequence = snapshot.optLong("last_sequence", -1);
+            String snapTitle = text(snapshot, "title");
+            if (snapTitle.isEmpty()) snapTitle = text(snapshot.optJSONObject("info"), "title");
+            if (!snapTitle.isEmpty()) onTitle.accept(id, snapTitle);
             // Fanout starts before the RPC reply. Only a newer alert supersedes the
             // snapshot; by now we also have the right token to detach on completion.
             java.util.List<JSONObject> early = new java.util.ArrayList<>(sub.early);
@@ -239,6 +249,11 @@ final class WatchFeed {
         String type = text(event, "type");
         if ("sessions.changed".equals(type)) { changes(event.optJSONObject("payload")); return; }
         String id = text(event, "session_id");
+        if ("session.info".equals(type) && !id.isEmpty()) {
+            String t = text(event.optJSONObject("payload"), "title");
+            if (!t.isEmpty()) onTitle.accept(id, t);
+            return;
+        }
         Subscription sub = attached.get(id);
         if (sub == null) return;
         // Overflow already retired the server subscription. Only resume can restore it.

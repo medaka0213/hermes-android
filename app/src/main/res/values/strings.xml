@@ -85,7 +85,8 @@
     <string name="notify_question">A question needs your answer</string>
     <string name="notify_approval">Approval required</string>
     <string name="notify_test">Test notification</string>
-    <string name="notify_info">Chat alerts include questions, approvals, completions and failures, including PC chats. When enabled, the app keeps an encrypted sign-in and an ongoing connection. No message text appears in alerts.</string>
+    <string name="notify_info">Chat alerts include questions, approvals, completions and failures, including PC chats. When unlocked, alerts can show the chat title and reply preview; the lock screen shows only the alert type.</string>
+    <string name="notify_preview_toggle">Show chat title &amp; reply preview</string>
     <string name="notify_on">Notifications: on</string>
     <string name="notify_connecting">Notifications: connecting…</string>
     <string name="notify_retry">Notifications: reconnecting…</string>

@@ -82,7 +82,8 @@
     <string name="notify_question">追加の質問があります</string>
     <string name="notify_approval">承認を待っています</string>
     <string name="notify_test">テスト通知です</string>
-    <string name="notify_info">PC の会話も含め、追加質問・承認待ち・完了・失敗を通知します。通知を許可するとログイン状態を暗号化して保存し、受信中の通知が常駐します。本文は表示しません。</string>
+    <string name="notify_info">PC の会話も含め、追加質問・承認待ち・完了・失敗を通知します。ロック解除時はチャットルーム名と返信内容のプレビューを表示し、ロック画面では種別のみを表示します。</string>
+    <string name="notify_preview_toggle">通知にルーム名と返信内容を表示</string>
     <string name="notify_on">通知：受信中</string>
     <string name="notify_connecting">通知：接続中…</string>
     <string name="notify_retry">通知：再接続中…</string>
