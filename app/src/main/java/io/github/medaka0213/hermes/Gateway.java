@@ -201,7 +201,8 @@ final class Gateway {
                 || "projects.set_active".equals(method) || "model.options".equals(method)
                 || "config.get".equals(method) || "config.set".equals(method)
                 || "image.attach_bytes".equals(method) || "image.detach".equals(method)
-                || "session.interrupt".equals(method) || "session.cwd.set".equals(method);
+                || "session.interrupt".equals(method) || "session.steer".equals(method)
+                || "session.cwd.set".equals(method);
         ui.postDelayed(() -> {
             Consumer<JSONObject> expired = pending.remove(id);
             if (expired == null) return;

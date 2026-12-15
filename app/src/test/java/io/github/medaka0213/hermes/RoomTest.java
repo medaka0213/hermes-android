@@ -45,7 +45,9 @@ public class RoomTest {
             Room room = new Room(a, recorder, () -> {}, snapshot().put("running", true), "Chat");
             EditText draft = a.findViewById(R.id.draft);
             assertTrue(draft.isEnabled());
-            assertFalse(a.findViewById(R.id.send).isEnabled());
+            // While running with an empty draft, the primary button morphs into Stop.
+            assertTrue(a.findViewById(R.id.send).isEnabled());
+            assertEquals(a.getString(R.string.stop_symbol), ((TextView)a.findViewById(R.id.send)).getText().toString());
             String message = "Later,\ncheck this too.";
             draft.setText(message);
 
@@ -201,7 +203,8 @@ public class RoomTest {
             calls.get(3).done().accept(page);
             assertEquals(4, calls.size());
             assertTrue(room.attached());
-            assertFalse(a.findViewById(R.id.send).isEnabled());
+            assertTrue(a.findViewById(R.id.send).isEnabled());
+            assertEquals(a.getString(R.string.stop_symbol), ((TextView)a.findViewById(R.id.send)).getText().toString());
             assertEquals(a.getString(R.string.active), ((TextView)a.findViewById(R.id.status)).getText().toString());
         }
     }
@@ -341,6 +344,8 @@ public class RoomTest {
             new Room(a, recorder, () -> {}, data, "test");
             assertFalse(a.findViewById(R.id.review).isShown());
             assertFalse(a.findViewById(R.id.send).isEnabled());
+            assertTrue("Compact stop stays available while waiting on approval", a.findViewById(R.id.stop_compact).isShown());
+            assertTrue(a.findViewById(R.id.stop_compact).isEnabled());
             assertTrue(calls.isEmpty());
         }
     }
@@ -438,18 +443,70 @@ public class RoomTest {
         try (var screen = ChatTest.open("https://home.example.org")) {
             ChatActivity a = screen.get();
             new Room(a, recorder, () -> {}, snapshot().put("running", true), "Chat");
-            android.view.View stop = a.findViewById(R.id.stop);
-            assertTrue(stop.isShown());
-            assertTrue(stop.isEnabled());
-            stop.performClick();
+            TextView send = a.findViewById(R.id.send);
+            assertTrue(send.isShown());
+            assertTrue(send.isEnabled());
+            assertEquals(a.getString(R.string.stop_symbol), send.getText().toString());
+            send.performClick();
             assertEquals("session.interrupt", calls.get(0).method());
             assertEquals("A", calls.get(0).params().getString("session_id"));
-            assertFalse(stop.isEnabled());
+            assertFalse(send.isEnabled());
+            assertEquals(a.getString(R.string.stopping), send.getText().toString());
             assertEquals(a.getString(R.string.tel_stopping), ((TextView)a.findViewById(R.id.task_state)).getText().toString());
             calls.get(0).done().accept(fields("status", "interrupted", "interrupted", true));
             assertEquals("session.resume", calls.get(1).method());
             calls.get(1).done().accept(snapshot().put("running", false));
-            assertFalse(stop.isShown());
+            assertEquals(a.getString(R.string.send), send.getText().toString());
+            assertTrue(send.isEnabled());
+        }
+    }
+
+    @Test public void busyComposerSupportsSteerQueueCompactStopAndControlsToggle() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject snap = snapshot().put("running", true).put("execution_generation", 7)
+                    .put("info", fields("model", "anthropic/claude-sonnet-4-6", "reasoning_effort", "high", "cwd", "/work/app"));
+            Room room = new Room(a, recorder, () -> {}, snap, "Chat");
+            EditText draft = a.findViewById(R.id.draft);
+            TextView send = a.findViewById(R.id.send);
+            android.view.View queueBtn = a.findViewById(R.id.queue_btn);
+            android.view.View stopCompact = a.findViewById(R.id.stop_compact);
+            assertEquals(a.getString(R.string.stop_symbol), send.getText().toString());
+            assertFalse(queueBtn.isShown());
+            assertFalse(stopCompact.isShown());
+
+            // Typing while running switches primary button to Steer and reveals Queue + Compact Stop
+            draft.setText("Focus on tests first");
+            assertEquals(a.getString(R.string.steer), send.getText().toString());
+            assertTrue(send.isEnabled());
+            assertTrue(queueBtn.isShown());
+            assertTrue(stopCompact.isShown());
+
+            send.performClick();
+            assertEquals("session.steer", calls.get(0).method());
+            assertEquals("A", calls.get(0).params().getString("session_id"));
+            assertEquals(7, calls.get(0).params().getInt("execution_generation"));
+            assertEquals("Focus on tests first", calls.get(0).params().getString("text"));
+            assertFalse("Cannot leave while steer is in flight", room.leave());
+            calls.get(0).done().accept(fields("status", "queued", "text", "Focus on tests first"));
+            assertEquals("", draft.getText().toString());
+            assertEquals(a.getString(R.string.stop_symbol), send.getText().toString());
+
+            // Typing again and tapping Queue submits queued prompt and updates queue banner
+            draft.setText("Then update README");
+            queueBtn.performClick();
+            assertEquals("prompt.submit", calls.get(1).method());
+            assertTrue(calls.get(1).params().optBoolean("queued"));
+            calls.get(1).done().accept(fields("admission_id", "q1", "status", "queued"));
+            assertTrue(a.findViewById(R.id.queue_banner).isShown());
+            assertTrue(((TextView)a.findViewById(R.id.queue_banner)).getText().toString().contains("1"));
+
+            // Compact controls toggle opens and closes the collapsible strip
+            assertFalse(a.findViewById(R.id.controls_strip).isShown());
+            a.findViewById(R.id.controls_toggle).performClick();
+            assertTrue(a.findViewById(R.id.controls_strip).isShown());
+            a.findViewById(R.id.controls_toggle).performClick();
+            assertFalse(a.findViewById(R.id.controls_strip).isShown());
         }
     }
 

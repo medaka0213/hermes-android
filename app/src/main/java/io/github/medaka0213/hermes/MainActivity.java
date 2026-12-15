@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     private Button connect, change, help;
     private boolean editing;
     private String saved;
+    private String pendingShare = "";
     Function<String, Webapp.Result> discovery = Webapp::check;
     private Future<?> request;
     private int generation;
@@ -84,6 +85,40 @@ public final class MainActivity extends Activity {
             else visible(R.id.adb_hint, true);
         });
         show(saved.isEmpty());
+        if (state != null) pendingShare = state.getString("pendingShare", "");
+        captureShare(getIntent());
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("pendingShare", pendingShare);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureShare(intent);
+    }
+
+    private void captureShare(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        String type = intent.getType();
+        if (type == null || !type.startsWith("text/")) return;
+        CharSequence rawBody = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        CharSequence rawSubject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
+        String body = rawBody == null ? null : rawBody.toString();
+        String subject = rawSubject == null ? null : rawSubject.toString();
+        StringBuilder sb = new StringBuilder();
+        if (subject != null && !subject.trim().isEmpty() && (body == null || !body.contains(subject.trim()))) {
+            sb.append(subject.trim()).append('\n');
+        }
+        if (body != null && !body.trim().isEmpty()) sb.append(body.trim());
+        String text = sb.toString().trim();
+        if (text.isEmpty()) return;
+        if (text.length() > 8000) text = text.substring(0, 8000);
+        pendingShare = text;
+        intent.setAction(null);
+        if (!saved.isEmpty() && !editing) openWebapp(saved);
     }
 
     private boolean paired() { return new File(getFilesDir(), "channel.json").isFile(); }
@@ -239,7 +274,12 @@ public final class MainActivity extends Activity {
             return;
         }
         if (!origin.equals(saved)) ((TrialApp)getApplication()).signOut();
-        startActivity(new Intent(this, ChatActivity.class).putExtra(SERVER, origin));
+        Intent chat = new Intent(this, ChatActivity.class).putExtra(SERVER, origin);
+        if (!pendingShare.isEmpty()) {
+            chat.putExtra("shared_text", pendingShare);
+            pendingShare = "";
+        }
+        startActivity(chat);
         prefs.edit().putString(SERVER, origin).apply();
         saved = origin;
         show(false);
