@@ -337,8 +337,11 @@ final class MarkdownRenderer {
         scroll.setTag("gfm_table");
         scroll.setHorizontalScrollBarEnabled(true);
         scroll.setBackgroundResource(R.drawable.msg_card);
+        // A narrow table still spans its card, so the header and row shading reach both edges.
+        scroll.setFillViewport(true);
 
         TableLayout layout = new TableLayout(ctx);
+        layout.setStretchAllColumns(true);
         layout.setPadding(Math.round(1 * d), Math.round(1 * d), Math.round(1 * d), Math.round(1 * d));
 
         TableRow headRow = new TableRow(ctx);
