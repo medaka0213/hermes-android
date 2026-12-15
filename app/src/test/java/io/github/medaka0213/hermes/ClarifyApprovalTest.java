@@ -104,6 +104,21 @@ public class ClarifyApprovalTest {
         }
     }
 
+    @Test public void clippedCommandOpensTheFullReviewInsteadOfApproving() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject p = fields("kind", "approval", "prompt_id", "L1", "execution_generation", 2,
+                    "command", "echo 1\necho 2\necho 3\necho 4\necho 5\necho 6\necho 7\necho 8\nrm -rf build",
+                    "choices", new JSONArray().put("once").put("deny"));
+            new Room(a, recorder, () -> {}, baseSnap().put("prompts", new JSONArray().put(p)), "Chat");
+
+            a.findViewById(R.id.approval_once).performClick();
+            assertTrue(calls.isEmpty());
+            var review = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(org.robolectric.Shadows.shadowOf(review).getMessage().toString().contains("rm -rf build"));
+        }
+    }
+
     @Test public void renderableEditDiffApprovalIsReviewableInline() throws Exception {
         try (var screen = ChatTest.open("https://home.example.org")) {
             ChatActivity a = screen.get();

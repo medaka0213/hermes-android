@@ -178,7 +178,10 @@ final class Room {
         });
         reviewButton = activity.findViewById(R.id.review);
         reviewButton.setOnClickListener(v -> review());
-        if (approvalOnce != null) approvalOnce.setOnClickListener(v -> decide(approval, "once", null));
+        if (approvalOnce != null) approvalOnce.setOnClickListener(v -> {
+            if (approvalPreviewClipped()) review();
+            else decide(approval, "once", null);
+        });
         if (approvalDeny != null) approvalDeny.setOnClickListener(v -> decide(approval, "deny", null));
         if (approvalMore != null) approvalMore.setOnClickListener(v -> showApprovalMore());
         if (clarifyMultiSend != null) clarifyMultiSend.setOnClickListener(v -> {
@@ -506,7 +509,6 @@ final class Room {
         long oldGeneration = generation;
         prompt = "";
         clarifyPrompt = null;
-        clarifySelected.clear();
         closeReview();
         approval = null;
         approvalQueueTotal = 0;
@@ -932,17 +934,25 @@ final class Room {
         JSONObject current = approval;
         if (current == null || !reviewButton.isEnabled() || left) return;
         closeReview();
-        String targetDetail = current.has("edit")
-                ? renderEditDiff(current.optJSONObject("edit"))
-                : text(current, "command");
         review = new android.app.AlertDialog.Builder(activity).setTitle(R.string.review)
                 .setMessage(activity.getString(R.string.review_details, activity.server(), location,
-                        text(current, "description"), targetDetail))
+                        text(current, "description"), approvalDetail(current)))
                 .setPositiveButton(R.string.allow_once, (dialog, which) -> decide(current, "once", null))
                 .setNegativeButton(R.string.deny, (dialog, which) -> decide(current, "deny", null))
                 .setNeutralButton(android.R.string.cancel, null).create();
         review.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         review.show();
+    }
+
+    /** The command or edit a decision applies to, in full. */
+    private static String approvalDetail(JSONObject q) {
+        return q.has("edit") ? renderEditDiff(q.optJSONObject("edit")) : text(q, "command");
+    }
+
+    private boolean approvalPreviewClipped() {
+        if (approvalCode == null) return false;
+        int shown = approvalCode.getMaxLines();
+        return approvalCode.getText().toString().split("\n", -1).length > shown || approvalCode.getLineCount() > shown;
     }
 
     private void showApprovalMore() {
@@ -981,7 +991,7 @@ final class Room {
         closeReview();
         review = new android.app.AlertDialog.Builder(activity)
                 .setTitle(R.string.approval_confirm_scope)
-                .setMessage(scopeLabel + "\n\n" + text(current, "command"))
+                .setMessage(scopeLabel + "\n\n" + approvalDetail(current))
                 .setPositiveButton(scopeLabel, (d, w) -> decide(current, scope, null))
                 .setNegativeButton(android.R.string.cancel, null).create();
         review.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
@@ -1038,7 +1048,6 @@ final class Room {
             submitting = false;
             String state = text(result, "status");
             if ("resolved".equals(state)) {
-                draft.setText("");
                 clarifySelected.clear();
                 running = true;
             }
