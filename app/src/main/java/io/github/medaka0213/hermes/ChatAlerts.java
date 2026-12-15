@@ -92,15 +92,17 @@ final class ChatAlerts {
                 yield cleanPreview(q, PREVIEW_MAX);
             }
             case "approval.request" -> {
-                String desc = text(payload, "description");
-                String cmd = text(payload, "command");
+                String desc = cleanPreview(text(payload, "description"), PREVIEW_MAX);
+                String cmd = text(payload, "command").replace("\r\n", "\n").replace('\r', '\n').trim();
                 StringBuilder sb = new StringBuilder();
                 if (!desc.isEmpty()) sb.append(desc);
                 if (!cmd.isEmpty()) {
                     if (sb.length() > 0) sb.append("\n");
                     sb.append("$ ").append(cmd);
                 }
-                yield cleanPreview(sb.toString(), PREVIEW_MAX);
+                String out = sb.toString().trim();
+                if (out.length() > PREVIEW_MAX) out = out.substring(0, PREVIEW_MAX - 1).trim() + "…";
+                yield out;
             }
             default -> "";
         };

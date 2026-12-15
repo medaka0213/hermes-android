@@ -188,4 +188,10 @@ public class AlertTest {
             assertNotNull(after.contentIntent);
         }
     }
+
+    @Test public void approvalCommandPreviewPreservesLiteralSymbols() {
+        String preview = ChatAlerts.extractPreview("approval.request",
+                fields("description", "**Delete** old backup", "command", "rm -rf cache__backup `tmp`"));
+        assertEquals("Delete old backup\n$ rm -rf cache__backup `tmp`", preview);
+    }
 }

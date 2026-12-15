@@ -253,12 +253,19 @@ final class WatchFeed {
         String type = text(event, "type");
         if ("sessions.changed".equals(type)) { changes(event.optJSONObject("payload")); return; }
         String id = text(event, "session_id");
+        Subscription sub = attached.get(id);
         if ("session.info".equals(type) && !id.isEmpty()) {
             String t = text(event.optJSONObject("payload"), "title");
-            if (!t.isEmpty()) onTitle.accept(id, t);
+            if (t.isEmpty()) return;
+            if (sub == null) { onTitle.accept(id, t); return; }
+            if (sub.token.isEmpty()) { sub.early.add(event); return; }
+            if (sub.covers(event)) return;
+            long seq = event.optLong("seq", -1);
+            String epoch = text(event, "replay_epoch");
+            if (seq >= 0) { sub.sequence = seq; sub.epoch = epoch; }
+            onTitle.accept(id, t);
             return;
         }
-        Subscription sub = attached.get(id);
         if (sub == null) return;
         // Overflow already retired the server subscription. Only resume can restore it.
         if ("session.replay_gap".equals(type)) {

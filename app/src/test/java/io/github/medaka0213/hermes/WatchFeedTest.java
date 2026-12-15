@@ -420,4 +420,22 @@ public class WatchFeedTest {
                 fields("session_id", "pc", "title", "", "preview", "First line snippet", "message_count", 1, "running", false))));
         assertEquals("Real Room Title", titles.get("pc"));
     }
+
+    @Test public void resumeSnapshotDoesNotRevertNewerEarlySessionInfoTitle() throws Exception {
+        WatchFeed feed = feed();
+        var titles = new java.util.HashMap<String, String>();
+        feed.onTitle = titles::put;
+        feed.refresh();
+        answer("session.list", page(true, 1));
+        // Stale covered seq 10 and newer uncovered seq 11 arrive before session.resume replies.
+        feed.event(fields("type", "session.info", "session_id", "pc", "seq", 10, "replay_epoch", "E",
+                "payload", fields("title", "Old Covered Title")));
+        feed.event(fields("type", "session.info", "session_id", "pc", "seq", 11, "replay_epoch", "E",
+                "payload", fields("title", "Newest Live Title")));
+        answer("session.resume", running("s1", 10, null).put("title", "Snapshot Title"));
+        assertEquals("Newest Live Title", titles.get("pc"));
+        // Unsubscribed session title updates still apply directly.
+        feed.event(fields("type", "session.info", "session_id", "other", "payload", fields("title", "Other Room")));
+        assertEquals("Other Room", titles.get("other"));
+    }
 }
