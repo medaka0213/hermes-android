@@ -1,0 +1,461 @@
+package io.github.medaka0213.hermes;
+
+import android.content.Context;
+import android.graphics.Typeface;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import static io.github.medaka0213.hermes.ChatActivity.text;
+
+/** Structured per-turn and live agent activity: thinking, tool calls, subagents, changed files, and todos. */
+final class TurnWork {
+    enum StepState { RUNNING, DONE, ERROR }
+
+    static final class ToolStep {
+        final String id;
+        final String name;
+        String argsSummary = "";
+        String outputSummary = "";
+        String progress = "";
+        double durationS = -1;
+        StepState state = StepState.RUNNING;
+
+        ToolStep(String id, String name) {
+            this.id = id == null ? "" : id;
+            this.name = name == null || name.isEmpty() ? "tool" : name;
+        }
+    }
+
+    static final class SubagentStep {
+        final String id;
+        String label;
+        String detail = "";
+        StepState state = StepState.RUNNING;
+
+        SubagentStep(String id, String label) {
+            this.id = id == null ? "" : id;
+            this.label = label == null || label.isEmpty() ? "subagent" : label;
+        }
+    }
+
+    record TodoItem(String text, boolean done, boolean inProgress) {}
+
+    private final StringBuilder thinking = new StringBuilder();
+    final List<ToolStep> tools = new ArrayList<>();
+    final List<SubagentStep> subagents = new ArrayList<>();
+    final Set<String> changedFiles = new LinkedHashSet<>();
+
+    void clear() {
+        thinking.setLength(0);
+        tools.clear();
+        subagents.clear();
+        changedFiles.clear();
+    }
+
+    boolean isEmpty() {
+        return thinking.length() == 0 && tools.isEmpty() && subagents.isEmpty() && changedFiles.isEmpty();
+    }
+
+    String thinkingText() { return thinking.toString().trim(); }
+
+    void appendThinking(String delta) {
+        if (delta == null || delta.isEmpty() || thinking.length() > 16000) return;
+        thinking.append(delta);
+    }
+
+    void onToolStart(JSONObject payload) {
+        if (payload == null) return;
+        String id = text(payload, "tool_id");
+        if (id.isEmpty()) id = text(payload, "id");
+        String name = text(payload, "name");
+        if (name.isEmpty()) name = text(payload, "tool_name");
+        if (name.isEmpty()) return;
+        ToolStep step = findOrAddTool(id, name);
+        step.state = StepState.RUNNING;
+        String preview = text(payload, "preview");
+        if (preview.isEmpty()) preview = text(payload, "context");
+        if (preview.isEmpty()) preview = text(payload, "args_text");
+        JSONObject args = payload.optJSONObject("args");
+        if (preview.isEmpty() && args != null) preview = summarizeArgs(args);
+        if (!preview.isEmpty()) step.argsSummary = clip(preview, 140);
+        String changed = extractChangedPath(name, args, null);
+        if (!changed.isEmpty()) changedFiles.add(changed);
+    }
+
+    void onToolProgress(JSONObject payload) {
+        if (payload == null) return;
+        String id = text(payload, "tool_id");
+        String name = text(payload, "name");
+        ToolStep step = findOrAddTool(id, name);
+        String msg = text(payload, "message");
+        if (!msg.isEmpty()) step.progress = clip(msg, 120);
+        else if (payload.has("percent")) step.progress = Math.round(payload.optDouble("percent", 0)) + "%";
+    }
+
+    void onToolComplete(JSONObject payload) {
+        if (payload == null) return;
+        String id = text(payload, "tool_id");
+        if (id.isEmpty()) id = text(payload, "id");
+        String name = text(payload, "name");
+        if (name.isEmpty()) name = text(payload, "tool_name");
+        if (name.isEmpty() && id.isEmpty()) return;
+        ToolStep step = findOrAddTool(id, name);
+        boolean errored = payload.optBoolean("is_error") || payload.optBoolean("error")
+                || "error".equalsIgnoreCase(text(payload, "status"))
+                || "failed".equalsIgnoreCase(text(payload, "status"));
+        step.state = errored ? StepState.ERROR : StepState.DONE;
+        step.progress = "";
+        if (payload.has("duration_s") && !payload.isNull("duration_s")) {
+            step.durationS = payload.optDouble("duration_s", -1);
+        }
+        String sum = text(payload, "summary");
+        if (sum.isEmpty()) sum = text(payload, "result_text");
+        if (sum.isEmpty()) sum = text(payload, "text");
+        if (!sum.isEmpty()) step.outputSummary = clip(sum, 220);
+        JSONObject args = payload.optJSONObject("args");
+        if (step.argsSummary.isEmpty() && args != null) step.argsSummary = clip(summarizeArgs(args), 140);
+        String changed = extractChangedPath(step.name, args, text(payload, "inline_diff"));
+        if (!changed.isEmpty()) changedFiles.add(changed);
+    }
+
+    void onSubagentEvent(String type, JSONObject payload) {
+        if (payload == null) return;
+        String id = text(payload, "subagent_id");
+        if (id.isEmpty()) id = text(payload, "id");
+        if (id.isEmpty()) id = text(payload, "task_id");
+        String label = text(payload, "goal");
+        if (label.isEmpty()) label = text(payload, "name");
+        if (label.isEmpty()) label = text(payload, "role");
+        SubagentStep step = null;
+        for (SubagentStep s : subagents) {
+            if (!id.isEmpty() && id.equals(s.id)) { step = s; break; }
+        }
+        if (step == null) {
+            step = new SubagentStep(id, label.isEmpty() ? "Subagent" : clip(label, 60));
+            subagents.add(step);
+        } else if (!label.isEmpty()) {
+            step.label = clip(label, 60);
+        }
+        switch (type) {
+            case "subagent.complete" -> {
+                step.state = payload.optBoolean("failed") || "failed".equals(text(payload, "status"))
+                        ? StepState.ERROR : StepState.DONE;
+                String sum = text(payload, "summary");
+                if (!sum.isEmpty()) step.detail = clip(sum, 120);
+            }
+            case "subagent.tool" -> {
+                String tn = text(payload, "tool");
+                if (tn.isEmpty()) tn = text(payload, "name");
+                if (!tn.isEmpty()) step.detail = tn;
+            }
+            case "subagent.progress", "subagent.thinking" -> {
+                String msg = text(payload, "message");
+                if (msg.isEmpty()) msg = text(payload, "text");
+                if (!msg.isEmpty()) step.detail = clip(msg, 100);
+            }
+            default -> step.state = StepState.RUNNING;
+        }
+    }
+
+    void addHistoricalToolRow(JSONObject row) {
+        if (row == null) return;
+        String name = text(row, "name");
+        if (name.isEmpty()) name = text(row, "tool_name");
+        if (name.isEmpty()) return;
+        ToolStep step = new ToolStep(text(row, "tool_call_id"), name);
+        step.state = row.optBoolean("is_error") || "error".equals(text(row, "status"))
+                ? StepState.ERROR : StepState.DONE;
+        String content = Room.extractBody(row);
+        if (!content.isEmpty()) step.outputSummary = clip(content, 200);
+        JSONObject args = row.optJSONObject("args");
+        if (args == null) args = row.optJSONObject("arguments");
+        if (args != null) step.argsSummary = clip(summarizeArgs(args), 140);
+        String changed = extractChangedPath(name, args, text(row, "inline_diff"));
+        if (!changed.isEmpty()) changedFiles.add(changed);
+        tools.add(step);
+    }
+
+    void addAssistantMetadata(JSONObject row) {
+        if (row == null) return;
+        String reasoning = text(row, "reasoning");
+        if (reasoning.isEmpty()) reasoning = text(row, "thinking");
+        if (!reasoning.isEmpty()) appendThinking(reasoning);
+        JSONArray calls = row.optJSONArray("tool_calls");
+        if (calls != null) {
+            for (int i = 0; i < calls.length(); i++) {
+                JSONObject c = calls.optJSONObject(i);
+                if (c == null) continue;
+                JSONObject fn = c.optJSONObject("function");
+                String name = fn != null ? text(fn, "name") : text(c, "name");
+                if (name.isEmpty()) continue;
+                ToolStep step = findOrAddTool(text(c, "id"), name);
+                step.state = StepState.DONE;
+                if (fn != null) {
+                    String rawArgs = text(fn, "arguments");
+                    if (!rawArgs.isEmpty() && step.argsSummary.isEmpty()) {
+                        try {
+                            JSONObject parsed = new JSONObject(rawArgs);
+                            step.argsSummary = clip(summarizeArgs(parsed), 140);
+                            String changed = extractChangedPath(name, parsed, null);
+                            if (!changed.isEmpty()) changedFiles.add(changed);
+                        } catch (org.json.JSONException ignored) {
+                            step.argsSummary = clip(rawArgs, 140);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static List<TodoItem> parseTodos(JSONArray arr) {
+        List<TodoItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject item = arr.optJSONObject(i);
+            if (item == null) continue;
+            String label = text(item, "content");
+            if (label.isEmpty()) label = text(item, "title");
+            if (label.isEmpty()) label = text(item, "text");
+            if (label.isEmpty()) continue;
+            String st = text(item, "status").toLowerCase(Locale.ROOT);
+            boolean done = "completed".equals(st) || "done".equals(st) || item.optBoolean("done");
+            boolean active = "in_progress".equals(st) || "running".equals(st);
+            out.add(new TodoItem(label, done, active));
+        }
+        return out;
+    }
+
+    static String extractChangedPath(String toolName, JSONObject args, String inlineDiff) {
+        String lower = toolName == null ? "" : toolName.toLowerCase(Locale.ROOT);
+        boolean editTool = lower.contains("write") || lower.contains("edit") || lower.contains("patch")
+                || lower.contains("create_file") || lower.contains("delete_file") || lower.contains("replace");
+        if (editTool && args != null) {
+            for (String key : new String[]{"path", "file_path", "target_file", "filename"}) {
+                String p = text(args, key);
+                if (!p.isEmpty()) return p;
+            }
+        }
+        if (inlineDiff != null && !inlineDiff.isEmpty()) {
+            for (String line : inlineDiff.split("\n")) {
+                if (line.startsWith("+++ b/")) return line.substring(6).trim();
+                if (line.startsWith("+++ ") && !line.contains("/dev/null")) return line.substring(4).trim();
+            }
+        }
+        return "";
+    }
+
+    private ToolStep findOrAddTool(String id, String name) {
+        if (id != null && !id.isEmpty()) {
+            for (ToolStep s : tools) {
+                if (id.equals(s.id)) return s;
+            }
+        } else if (name != null && !name.isEmpty()) {
+            for (int i = tools.size() - 1; i >= 0; i--) {
+                ToolStep s = tools.get(i);
+                if (s.state == StepState.RUNNING && name.equals(s.name)) return s;
+            }
+        }
+        ToolStep created = new ToolStep(id, name);
+        tools.add(created);
+        return created;
+    }
+
+    private static String summarizeArgs(JSONObject args) {
+        for (String key : new String[]{"command", "path", "file_path", "query", "pattern", "url", "goal"}) {
+            String v = text(args, key);
+            if (!v.isEmpty()) return v;
+        }
+        var keys = args.keys();
+        if (keys.hasNext()) {
+            String k = keys.next();
+            Object v = args.opt(k);
+            return k + "=" + (v == null ? "" : v.toString());
+        }
+        return "";
+    }
+
+    private static String clip(String s, int max) {
+        if (s == null) return "";
+        String clean = s.replace('\n', ' ').replace('\r', ' ').trim();
+        return clean.length() <= max ? clean : clean.substring(0, Math.max(0, max - 1)) + "…";
+    }
+
+    String summaryLine(Context ctx, boolean live) {
+        List<String> parts = new ArrayList<>();
+        if (live) {
+            ToolStep active = null;
+            int doneCount = 0;
+            for (ToolStep s : tools) {
+                if (s.state == StepState.RUNNING) active = s;
+                else doneCount++;
+            }
+            if (active != null) {
+                String label = ctx.getString(R.string.work_running_tool, active.name);
+                if (!active.progress.isEmpty()) label += " (" + active.progress + ")";
+                parts.add(label);
+                if (doneCount > 0) parts.add(ctx.getString(R.string.work_done_count, doneCount));
+            } else if (!tools.isEmpty()) {
+                parts.add(ctx.getString(R.string.work_tools_count, tools.size()));
+            }
+            if (!subagents.isEmpty()) parts.add(ctx.getString(R.string.work_subagents_count, subagents.size()));
+            if (thinking.length() > 0 && active == null) parts.add(ctx.getString(R.string.work_thinking));
+        } else {
+            if (thinking.length() > 0) parts.add(ctx.getString(R.string.work_thought));
+            if (!tools.isEmpty()) parts.add(ctx.getString(R.string.work_tools_count, tools.size()));
+            if (!changedFiles.isEmpty()) parts.add(ctx.getString(R.string.work_files_count, changedFiles.size()));
+            if (!subagents.isEmpty()) parts.add(ctx.getString(R.string.work_subagents_count, subagents.size()));
+        }
+        return String.join(" · ", parts);
+    }
+
+    View buildView(Context ctx, boolean live, boolean expanded, Runnable onToggle) {
+        float d = ctx.getResources().getDisplayMetrics().density;
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.module_header);
+        card.setTag(live ? "live_work_fold" : "turn_work_fold");
+
+        LinearLayout header = new LinearLayout(ctx);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(Math.round(44 * d));
+        header.setPadding(Math.round(10 * d), Math.round(6 * d), Math.round(10 * d), Math.round(6 * d));
+        header.setClickable(true);
+        header.setFocusable(true);
+        header.setTag("work_fold_toggle");
+        header.setOnClickListener(v -> onToggle.run());
+
+        boolean hasError = false;
+        boolean hasRunning = false;
+        for (ToolStep s : tools) {
+            if (s.state == StepState.ERROR) hasError = true;
+            if (s.state == StepState.RUNNING) hasRunning = true;
+        }
+        for (SubagentStep s : subagents) {
+            if (s.state == StepState.ERROR) hasError = true;
+            if (s.state == StepState.RUNNING) hasRunning = true;
+        }
+        View dot = new View(ctx);
+        dot.setBackgroundResource(hasError ? R.drawable.led_signal
+                : (live || hasRunning) ? R.drawable.led_green : R.drawable.led_muted);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(Math.round(7 * d), Math.round(7 * d));
+        dotLp.rightMargin = Math.round(7 * d);
+        header.addView(dot, dotLp);
+
+        TextView summary = new TextView(ctx);
+        summary.setTag("work_fold_summary");
+        summary.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        summary.setTextSize(11.5f);
+        summary.setTextColor(ctx.getColor(R.color.ink_primary));
+        summary.setMaxLines(1);
+        summary.setEllipsize(TextUtils.TruncateAt.END);
+        summary.setText(summaryLine(ctx, live));
+        header.addView(summary, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView chevron = new TextView(ctx);
+        chevron.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        chevron.setTextSize(11);
+        chevron.setTextColor(ctx.getColor(R.color.ink_secondary));
+        chevron.setText(expanded ? "▴" : "▾");
+        chevron.setPadding(Math.round(8 * d), 0, 0, 0);
+        header.addView(chevron);
+        card.addView(header);
+
+        if (expanded) {
+            View div = new View(ctx);
+            div.setBackgroundColor(ctx.getColor(R.color.grid_hairline));
+            card.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(1 * d)));
+
+            LinearLayout body = new LinearLayout(ctx);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setTag("work_fold_body");
+            body.setPadding(Math.round(10 * d), Math.round(8 * d), Math.round(10 * d), Math.round(8 * d));
+
+            String thought = thinkingText();
+            if (!thought.isEmpty()) {
+                TextView tTag = sectionTag(ctx, "THINKING", d);
+                body.addView(tTag);
+                TextView tBody = new TextView(ctx);
+                tBody.setTextSize(12.5f);
+                tBody.setTextColor(ctx.getColor(R.color.ink_secondary));
+                tBody.setText(thought.length() > 2500 ? thought.substring(0, 2499) + "…" : thought);
+                tBody.setPadding(0, Math.round(2 * d), 0, Math.round(6 * d));
+                body.addView(tBody);
+            }
+
+            if (!tools.isEmpty()) {
+                body.addView(sectionTag(ctx, "TOOLS", d));
+                for (ToolStep s : tools) {
+                    TextView row = new TextView(ctx);
+                    row.setTypeface(Typeface.MONOSPACE);
+                    row.setTextSize(11.5f);
+                    int col = s.state == StepState.ERROR ? ctx.getColor(R.color.signal_vermilion_dark)
+                            : s.state == StepState.RUNNING ? ctx.getColor(R.color.led_green)
+                            : ctx.getColor(R.color.ink_primary);
+                    row.setTextColor(col);
+                    String glyph = s.state == StepState.ERROR ? "✗" : s.state == StepState.RUNNING ? "◌" : "✓";
+                    StringBuilder line = new StringBuilder(glyph).append(' ').append(s.name);
+                    if (s.durationS >= 0) line.append(String.format(Locale.US, " (%.1fs)", s.durationS));
+                    if (!s.argsSummary.isEmpty()) line.append(" — ").append(s.argsSummary);
+                    if (!s.progress.isEmpty()) line.append(" [").append(s.progress).append(']');
+                    if (!s.outputSummary.isEmpty()) line.append("\n   → ").append(s.outputSummary);
+                    row.setText(line.toString());
+                    row.setPadding(0, Math.round(2 * d), 0, Math.round(3 * d));
+                    body.addView(row);
+                }
+            }
+
+            if (!subagents.isEmpty()) {
+                body.addView(sectionTag(ctx, "SUBAGENTS", d));
+                for (SubagentStep s : subagents) {
+                    TextView row = new TextView(ctx);
+                    row.setTypeface(Typeface.MONOSPACE);
+                    row.setTextSize(11.5f);
+                    row.setTextColor(ctx.getColor(R.color.ink_primary));
+                    String glyph = s.state == StepState.ERROR ? "✗" : s.state == StepState.RUNNING ? "◌" : "✓";
+                    String line = glyph + " " + s.label + (s.detail.isEmpty() ? "" : " · " + s.detail);
+                    row.setText(line);
+                    row.setPadding(0, Math.round(2 * d), 0, Math.round(3 * d));
+                    body.addView(row);
+                }
+            }
+
+            if (!changedFiles.isEmpty()) {
+                body.addView(sectionTag(ctx, "CHANGED FILES", d));
+                for (String f : changedFiles) {
+                    TextView row = new TextView(ctx);
+                    row.setTag("changed_file_row");
+                    row.setTypeface(Typeface.MONOSPACE);
+                    row.setTextSize(11.5f);
+                    row.setTextColor(ctx.getColor(R.color.signal_vermilion_dark));
+                    row.setText("• " + f);
+                    row.setPadding(0, Math.round(1 * d), 0, Math.round(2 * d));
+                    body.addView(row);
+                }
+            }
+            card.addView(body);
+        }
+        return card;
+    }
+
+    private static TextView sectionTag(Context ctx, String label, float d) {
+        TextView tv = new TextView(ctx);
+        tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tv.setTextSize(10);
+        tv.setLetterSpacing(0.08f);
+        tv.setTextColor(ctx.getColor(R.color.ink_hint));
+        tv.setText(label);
+        tv.setPadding(0, Math.round(4 * d), 0, Math.round(2 * d));
+        return tv;
+    }
+}

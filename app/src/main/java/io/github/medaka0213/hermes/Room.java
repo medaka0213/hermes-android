@@ -38,7 +38,12 @@ final class Room {
     private final TextView modelBtn, effortBtn, cwdBtn, attachBtn;
     private final TextView controlsToggle, queueBanner, queueBtn, stopCompact;
     private final View controlsStrip, attachmentsBar, errorCard;
-    private final android.widget.LinearLayout attachmentsList;
+    private final android.widget.LinearLayout attachmentsList, liveWorkHost, todoHost;
+    private final TurnWork liveWork = new TurnWork();
+    private boolean liveWorkExpanded;
+    private List<TurnWork.TodoItem> todos = new ArrayList<>();
+    private boolean todoExpanded;
+    private final java.util.Set<Integer> expandedWork = new java.util.HashSet<>();
     private final TextView errorTitle, errorBody, errorSwitchModel, errorDetails, errorDismiss;
     private final Transcript transcript = new Transcript();
     private final StringBuilder stream = new StringBuilder();
@@ -124,6 +129,8 @@ final class Room {
         attachBtn = activity.findViewById(R.id.attach);
         attachmentsBar = activity.findViewById(R.id.attachments_bar);
         attachmentsList = activity.findViewById(R.id.attachments_list);
+        liveWorkHost = activity.findViewById(R.id.live_work_host);
+        todoHost = activity.findViewById(R.id.todo_host);
         errorCard = activity.findViewById(R.id.error_card);
         errorTitle = activity.findViewById(R.id.error_title);
         errorBody = activity.findViewById(R.id.error_body);
@@ -236,6 +243,12 @@ final class Room {
                 View anchor = messages.getChildAt(0);
                 int y = anchor == null ? 0 : anchor.getTop() - messages.getPaddingTop();
                 transcript.rows.addAll(0, visible);
+                if (!expandedWork.isEmpty() && !visible.isEmpty()) {
+                    var shifted = new java.util.HashSet<Integer>();
+                    for (int idx : expandedWork) shifted.add(idx + visible.size());
+                    expandedWork.clear();
+                    expandedWork.addAll(shifted);
+                }
                 transcript.notifyDataSetChanged();
                 if (anchor != null) messages.setSelectionFromTop(first + visible.size(), y);
                 controls(visible.isEmpty() && !cursor.isEmpty() ? R.string.tool_only_range : 0);
@@ -296,11 +309,18 @@ final class Room {
 
     private List<Message> renderRows(JSONArray rows) {
         List<Message> visible = new ArrayList<>();
+        TurnWork pendingWork = new TurnWork();
         if (rows != null) for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             String role = text(row, "role");
             String kind = text(row, "display_kind");
-            if ((!role.equals("user") && !role.equals("assistant") && !role.equals("error")) || "hidden".equals(kind)) continue;
+            if ("hidden".equals(kind)) continue;
+            if ("tool".equals(role)) {
+                pendingWork.addHistoricalToolRow(row);
+                continue;
+            }
+            if (!role.equals("user") && !role.equals("assistant") && !role.equals("error")) continue;
+            if (role.equals("assistant")) pendingWork.addAssistantMetadata(row);
             String body = extractBody(row);
             if (body.trim().isEmpty()) continue;
             int alert = 0;
@@ -309,7 +329,10 @@ final class Room {
                 else if ("interrupted".equals(kind) || "recovery".equals(kind)
                         || body.trim().startsWith("This turn did not complete.")) alert = 1;
             }
-            render(visible, role.equals("user"), body, alert);
+            TurnWork attachedWork = (!role.equals("user") && alert == 0 && !pendingWork.isEmpty()) ? pendingWork : null;
+            if (attachedWork != null) pendingWork = new TurnWork();
+            else if (role.equals("user")) pendingWork = new TurnWork();
+            render(visible, role.equals("user"), body, alert, attachedWork);
         }
         return visible;
     }
@@ -344,7 +367,18 @@ final class Room {
         running = snap.optBoolean("running") || queuedCount > 0;
         long snapGen = snap.optLong("execution_generation", -1);
         if (snapGen >= 0) turnGeneration = snapGen;
-        if (!running) { stopping = false; steering = false; }
+        if (!running) {
+            stopping = false;
+            steering = false;
+            liveWork.clear();
+            liveWorkExpanded = false;
+            renderLiveWork();
+        }
+        JSONObject todoState = snap.optJSONObject("todo_state");
+        if (todoState != null) {
+            todos = TurnWork.parseTodos(todoState.optJSONArray("todos"));
+            renderTodos();
+        }
         long snapSeq = snap.optLong("last_sequence", -1);
         boolean newerFailed = failed && errorEpoch.equals(epoch)
                 && failedSequence >= 0 && snapSeq >= 0 && snapSeq < failedSequence;
@@ -418,6 +452,7 @@ final class Room {
         for (Delta delta : refreshDeltas) stream.append(delta.text);
         refreshDeltas.clear();
         transcript.rows.clear();
+        expandedWork.clear();
         transcript.rows.addAll(visible);
         boolean staleAnswer = applySnapshotState(snap, true, true);
         transcript.notifyDataSetChanged();
@@ -1103,9 +1138,46 @@ final class Room {
                 turnError = null;
                 errorSequence = -2;
                 errorEpoch = "";
+                liveWork.clear();
+                liveWorkExpanded = false;
+                renderLiveWork();
                 closeErrorDialog();
                 // While loading, running still describes the previous turn, not the pending snapshot.
                 if (loading || queuedCount > 0 || (!running && !submitting)) sync();
+            }
+            case "thinking.delta" -> {
+                String delta = text(payload, "text");
+                if (delta.isEmpty()) delta = text(payload, "delta");
+                if (!delta.isEmpty()) {
+                    liveWork.appendThinking(delta);
+                    renderLiveWork();
+                }
+            }
+            case "tool.start" -> {
+                liveWork.onToolStart(payload);
+                renderLiveWork();
+            }
+            case "tool.progress" -> {
+                liveWork.onToolProgress(payload);
+                renderLiveWork();
+            }
+            case "tool.complete" -> {
+                liveWork.onToolComplete(payload);
+                if (payload != null && payload.optJSONArray("todos") != null) {
+                    todos = TurnWork.parseTodos(payload.optJSONArray("todos"));
+                    renderTodos();
+                }
+                renderLiveWork();
+            }
+            case "subagent.start", "subagent.tool", "subagent.progress", "subagent.thinking", "subagent.complete" -> {
+                liveWork.onSubagentEvent(type, payload);
+                renderLiveWork();
+            }
+            case "todo.updated" -> {
+                if (payload != null) {
+                    todos = TurnWork.parseTodos(payload.optJSONArray("todos"));
+                    renderTodos();
+                }
             }
             case "message.delta" -> {
                 String part = text(payload, "text");
@@ -1471,27 +1543,90 @@ final class Room {
         updateJumpBottom();
     }
 
-    private record Message(boolean mine, String body, boolean image, int alert) {}
-    private static void render(List<Message> rows, boolean mine, String body, int alert) {
-        if (mine || alert > 0) { rows.add(new Message(mine, body, false, alert)); return; }
+    private void renderLiveWork() {
+        if (liveWorkHost == null) return;
+        liveWorkHost.removeAllViews();
+        if (liveWork.isEmpty()) {
+            liveWorkHost.setVisibility(View.GONE);
+            return;
+        }
+        liveWorkHost.setVisibility(View.VISIBLE);
+        liveWorkHost.addView(liveWork.buildView(activity, true, liveWorkExpanded, () -> {
+            liveWorkExpanded = !liveWorkExpanded;
+            renderLiveWork();
+        }));
+    }
+
+    private void renderTodos() {
+        if (todoHost == null) return;
+        todoHost.removeAllViews();
+        if (todos.isEmpty()) {
+            todoHost.setVisibility(View.GONE);
+            return;
+        }
+        todoHost.setVisibility(View.VISIBLE);
+        float d = activity.getResources().getDisplayMetrics().density;
+        int done = 0;
+        for (TurnWork.TodoItem item : todos) if (item.done()) done++;
+        android.widget.LinearLayout card = new android.widget.LinearLayout(activity);
+        card.setOrientation(android.widget.LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.module_panel);
+        card.setTag("todo_card");
+
+        TextView head = new TextView(activity);
+        head.setTag("todo_toggle");
+        head.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+        head.setTextSize(11);
+        head.setTextColor(activity.getColor(R.color.ink_primary));
+        head.setBackgroundResource(R.drawable.module_header);
+        head.setPadding(Math.round(10 * d), Math.round(7 * d), Math.round(10 * d), Math.round(7 * d));
+        head.setMinHeight(Math.round(40 * d));
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setText(activity.getString(R.string.todo_summary, done, todos.size()) + (todoExpanded ? " ▴" : " ▾"));
+        head.setOnClickListener(v -> { todoExpanded = !todoExpanded; renderTodos(); });
+        card.addView(head);
+
+        if (todoExpanded) {
+            android.widget.LinearLayout list = new android.widget.LinearLayout(activity);
+            list.setOrientation(android.widget.LinearLayout.VERTICAL);
+            list.setPadding(Math.round(10 * d), Math.round(6 * d), Math.round(10 * d), Math.round(8 * d));
+            for (TurnWork.TodoItem item : todos) {
+                TextView row = new TextView(activity);
+                row.setTextSize(12.5f);
+                row.setTextColor(activity.getColor(item.done() ? R.color.ink_hint
+                        : item.inProgress() ? R.color.led_green : R.color.ink_primary));
+                String mark = item.done() ? "☑ " : item.inProgress() ? "▸ " : "☐ ";
+                row.setText(mark + item.text());
+                row.setPadding(0, Math.round(2 * d), 0, Math.round(2 * d));
+                list.addView(row);
+            }
+            card.addView(list);
+        }
+        todoHost.addView(card);
+    }
+
+    private record Message(boolean mine, String body, boolean image, int alert, TurnWork work) {}
+    private static void render(List<Message> rows, boolean mine, String body, int alert, TurnWork work) {
+        if (mine || alert > 0) { rows.add(new Message(mine, body, false, alert, null)); return; }
         var markers = ReplyImage.MARKER.matcher(body);
-        if (!markers.find()) { rows.add(new Message(false, body, false, 0)); return; }
+        if (!markers.find()) { rows.add(new Message(false, body, false, 0, work)); return; }
+        TurnWork firstWork = work;
         int start = 0;
         do {
             String before = body.substring(start, markers.start()).trim();
-            if (!before.isEmpty()) rows.add(new Message(false, before, false, 0));
-            rows.add(new Message(false, markers.group(1), true, 0));
+            if (!before.isEmpty()) { rows.add(new Message(false, before, false, 0, firstWork)); firstWork = null; }
+            rows.add(new Message(false, markers.group(1), true, 0, null));
             start = markers.end();
         } while (markers.find());
         String after = body.substring(start).trim();
-        if (!after.isEmpty()) rows.add(new Message(false, after, false, 0));
+        if (!after.isEmpty()) rows.add(new Message(false, after, false, 0, firstWork));
     }
 
     private final class Transcript extends BaseAdapter {
         private final List<Message> rows = new ArrayList<>();
-        void add(boolean mine, String body) { rows.add(new Message(mine, body, false, 0)); }
+        void add(boolean mine, String body) { rows.add(new Message(mine, body, false, 0, null)); }
         public int getCount() { return rows.size() + (stream.length() == 0 ? 0 : 1); }
-        public Message getItem(int i) { return i < rows.size() ? rows.get(i) : new Message(false, stream.toString(), false, 0); }
+        public Message getItem(int i) { return i < rows.size() ? rows.get(i) : new Message(false, stream.toString(), false, 0, null); }
         public long getItemId(int i) { return i; }
         public int getViewTypeCount() { return 2; }
         public int getItemViewType(int i) { return i < rows.size() && rows.get(i).image ? 1 : 0; }
@@ -1546,8 +1681,22 @@ final class Room {
             TextView speaker = v.findViewById(R.id.speaker);
             TextView content = v.findViewById(R.id.content);
             android.widget.LinearLayout blocks = v.findViewById(R.id.blocks);
+            android.widget.LinearLayout workFold = v.findViewById(R.id.work_fold);
             speaker.setGravity(Gravity.START);
             boolean streamingRow = i >= rows.size();
+            if (workFold != null) {
+                workFold.removeAllViews();
+                if (message.work != null && !message.work.isEmpty()) {
+                    workFold.setVisibility(View.VISIBLE);
+                    final int pos = i;
+                    workFold.addView(message.work.buildView(activity, false, expandedWork.contains(pos), () -> {
+                        if (!expandedWork.add(pos)) expandedWork.remove(pos);
+                        notifyDataSetChanged();
+                    }));
+                } else {
+                    workFold.setVisibility(View.GONE);
+                }
+            }
             if (message.alert > 0) {
                 if (card != null) card.setBackgroundResource(R.drawable.alert_banner);
                 if (bar != null) bar.setBackgroundColor(activity.getColor(R.color.signal_vermilion_tint));

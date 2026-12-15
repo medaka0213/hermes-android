@@ -1,0 +1,91 @@
+package io.github.medaka0213.hermes;
+
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import static io.github.medaka0213.hermes.Gateway.fields;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34, qualifiers = "ja-rJP-w360dp-h760dp-port")
+public class TurnWorkTest {
+
+    @Test public void liveThinkingToolsSubagentsAndTodosRenderAndExpand() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject snap = fields("session_id", "A", "subscription_id", "s1", "prompts", new JSONArray(),
+                    "running", true, "display_messages", new JSONArray());
+            Room room = new Room(a, (m, p, d) -> {}, () -> {}, snap, "Chat");
+
+            room.event(fields("type", "thinking.delta", "session_id", "A", "seq", 1, "replay_epoch", "e",
+                    "payload", fields("text", "Checking gradle config...")));
+            LinearLayout liveHost = a.findViewById(R.id.live_work_host);
+            assertEquals(View.VISIBLE, liveHost.getVisibility());
+
+            room.event(fields("type", "tool.start", "session_id", "A", "seq", 2, "replay_epoch", "e",
+                    "payload", fields("tool_id", "t1", "name", "write_file",
+                            "args", fields("path", "src/App.java"))));
+            TextView summary = liveHost.findViewWithTag("work_fold_summary");
+            assertTrue(summary.getText().toString().contains("write_file"));
+
+            room.event(fields("type", "tool.complete", "session_id", "A", "seq", 3, "replay_epoch", "e",
+                    "payload", fields("tool_id", "t1", "name", "write_file", "duration_s", 1.2,
+                            "summary", "Wrote 42 lines", "args", fields("path", "src/App.java"))));
+            room.event(fields("type", "subagent.start", "session_id", "A", "seq", 4, "replay_epoch", "e",
+                    "payload", fields("subagent_id", "sub1", "goal", "Run tests")));
+
+            // Expand live work fold to inspect thinking, tools, subagents, changed files
+            assertNull(liveHost.findViewWithTag("work_fold_body"));
+            liveHost.findViewWithTag("work_fold_toggle").performClick();
+            assertNotNull(liveHost.findViewWithTag("work_fold_body"));
+            TextView changedFile = liveHost.findViewWithTag("changed_file_row");
+            assertNotNull(changedFile);
+            assertTrue(changedFile.getText().toString().contains("src/App.java"));
+
+            // Todo progress strip
+            room.event(fields("type", "todo.updated", "session_id", "A", "seq", 5, "replay_epoch", "e",
+                    "payload", fields("revision", 1, "todos", new JSONArray()
+                            .put(fields("content", "Build APK", "status", "completed"))
+                            .put(fields("content", "Verify on device", "status", "in_progress")))));
+            LinearLayout todoHost = a.findViewById(R.id.todo_host);
+            assertEquals(View.VISIBLE, todoHost.getVisibility());
+            TextView todoToggle = todoHost.findViewWithTag("todo_toggle");
+            assertTrue(todoToggle.getText().toString().contains("1/2"));
+            todoToggle.performClick();
+            assertEquals(2, ((LinearLayout)todoHost.getChildAt(0)).getChildCount());
+        }
+    }
+
+    @Test public void historicalToolAndReasoningRowsFoldIntoAssistantMessageCard() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONArray msgs = new JSONArray()
+                    .put(fields("role", "user", "text", "Fix the bug"))
+                    .put(fields("role", "tool", "name", "edit_file",
+                            "args", fields("file_path", "app/Room.java"), "text", "Patched line 10"))
+                    .put(fields("role", "assistant", "reasoning", "Inspected null check", "text", "Fixed it."));
+            JSONObject snap = fields("session_id", "A", "subscription_id", "s1", "prompts", new JSONArray(),
+                    "running", false, "display_messages", msgs);
+            new Room(a, (m, p, d) -> {}, () -> {}, snap, "Chat");
+
+            ListView list = a.findViewById(R.id.messages);
+            assertEquals(2, list.getCount());
+            View assistantRow = list.getAdapter().getView(1, null, list);
+            LinearLayout fold = assistantRow.findViewById(R.id.work_fold);
+            assertEquals(View.VISIBLE, fold.getVisibility());
+            assertNull(fold.findViewWithTag("work_fold_body"));
+            fold.findViewWithTag("work_fold_toggle").performClick();
+            // Re-bind after toggle
+            View expandedRow = list.getAdapter().getView(1, null, list);
+            assertNotNull(expandedRow.findViewById(R.id.work_fold).findViewWithTag("work_fold_body"));
+            assertNotNull(expandedRow.findViewById(R.id.work_fold).findViewWithTag("changed_file_row"));
+        }
+    }
+}

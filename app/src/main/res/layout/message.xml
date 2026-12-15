@@ -21,6 +21,11 @@
         <View android:layout_width="match_parent" android:layout_height="1dp"
             android:background="@color/grid_hairline" />
 
+        <!-- Collapsible Turn Work Fold (Thinking / Tools / Subagents / Changed Files) -->
+        <LinearLayout android:id="@+id/work_fold" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:orientation="vertical"
+            android:visibility="gone" />
+
         <!-- High-contrast Message Body (single prose / user text) -->
         <TextView style="@style/Body" android:id="@+id/content"
             android:layout_width="match_parent" android:paddingHorizontal="12dp"

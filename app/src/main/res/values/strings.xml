@@ -194,4 +194,12 @@
     <string name="jump_bottom">↓ Latest</string>
     <string name="code_plain" translatable="false">CODE</string>
     <string name="link_open_failed">Could not open link.</string>
+    <string name="work_thinking">Thinking…</string>
+    <string name="work_thought">Thought</string>
+    <string name="work_running_tool">Running %1$s</string>
+    <string name="work_done_count">%1$d done</string>
+    <string name="work_tools_count">%1$d tools</string>
+    <string name="work_files_count">%1$d files changed</string>
+    <string name="work_subagents_count">%1$d subagents</string>
+    <string name="todo_summary">TODO // %1$d/%2$d done</string>
 </resources>
