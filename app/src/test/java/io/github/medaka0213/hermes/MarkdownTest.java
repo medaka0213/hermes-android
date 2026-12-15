@@ -209,10 +209,11 @@ public class MarkdownTest {
             assertEquals(List.of(MarkdownBlocks.Align.CENTER, MarkdownBlocks.Align.RIGHT),
                     ((MarkdownBlocks.Table) shortDelim.get(0)).alignments());
 
-            List<MarkdownBlocks.Block> oneSidePipe = MarkdownBlocks.parse("| Ref\n| ---\n| [docs][d]\n\n[d]: HTTPS://example.org/a\\>b", false);
+            List<MarkdownBlocks.Block> oneSidePipe = MarkdownBlocks.parse("| Ref\n| -\n[docs][a\\*b]\n\n[a\\*b]: HTTPS://example.org/a\\>b", false);
             assertEquals(2, oneSidePipe.size());
             assertTrue(oneSidePipe.get(0) instanceof MarkdownBlocks.Table);
-            renderer.bind(tv, blocks, "| Ref\n| ---\n| [docs][d]\n\n[d]: HTTPS://example.org/a\\>b", true, false);
+            assertEquals(1, ((MarkdownBlocks.Table) oneSidePipe.get(0)).rows().size());
+            renderer.bind(tv, blocks, "| Ref\n| -\n[docs][a\\*b]\n\n[a\\*b]: HTTPS://example.org/a\\>b", true, false);
             android.widget.TableLayout tl = (android.widget.TableLayout) ((android.widget.HorizontalScrollView) blocks.getChildAt(0)).getChildAt(0);
             TextView cell = (TextView) ((android.widget.TableRow) tl.getChildAt(1)).getChildAt(0);
             assertEquals("docs", cell.getText().toString());

@@ -1432,7 +1432,7 @@ final class Room {
     private void alignLastItemBottom(int last) {
         int listBottom = messages.getHeight() - messages.getPaddingBottom();
         if (listBottom <= 0) return;
-        for (int iter = 0; iter < 32; iter++) {
+        for (int iter = 0; iter < 4096; iter++) {
             if (messages.getChildCount() == 0 || messages.getLastVisiblePosition() != last) return;
             View lastChild = messages.getChildAt(messages.getChildCount() - 1);
             if (lastChild == null) return;

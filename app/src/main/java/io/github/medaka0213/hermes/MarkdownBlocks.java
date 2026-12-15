@@ -94,7 +94,7 @@ final class MarkdownBlocks {
                     flushProse(out, prose);
                     List<List<String>> rows = new ArrayList<>();
                     i += 2;
-                    while (i < lines.length && !lines[i].trim().isEmpty() && lines[i].contains("|")) {
+                    while (i < lines.length && !lines[i].trim().isEmpty()) {
                         if (isTableInterrupt(lines[i])) break;
                         List<String> cells = splitTableRow(lines[i]);
                         while (cells.size() < headers.size()) cells.add("");
@@ -135,11 +135,10 @@ final class MarkdownBlocks {
                     String norm = label.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
                     if (seen.containsKey(norm)) return;
                     StringBuilder line = new StringBuilder();
-                    String safeLabel = label.replace("\\", "\\\\").replace("]", "\\]");
                     String safeDest = dest.replace("\\", "\\\\")
                             .replace("<", "\\<").replace(">", "\\>")
                             .replace("\r", "%0D").replace("\n", "%0A");
-                    line.append('[').append(safeLabel).append("]: <").append(safeDest).append('>');
+                    line.append('[').append(label).append("]: <").append(safeDest).append('>');
                     String title = def.getTitle();
                     if (title != null && !title.isEmpty()) {
                         String safeTitle = title.replace("\\", "\\\\")
