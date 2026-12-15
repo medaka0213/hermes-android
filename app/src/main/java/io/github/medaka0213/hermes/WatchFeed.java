@@ -37,6 +37,7 @@ final class WatchFeed {
     private boolean refreshing, full;
     Consumer<Boolean> onListed = ok -> {};
     java.util.function.BiConsumer<String, String> onTitle = (id, title) -> {};
+    java.util.function.BiConsumer<String, String> onFallbackTitle = (id, title) -> {};
 
     WatchFeed(Room.Rpc rpc, Consumer<JSONObject> deliver, SharedPreferences cursors) {
         this.rpc = rpc;
@@ -86,8 +87,11 @@ final class WatchFeed {
                 String id = text(row, "session_id");
                 if (id.isEmpty()) continue;
                 String title = text(row, "title");
-                if (title.isEmpty()) title = text(row, "preview");
                 if (!title.isEmpty()) onTitle.accept(id, title);
+                else {
+                    String preview = text(row, "preview");
+                    if (!preview.isEmpty()) onFallbackTitle.accept(id, preview);
+                }
                 String key = "sid:" + id;
                 int count = row.optInt("message_count", 0);
                 if (row.optBoolean("running")) {

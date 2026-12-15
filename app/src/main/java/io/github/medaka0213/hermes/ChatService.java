@@ -102,7 +102,8 @@ public final class ChatService extends Service implements Gateway.Events {
     @Override public void ready() {
         if (!current()) { stopSelf(); return; }
         feed = new WatchFeed(gateway::rpc, alerts::event, getSharedPreferences("cursors", MODE_PRIVATE));
-        feed.onTitle = (sid, title) -> { if (current() && !title.isEmpty()) app.sessionTitles.put(sid, title); };
+        feed.onTitle = (sid, title) -> { if (current()) app.rememberTitle(sid, title, false); };
+        feed.onFallbackTitle = (sid, preview) -> { if (current()) app.rememberTitle(sid, preview, true); };
         feed.onListed = ok -> {
             if (!current()) return;
             if (ok) retry = 2000;

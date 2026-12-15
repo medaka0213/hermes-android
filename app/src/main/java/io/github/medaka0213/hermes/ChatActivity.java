@@ -408,8 +408,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         for (JSONObject row : allRows) {
             String sid = text(row, "session_id");
             String t = text(row, "title");
-            if (t.isEmpty()) t = text(row, "preview");
-            if (!sid.isEmpty() && !t.isEmpty()) app.sessionTitles.put(sid, t);
+            if (!t.isEmpty()) app.rememberTitle(sid, t, false);
+            else app.rememberTitle(sid, text(row, "preview"), true);
             if (matchesProject(row)) visibleRows.add(row);
         }
         listAdapter = new BaseAdapter() {

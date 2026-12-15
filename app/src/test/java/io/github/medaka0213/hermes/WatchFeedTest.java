@@ -403,4 +403,21 @@ public class WatchFeedTest {
         assertEquals("message.complete", completed.optString("type"));
         assertEquals("Fresh answer!", completed.optJSONObject("payload").optString("text"));
     }
+
+    @Test public void listPreviewFallbackDoesNotOverwriteKnownSessionTitle() {
+        WatchFeed feed = feed();
+        var titles = new java.util.HashMap<String, String>();
+        feed.onTitle = titles::put;
+        feed.onFallbackTitle = titles::putIfAbsent;
+        feed.refresh();
+        answer("session.list", fields("sessions", new JSONArray().put(
+                fields("session_id", "pc", "title", "Real Room Title", "message_count", 1, "running", false))));
+        answer("session.events.since", fields("replay_epoch", "E", "latest_seq", 1, "events", new JSONArray()));
+        assertEquals("Real Room Title", titles.get("pc"));
+
+        feed.refresh();
+        answer("session.list", fields("sessions", new JSONArray().put(
+                fields("session_id", "pc", "title", "", "preview", "First line snippet", "message_count", 1, "running", false))));
+        assertEquals("Real Room Title", titles.get("pc"));
+    }
 }
