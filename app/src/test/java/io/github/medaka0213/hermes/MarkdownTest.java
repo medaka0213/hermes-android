@@ -227,6 +227,9 @@ public class MarkdownTest {
         assertEquals(2, shallow.size());
         assertEquals("| A |\n| - |\n| v |", ((MarkdownBlocks.Code) shallow.get(1)).code());
 
+        // Spaces after an empty marker do not move the item's continuation column
+        assertEquals(1, MarkdownBlocks.parse("-  \n  ```sh\n  echo hi\n  ```\n- next", false).size());
+
         // A bullet item continues at column 2, so the same fence closes it there
         List<MarkdownBlocks.Block> bullet = MarkdownBlocks.parse("- a\n  ```\n  x\n  ```\n| A |\n| - |\n| v |", false);
         assertEquals(2, bullet.size());

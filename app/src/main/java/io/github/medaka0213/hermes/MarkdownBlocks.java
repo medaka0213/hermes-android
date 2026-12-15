@@ -200,8 +200,9 @@ final class MarkdownBlocks {
             Matcher marker = LIST_MARKER.matcher(prev[k]);
             if (!marker.lookingAt()) continue;
             int spaces = marker.group(2).length();
-            // Five or more spaces start an indented code block, so the content begins one column after the marker.
-            int column = marker.end(1) + (spaces >= 1 && spaces <= 4 ? spaces : 1);
+            // After an empty marker, or before five or more spaces (indented code), content starts one column on.
+            boolean padded = spaces >= 1 && spaces <= 4 && marker.end() < prev[k].length();
+            int column = marker.end(1) + (padded ? spaces : 1);
             if (column <= indent) return column;
         }
         return -1;
