@@ -59,9 +59,12 @@ public class MessageActionsCommandsTest {
             assertEquals("Explain quicksort", ((EditText)a.findViewById(R.id.draft)).getText().toString());
             ((EditText)a.findViewById(R.id.draft)).setText("");
 
-            // Branch invokes session.branch
+            // Branch is a session.mutate operation fenced on revision and generation
             botRow.findViewById(R.id.msg_branch).performClick();
-            assertEquals("session.branch", calls.get(0).method());
+            assertEquals("session.mutate", calls.get(0).method());
+            assertEquals("branch", calls.get(0).params().getString("operation"));
+            assertEquals(0, calls.get(0).params().getLong("expected_revision"));
+            assertTrue(calls.get(0).params().has("expected_generation"));
             assertEquals("A", calls.get(0).params().getString("session_id"));
             calls.get(0).done().accept(null);
 
@@ -70,6 +73,19 @@ public class MessageActionsCommandsTest {
             assertEquals("prompt.submit", calls.get(1).method());
             assertEquals("Explain quicksort", calls.get(1).params().getString("text"));
         }
+    }
+
+    @Test public void staleMutationIsSentOnceMoreWithTheFencesFromTheRefusal() throws Exception {
+        List<JSONObject> data = new ArrayList<>();
+        data.add(fields("reason", "revision_conflict", "revision", 7, "execution_generation", 3));
+        List<JSONObject> results = new ArrayList<>();
+        SessionMutation.run(recorder, () -> data.get(0), "A", "archive", fields("archived", true), 0, -1, results::add);
+        calls.get(0).done().accept(null);
+        assertEquals(7, calls.get(1).params().getLong("expected_revision"));
+        assertFalse(calls.get(1).params().has("expected_generation"));
+        calls.get(1).done().accept(null);
+        assertEquals(2, calls.size());
+        assertEquals(1, results.size());
     }
 
     @Test public void slashCommandsRunOnTheGatewayAndPathsStayText() throws Exception {
@@ -125,8 +141,9 @@ public class MessageActionsCommandsTest {
 
             // Executing /compact calls session.compress
             a.findViewById(R.id.send).performClick();
-            assertEquals("session.compress", calls.get(1).method());
-            calls.get(1).done().accept(fields("status", "ok"));
+            assertEquals("session.mutate", calls.get(1).method());
+            assertEquals("compress", calls.get(1).params().getString("operation"));
+            calls.get(1).done().accept(fields("revision", 2));
             assertEquals("session.resume", calls.get(2).method());
             calls.get(2).done().accept(snap);
 
@@ -142,10 +159,12 @@ public class MessageActionsCommandsTest {
 
             // Usage button -> session.usage
             a.findViewById(R.id.usage_btn).performClick();
-            assertEquals("session.usage", calls.get(4).method());
-            calls.get(4).done().accept(fields("model", "gpt-5.4", "input", 1000, "output", 500, "total", 1500));
+            assertEquals("session.stats", calls.get(4).method());
+            calls.get(4).done().accept(fields("model", "gpt-5.4", "input_tokens", 1000, "output_tokens", 500,
+                    "total_tokens", 1500, "last_prompt_tokens", 500, "context_length", 1000));
             var usageDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             assertTrue(usageDlg.isShowing());
+            assertEquals("CTX 50%", ((TextView)a.findViewById(R.id.usage_btn)).getText().toString());
             usageDlg.dismiss();
 
             // Rollback button -> rollback.list -> confirm -> rollback.restore

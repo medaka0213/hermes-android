@@ -599,6 +599,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     private final java.util.ArrayList<JSONObject> openingEvents = new java.util.ArrayList<>();
 
     String lastGatewayError() { return gateway == null ? "" : gateway.lastError(); }
+    JSONObject lastGatewayErrorData() { return gateway == null ? null : gateway.lastErrorData(); }
 
     String withReason(int fallback) {
         String base = getString(fallback);

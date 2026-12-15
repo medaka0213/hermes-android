@@ -72,6 +72,7 @@ final class Gateway {
     private WebSocket socket;
     private volatile int generation;
     private String lastError = "";
+    private JSONObject lastErrorData;
 
     Gateway(String origin, Executor io, OkHttpClient.Builder builder, Events events) {
         this.origin = Webapp.address(origin);
@@ -170,6 +171,7 @@ final class Gateway {
     }
 
     String lastError() { return lastError; }
+    JSONObject lastErrorData() { return lastErrorData; }
 
     private void receive(JSONObject packet) {
         if ("event".equals(packet.optString("method"))) {
@@ -180,9 +182,11 @@ final class Gateway {
             if (packet.has("error")) {
                 JSONObject err = packet.optJSONObject("error");
                 lastError = err != null ? err.optString("message", "") : "";
+                lastErrorData = err != null ? err.optJSONObject("data") : null;
                 if (done != null) done.accept(null);
             } else {
                 lastError = "";
+                lastErrorData = null;
                 if (done != null) done.accept(packet.optJSONObject("result"));
             }
         }
@@ -204,9 +208,8 @@ final class Gateway {
                 || "session.interrupt".equals(method) || "session.steer".equals(method)
                 || "session.cwd.set".equals(method)
                 || "commands.catalog".equals(method) || "complete.slash".equals(method)
-                || "complete.path".equals(method) || "session.branch".equals(method)
-                || "session.branch_whole".equals(method) || "session.usage".equals(method)
-                || "session.context_breakdown".equals(method) || "session.compress".equals(method)
+                || "complete.path".equals(method) || "session.mutate".equals(method)
+                || "session.stats".equals(method)
                 || "rollback.list".equals(method) || "rollback.diff".equals(method)
                 || "rollback.restore".equals(method) || "slash.exec".equals(method)
                 || "command.dispatch".equals(method);
@@ -215,6 +218,7 @@ final class Gateway {
             if (expired == null) return;
             if (localTimeout) {
                 lastError = "";
+                lastErrorData = null;
                 expired.accept(null);
             } else fail(R.string.timeout);
         }, 30000);

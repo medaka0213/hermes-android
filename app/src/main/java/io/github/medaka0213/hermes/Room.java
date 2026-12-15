@@ -55,6 +55,7 @@ final class Room {
     private final java.util.LinkedHashSet<String> clarifySelected = new java.util.LinkedHashSet<>();
     private int approvalQueueTotal;
     private int contextPercent = -1;
+    private long revision;
     private int completionGeneration;
     private Runnable pendingCompletion;
     private android.app.AlertDialog auxDialog;
@@ -372,6 +373,7 @@ final class Room {
         // Advance the replay watermark now, but keep the visible reply until history arrives.
         epoch = text(snap, "replay_epoch");
         sequence = snap.optLong("last_sequence", -1);
+        revision = snap.optLong("revision", revision);
         if (!snap.optBoolean("running")) endLiveWork();
         refreshDeltas.removeIf(delta -> {
             if (delta.seq < 0) return false;
@@ -1682,6 +1684,11 @@ final class Room {
                 controls(0);
             }
             case "session.info" -> applyInfo(payload);
+            case "session.usage" -> {
+                JSONObject usage = payload == null ? null : payload.optJSONObject("usage");
+                applyContextUsage(usage != null ? usage : payload);
+                updateControlChips();
+            }
             case "clarify.request", "clarify.settled", "approval.request", "approval.settled" -> sync();
             default -> { }
         }
@@ -1997,14 +2004,15 @@ final class Room {
     private void applyContextUsage(JSONObject usage) {
         if (usage == null) return;
         double percent = usage.optDouble("context_percent", -1);
-        long max = usage.optLong("context_max", 0);
-        if (percent < 0 && max > 0 && usage.has("context_used")) percent = usage.optLong("context_used") * 100.0 / max;
+        long max = usage.optLong("context_max", usage.optLong("context_length", 0));
+        long used = usage.optLong("context_used", usage.optLong("last_prompt_tokens", 0));
+        if (percent < 0 && max > 0 && used > 0) percent = used * 100.0 / max;
         if (percent >= 0) contextPercent = (int)Math.min(100, Math.round(percent));
     }
 
     private void showUsage() {
         if (left || !online || !attached) return;
-        rpc.call("session.usage", fields("session_id", id), result -> {
+        rpc.call("session.stats", fields("session_id", id), result -> {
             if (left || activity.isFinishing() || activity.isDestroyed()) return;
             if (result == null) {
                 android.widget.Toast.makeText(activity, activity.withReason(R.string.usage_failed),
@@ -2016,10 +2024,10 @@ final class Room {
             StringBuilder sb = new StringBuilder();
             String m = text(result, "model");
             if (!m.isEmpty()) sb.append("Model: ").append(m).append('\n');
-            long input = result.optLong("input", result.optLong("prompt", 0));
-            long output = result.optLong("output", result.optLong("completion", 0));
-            long reasoning = result.optLong("reasoning", 0);
-            long total = result.optLong("total", input + output);
+            long input = result.optLong("input_tokens", result.optLong("prompt_tokens", 0));
+            long output = result.optLong("output_tokens", result.optLong("completion_tokens", 0));
+            long reasoning = result.optLong("reasoning_tokens", 0);
+            long total = result.optLong("total_tokens", input + output);
             sb.append("Input: ").append(input).append('\n');
             sb.append("Output: ").append(output).append('\n');
             if (reasoning > 0) sb.append("Reasoning: ").append(reasoning).append('\n');
@@ -2039,7 +2047,7 @@ final class Room {
 
     private void compactSession() {
         if (left || !online || !attached || running) return;
-        rpc.call("session.compress", fields("session_id", id), result -> {
+        mutate("compress", result -> {
             if (left || activity.isFinishing() || activity.isDestroyed()) return;
             if (result == null) {
                 android.widget.Toast.makeText(activity, activity.withReason(R.string.compact_failed),
@@ -2049,6 +2057,14 @@ final class Room {
             android.widget.Toast.makeText(activity, R.string.compact_done, android.widget.Toast.LENGTH_SHORT).show();
             sync();
         });
+    }
+
+    private void mutate(String operation, Consumer<JSONObject> done) {
+        SessionMutation.run(rpc, activity::lastGatewayErrorData, id, operation, new JSONObject(),
+                revision, Math.max(0L, turnGeneration), result -> {
+                    if (result != null) revision = result.optLong("revision", revision);
+                    done.accept(result);
+                });
     }
 
     private void showRollback() {
@@ -2134,9 +2150,9 @@ final class Room {
 
     private void branchConversation() {
         if (left || !online || !attached || submitting) return;
-        rpc.call("session.branch", fields("session_id", id), result -> {
+        mutate("branch", result -> {
             if (left || activity.isFinishing() || activity.isDestroyed()) return;
-            String newId = text(result, "session_id");
+            String newId = text(result, "branched_session_id");
             if (newId.isEmpty()) {
                 android.widget.Toast.makeText(activity, activity.withReason(R.string.branch_failed),
                         android.widget.Toast.LENGTH_LONG).show();
