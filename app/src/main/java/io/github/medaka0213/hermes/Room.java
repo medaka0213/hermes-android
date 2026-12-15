@@ -43,6 +43,7 @@ final class Room {
     private boolean liveWorkExpanded;
     private List<TurnWork.TodoItem> todos = new ArrayList<>();
     private final java.util.Map<String, Double> toolDurations = new java.util.HashMap<>();
+    private final java.util.Map<String, List<TurnWork.SubagentStep>> turnSubagents = new java.util.HashMap<>();
     private long todoSequence = -1;
     private String todoEpoch = "";
     private boolean todoExpanded;
@@ -352,7 +353,7 @@ final class Room {
             TurnWork attachedWork = (!role.equals("user") && alert == 0 && !pendingWork.isEmpty()) ? pendingWork : null;
             if (attachedWork != null) pendingWork = new TurnWork();
             else if (role.equals("user")) pendingWork = new TurnWork();
-            if (attachedWork != null) attachedWork.fillDurations(toolDurations);
+            if (attachedWork != null) attachedWork.restoreLive(toolDurations, turnSubagents);
             render(visible, role.equals("user"), body, alert, attachedWork);
             if (role.equals("assistant")) pendingWork.addToolCalls(row);
         }
@@ -1582,6 +1583,7 @@ final class Room {
     }
 
     private void endLiveWork() {
+        liveWork.keepSubagents(turnSubagents);
         liveWork.clear();
         liveWorkExpanded = false;
         renderLiveWork();

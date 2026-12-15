@@ -241,11 +241,25 @@ final class TurnWork {
         catch (org.json.JSONException notJson) { return null; }
     }
 
-    /** History rows carry no timing, so calls seen live keep the duration they reported. */
-    void fillDurations(java.util.Map<String, Double> known) {
+    /**
+     * History rows carry no timing and no subagents, so both are restored from what was seen live,
+     * matched by the call they belong to.
+     */
+    void restoreLive(java.util.Map<String, Double> durations, java.util.Map<String, List<SubagentStep>> delegated) {
         for (ToolStep step : tools) {
-            Double seconds = known.get(step.id);
+            Double seconds = durations.get(step.id);
             if (step.durationS < 0 && seconds != null) step.durationS = seconds;
+            List<SubagentStep> agents = delegated.get(step.id);
+            if (agents != null && !subagents.containsAll(agents)) subagents.addAll(agents);
+        }
+    }
+
+    /** Files the subagents of a finished turn under its calls, so its reply in the history can find them. */
+    void keepSubagents(java.util.Map<String, List<SubagentStep>> delegated) {
+        if (subagents.isEmpty()) return;
+        List<SubagentStep> agents = new ArrayList<>(subagents);
+        for (ToolStep step : tools) {
+            if (!step.id.isEmpty()) delegated.put(step.id, agents);
         }
     }
 

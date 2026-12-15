@@ -27,6 +27,30 @@ public class TurnWorkTest {
         return out.toString();
     }
 
+    @Test public void subagentsStayWithTheReplyAfterTheTurnEnds() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject running = fields("session_id", "A", "subscription_id", "s1", "prompts", new JSONArray(),
+                    "running", true, "replay_epoch", "e", "display_messages", new JSONArray());
+            Room room = new Room(a, (m, p, d) -> {}, () -> {}, running, "Chat");
+            room.event(fields("type", "tool.start", "session_id", "A", "seq", 1, "replay_epoch", "e",
+                    "payload", fields("tool_id", "d1", "name", "delegate_task")));
+            room.event(fields("type", "subagent.start", "session_id", "A", "seq", 2, "replay_epoch", "e",
+                    "payload", fields("subagent_id", "s", "goal", "Run tests")));
+            room.event(fields("type", "message.complete", "session_id", "A", "seq", 3, "replay_epoch", "e",
+                    "payload", fields("status", "complete")));
+            room.apply(fields("session_id", "A", "subscription_id", "s1", "prompts", new JSONArray(),
+                    "running", false, "replay_epoch", "e", "last_sequence", 3, "display_messages", new JSONArray()
+                    .put(fields("role", "tool", "name", "delegate_task", "tool_call_id", "d1"))
+                    .put(fields("role", "assistant", "text", "Done."))));
+            ListView list = a.findViewById(R.id.messages);
+            View row = list.getAdapter().getView(0, null, list);
+            row.findViewById(R.id.work_fold).findViewWithTag("work_fold_toggle").performClick();
+            row = list.getAdapter().getView(0, null, list);
+            assertTrue(visibleText(row.findViewById(R.id.work_fold)).contains("Run tests"));
+        }
+    }
+
     @Test public void onlyHappenedChangesAreListedAndImageRepliesKeepTheirWork() throws Exception {
         TurnWork work = new TurnWork();
         work.onToolStart(fields("tool_id", "w1", "name", "write_file", "args", fields("path", "a.txt")));
