@@ -114,8 +114,6 @@ final class TurnWork {
         JSONObject args = payload.optJSONObject("args");
         if (preview.isEmpty() && args != null) preview = summarizeArgs(args);
         if (!preview.isEmpty()) step.argsSummary = clip(preview, 140);
-        String changed = extractChangedPath(name, args, null);
-        if (!changed.isEmpty()) changedFiles.add(changed);
     }
 
     void onToolProgress(JSONObject payload) {
@@ -152,7 +150,11 @@ final class TurnWork {
         if (!sum.isEmpty()) step.outputSummary = clip(sum, 220);
         JSONObject args = payload.optJSONObject("args");
         if (step.argsSummary.isEmpty() && args != null) step.argsSummary = clip(summarizeArgs(args), 140);
-        String changed = extractChangedPath(step.name, args, text(payload, "inline_diff"));
+        addChanged(step.name, errored, args, text(payload, "inline_diff"));
+    }
+
+    private void addChanged(String tool, boolean failed, JSONObject args, String inlineDiff) {
+        String changed = extractChangedPath(tool, failed ? null : args, inlineDiff);
         if (!changed.isEmpty()) changedFiles.add(changed);
     }
 
@@ -218,16 +220,31 @@ final class TurnWork {
             step = new ToolStep(id, name);
             tools.add(step);
         }
-        step.state = row.optBoolean("is_error") || "error".equals(text(row, "status"))
-                ? StepState.ERROR : StepState.DONE;
         String content = Room.extractBody(row);
+        boolean errored = row.optBoolean("is_error") || "error".equals(text(row, "status"))
+                || failedResult(parse(content));
+        step.state = errored ? StepState.ERROR : StepState.DONE;
+        step.durationS = row.optDouble("duration_s", step.durationS);
         if (!content.isEmpty()) step.outputSummary = clip(content, 200);
         JSONObject args = row.optJSONObject("args");
         if (args == null) args = row.optJSONObject("arguments");
         if (args != null) step.argsSummary = clip(summarizeArgs(args), 140);
         if (step.argsSummary.isEmpty()) step.argsSummary = clip(text(row, "context"), 140);
-        String changed = extractChangedPath(name, args, text(row, "inline_diff"));
-        if (!changed.isEmpty()) changedFiles.add(changed);
+        addChanged(name, errored, args, text(row, "inline_diff"));
+    }
+
+    private static JSONObject parse(String json) {
+        if (!json.startsWith("{")) return null;
+        try { return new JSONObject(json); }
+        catch (org.json.JSONException notJson) { return null; }
+    }
+
+    /** History rows carry no timing, so calls seen live keep the duration they reported. */
+    void fillDurations(java.util.Map<String, Double> known) {
+        for (ToolStep step : tools) {
+            Double seconds = known.get(step.id);
+            if (step.durationS < 0 && seconds != null) step.durationS = seconds;
+        }
     }
 
     /** Reasoning belongs to the reply in the same row. */
@@ -258,8 +275,6 @@ final class TurnWork {
                         try {
                             JSONObject parsed = new JSONObject(rawArgs);
                             step.argsSummary = clip(summarizeArgs(parsed), 140);
-                            String changed = extractChangedPath(name, parsed, null);
-                            if (!changed.isEmpty()) changedFiles.add(changed);
                         } catch (org.json.JSONException ignored) {
                             step.argsSummary = clip(rawArgs, 140);
                         }

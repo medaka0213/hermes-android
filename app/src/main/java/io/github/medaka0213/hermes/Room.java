@@ -42,6 +42,7 @@ final class Room {
     private final TurnWork liveWork = new TurnWork();
     private boolean liveWorkExpanded;
     private List<TurnWork.TodoItem> todos = new ArrayList<>();
+    private final java.util.Map<String, Double> toolDurations = new java.util.HashMap<>();
     private long todoSequence = -1;
     private String todoEpoch = "";
     private boolean todoExpanded;
@@ -290,6 +291,7 @@ final class Room {
         // Advance the replay watermark now, but keep the visible reply until history arrives.
         epoch = text(snap, "replay_epoch");
         sequence = snap.optLong("last_sequence", -1);
+        if (!snap.optBoolean("running")) endLiveWork();
         refreshDeltas.removeIf(delta -> {
             if (delta.seq < 0) return false;
             if (!epoch.equals(delta.epoch) || delta.seq <= sequence) return true;
@@ -350,6 +352,7 @@ final class Room {
             TurnWork attachedWork = (!role.equals("user") && alert == 0 && !pendingWork.isEmpty()) ? pendingWork : null;
             if (attachedWork != null) pendingWork = new TurnWork();
             else if (role.equals("user")) pendingWork = new TurnWork();
+            if (attachedWork != null) attachedWork.fillDurations(toolDurations);
             render(visible, role.equals("user"), body, alert, attachedWork);
             if (role.equals("assistant")) pendingWork.addToolCalls(row);
         }
@@ -1190,6 +1193,9 @@ final class Room {
             }
             case "tool.complete" -> {
                 liveWork.onToolComplete(payload);
+                if (payload != null && !text(payload, "tool_id").isEmpty() && payload.has("duration_s")) {
+                    toolDurations.put(text(payload, "tool_id"), payload.optDouble("duration_s", -1));
+                }
                 if (payload != null && payload.optJSONArray("todos") != null) {
                     liveTodos(event, payload);
                 }
@@ -1214,6 +1220,7 @@ final class Room {
             }
             case "message.complete" -> {
                 stopping = false;
+                endLiveWork();
                 String evEpoch = text(event, "replay_epoch");
                 if (evEpoch.isEmpty()) evEpoch = epoch == null ? "" : epoch;
                 TurnError parsed = parseError(activity, payload);
@@ -1232,6 +1239,7 @@ final class Room {
             }
             case "error" -> {
                 stopping = false;
+                endLiveWork();
                 String evEpoch = text(event, "replay_epoch");
                 if (evEpoch.isEmpty()) evEpoch = epoch == null ? "" : epoch;
                 TurnError parsed = parseError(activity, payload != null ? payload : event);
@@ -1573,6 +1581,12 @@ final class Room {
         renderTodos();
     }
 
+    private void endLiveWork() {
+        liveWork.clear();
+        liveWorkExpanded = false;
+        renderLiveWork();
+    }
+
     private void renderLiveWork() {
         if (liveWorkHost == null) return;
         if (liveWork.isEmpty()) {
@@ -1649,6 +1663,7 @@ final class Room {
         var markers = ReplyImage.MARKER.matcher(body);
         if (!markers.find()) { rows.add(new Message(false, body, false, 0, work)); return; }
         TurnWork firstWork = work;
+        int first = rows.size();
         int start = 0;
         do {
             String before = body.substring(start, markers.start()).trim();
@@ -1658,6 +1673,7 @@ final class Room {
         } while (markers.find());
         String after = body.substring(start).trim();
         if (!after.isEmpty()) rows.add(new Message(false, after, false, 0, firstWork));
+        else if (firstWork != null) rows.add(first, new Message(false, "", false, 0, firstWork));
     }
 
     private final class Transcript extends BaseAdapter {

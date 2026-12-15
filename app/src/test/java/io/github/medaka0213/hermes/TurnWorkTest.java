@@ -17,6 +17,39 @@ import static org.junit.Assert.*;
 @Config(sdk = 34, qualifiers = "ja-rJP-w360dp-h760dp-port")
 public class TurnWorkTest {
 
+    private static String visibleText(View view) {
+        if (view.getVisibility() != View.VISIBLE) return "";
+        if (view instanceof TextView label) return label.getText() + "\n";
+        StringBuilder out = new StringBuilder();
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) out.append(visibleText(group.getChildAt(i)));
+        }
+        return out.toString();
+    }
+
+    @Test public void onlyHappenedChangesAreListedAndImageRepliesKeepTheirWork() throws Exception {
+        TurnWork work = new TurnWork();
+        work.onToolStart(fields("tool_id", "w1", "name", "write_file", "args", fields("path", "a.txt")));
+        assertTrue(work.changedFiles.isEmpty());
+        work.onToolComplete(fields("tool_id", "w1", "name", "write_file", "args", fields("path", "a.txt"),
+                "result", fields("error", "permission denied")));
+        work.addHistoricalToolRow(fields("role", "tool", "name", "patch", "tool_call_id", "w2",
+                "args", fields("path", "b.txt"), "content", "{\"success\": false}"));
+        assertTrue(work.changedFiles.isEmpty());
+
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            new Room(a, (m, p, d) -> {}, () -> {}, fields("session_id", "A", "subscription_id", "s1",
+                    "prompts", new JSONArray(), "running", false, "display_messages", new JSONArray()
+                    .put(fields("role", "user", "text", "Draw it"))
+                    .put(fields("role", "assistant", "reasoning", "Plot the data", "text", "MEDIA:/tmp/chart.png"))),
+                    "Chat");
+            ListView list = a.findViewById(R.id.messages);
+            assertEquals(3, list.getCount());
+            assertEquals(View.VISIBLE, list.getAdapter().getView(1, null, list).findViewById(R.id.work_fold).getVisibility());
+        }
+    }
+
     @Test public void liveThinkingToolsSubagentsAndTodosRenderAndExpand() throws Exception {
         try (var screen = ChatTest.open("https://home.example.org")) {
             ChatActivity a = screen.get();
@@ -48,6 +81,9 @@ public class TurnWorkTest {
             TextView changedFile = liveHost.findViewWithTag("changed_file_row");
             assertNotNull(changedFile);
             assertTrue(changedFile.getText().toString().contains("src/App.java"));
+            String live = visibleText(liveHost);
+            assertTrue(live.contains("Checking gradle config..."));
+            assertTrue(live.contains("Run tests"));
 
             // Todo progress strip
             room.event(fields("type", "todo.updated", "session_id", "A", "seq", 5, "replay_epoch", "e",
@@ -60,6 +96,7 @@ public class TurnWorkTest {
             assertTrue(todoToggle.getText().toString().contains("1/2"));
             todoToggle.performClick();
             assertEquals(2, ((LinearLayout)todoHost.getChildAt(0)).getChildCount());
+            assertTrue(visibleText(todoHost).contains("Verify on device"));
             // An older snapshot must not revert what an event already showed
             room.apply(fields("session_id", "A", "subscription_id", "s1", "prompts", new JSONArray(),
                     "running", true, "replay_epoch", "e", "last_sequence", 4, "display_messages", new JSONArray(),
@@ -136,6 +173,7 @@ public class TurnWorkTest {
             View expandedRow = list.getAdapter().getView(1, null, list);
             assertNotNull(expandedRow.findViewById(R.id.work_fold).findViewWithTag("work_fold_body"));
             assertNotNull(expandedRow.findViewById(R.id.work_fold).findViewWithTag("changed_file_row"));
+            assertTrue(visibleText(expandedRow.findViewById(R.id.work_fold)).contains("Inspected null check"));
         }
     }
 }
