@@ -24,15 +24,37 @@
     <!-- Channel Content -->
     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
         android:layout_weight="1" android:orientation="vertical"
-        android:paddingHorizontal="12dp" android:paddingVertical="10dp">
-        <TextView style="@style/Body" android:id="@+id/name" android:textSize="15sp"
-            android:textStyle="bold" android:textColor="@color/ink_primary"
-            android:maxLines="2" android:ellipsize="end" />
+        android:paddingStart="12dp" android:paddingEnd="4dp" android:paddingVertical="8dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <TextView style="@style/Body" android:id="@+id/name" android:layout_width="0dp"
+                android:layout_weight="1" android:textSize="15sp"
+                android:textStyle="bold" android:textColor="@color/ink_primary"
+                android:maxLines="2" android:ellipsize="end" />
+            <TextView android:id="@+id/updated_at" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:layout_marginStart="6dp"
+                android:fontFamily="monospace" android:textSize="10sp"
+                android:textColor="@color/ink_hint" android:visibility="gone" />
+            <Button style="@style/Action" android:id="@+id/row_more"
+                android:layout_width="wrap_content" android:minWidth="40dp" android:minHeight="40dp"
+                android:paddingHorizontal="6dp" android:text="⋮" android:textSize="16sp"
+                android:textColor="@color/ink_secondary"
+                android:focusable="false" android:focusableInTouchMode="false"
+                android:contentDescription="@string/session_actions_desc" />
+        </LinearLayout>
+        <TextView android:id="@+id/state_badge" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_marginTop="2dp"
+            android:paddingHorizontal="6dp" android:paddingVertical="2dp"
+            android:fontFamily="monospace" android:textSize="10sp" android:textStyle="bold"
+            android:background="@drawable/alert_banner" android:textColor="@color/signal_vermilion_dark"
+            android:visibility="gone" />
         <TextView style="@style/Body" android:id="@+id/preview" android:layout_marginTop="3dp"
+            android:paddingEnd="8dp"
             android:textSize="13sp" android:textColor="@color/ink_secondary"
             android:maxLines="2" android:ellipsize="end" />
         <TextView android:id="@+id/meta" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:layout_marginTop="4dp"
+            android:paddingEnd="8dp"
             android:fontFamily="monospace" android:textSize="11sp"
             android:textColor="@color/ink_hint" android:maxLines="1" android:ellipsize="end"
             android:visibility="gone" />

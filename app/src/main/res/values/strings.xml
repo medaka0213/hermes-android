@@ -258,4 +258,36 @@
     <string name="branch_busy">Still sending. Try again in a moment.</string>
     <string name="retry_needs_history">Show earlier messages first, then retry.</string>
     <string name="edit_after_answer">Answer the question first.</string>
+    <string name="search_chats_hint">Search chats…</string>
+    <string name="search_clear_desc">Clear search</string>
+    <string name="filter_all">ALL</string>
+    <string name="filter_attention">ACTIVE / ATTENTION</string>
+    <string name="filter_pinned">PINNED</string>
+    <string name="empty_filtered">No matching chats.</string>
+    <string name="badge_approval" translatable="false">APPROVAL</string>
+    <string name="badge_question" translatable="false">QUESTION</string>
+    <string name="badge_failed" translatable="false">FAILED</string>
+    <string name="badge_running" translatable="false">RUNNING</string>
+    <string name="session_actions_desc">Chat actions</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_pin">Pin to top</string>
+    <string name="action_unpin">Unpin</string>
+    <string name="action_archive">Archive</string>
+    <string name="action_delete">Delete</string>
+    <string name="rename_title">Rename chat</string>
+    <string name="rename_hint">Chat title</string>
+    <string name="rename_done">Chat renamed</string>
+    <string name="rename_failed">Could not rename chat.</string>
+    <string name="archive_done">Chat archived</string>
+    <string name="archive_failed">Could not archive chat.</string>
+    <string name="delete_confirm_title">Delete chat?</string>
+    <string name="delete_confirm_body">Delete \"%1$s\" permanently?</string>
+    <string name="delete_done">Chat deleted</string>
+    <string name="delete_failed">Could not delete chat.</string>
+    <string name="tel_profiles" translatable="false">PROFILE</string>
+    <string name="choose_profile">Switch profile</string>
+    <string name="no_profiles">No alternate profiles configured.</string>
+    <string name="profile_switched">Switched profile to %1$s</string>
+    <string name="profile_failed">Could not load or switch profile.</string>
+    <string name="time_just_now">now</string>
 </resources>

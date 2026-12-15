@@ -963,4 +963,103 @@ public class ChatTest {
             assertTrue(a.findViewById(R.id.share_banner).isShown());
         }
     }
+
+    @Test public void inboxLiveSyncSearchFiltersBadgesAndRelativeTime() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            ChatActivity a = screen.get();
+            var socket = new ChatSocket(a);
+            long twoHoursAgo = (System.currentTimeMillis() / 1000L) - 7200L;
+            socket.reply("session.list", fields("sessions", new JSONArray()
+                    .put(fields("session_id", "A", "title", "Deploy Pipeline", "running", false,
+                            "pending_approval", true, "updated_at", twoHoursAgo))
+                    .put(fields("session_id", "B", "title", "Notes", "running", false,
+                            "last_reply", "All done", "updated_at", System.currentTimeMillis() / 1000L))));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+
+            android.widget.ListView list = a.findViewById(R.id.history);
+            assertEquals(2, list.getCount());
+            android.view.View rowA = list.getAdapter().getView(0, null, list);
+            assertEquals(android.view.View.VISIBLE, rowA.findViewById(R.id.state_badge).getVisibility());
+            assertEquals("APPROVAL", ((TextView)rowA.findViewById(R.id.state_badge)).getText().toString());
+            assertEquals("2h", ((TextView)rowA.findViewById(R.id.updated_at)).getText().toString());
+
+            // Attention filter shows only row A
+            a.findViewById(R.id.filter_attention).performClick();
+            assertEquals(1, list.getCount());
+            assertEquals("A", ((JSONObject)list.getItemAtPosition(0)).getString("session_id"));
+
+            // Back to All, search for "Notes"
+            a.findViewById(R.id.filter_all).performClick();
+            ((EditText)a.findViewById(R.id.search_chats)).setText("notes");
+            assertEquals(1, list.getCount());
+            assertEquals("B", ((JSONObject)list.getItemAtPosition(0)).getString("session_id"));
+            a.findViewById(R.id.search_clear).performClick();
+            assertEquals(2, list.getCount());
+
+            // Live refresh on sessions.changed (debounced 400ms)
+            a.event(fields("type", "sessions.changed", "payload", fields("full_refresh", true)));
+            assertTrue("Should debounce before firing loadList", socket.requests.isEmpty());
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(450));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+        }
+    }
+
+    @Test public void inboxSessionActionsRenamePinArchiveDeleteAndProfiles() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            ChatActivity a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.reply("session.list", fields("sessions", new JSONArray()
+                    .put(fields("session_id", "A", "title", "First"))
+                    .put(fields("session_id", "B", "title", "Second"))));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+
+            android.widget.ListView list = a.findViewById(R.id.history);
+            // Pin B via row_more -> B moves to index 0
+            list.getAdapter().getView(1, null, list).findViewById(R.id.row_more).performClick();
+            var actionsDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            shadowOf(actionsDlg).clickOnItem(1); // Pin
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals("B", ((JSONObject)list.getItemAtPosition(0)).getString("session_id"));
+
+            // Pinned filter shows only B
+            a.findViewById(R.id.filter_pinned).performClick();
+            assertEquals(1, list.getCount());
+            a.findViewById(R.id.filter_all).performClick();
+
+            // Archive B -> session.archive removes it from visible list
+            list.getAdapter().getView(0, null, list).findViewById(R.id.row_more).performClick();
+            shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(2);
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            JSONObject archParams = socket.reply("session.archive", fields("archived", true));
+            assertEquals("B", archParams.getString("session_id"));
+            assertTrue(archParams.getBoolean("archived"));
+            assertEquals(1, list.getCount());
+
+            // Delete A -> confirm -> session.delete removes it
+            list.getAdapter().getView(0, null, list).findViewById(R.id.row_more).performClick();
+            shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(3);
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            JSONObject delParams = socket.reply("session.delete", fields("deleted", true));
+            assertEquals("A", delParams.getString("session_id"));
+            assertEquals(0, list.getCount());
+
+            // Profile switcher
+            a.findViewById(R.id.profile_pick).performClick();
+            socket.reply("profiles.list", fields("active", "default", "profiles", new JSONArray()
+                    .put(fields("name", "default", "active", true))
+                    .put(fields("name", "work", "active", false))));
+            shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1);
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            JSONObject swParams = socket.reply("profiles.switch", fields("active", "work"));
+            assertEquals("work", swParams.getString("name"));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+        }
+    }
 }

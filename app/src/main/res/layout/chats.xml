@@ -63,7 +63,7 @@
             android:fontFamily="monospace" android:textColor="@color/signal_vermilion_dark" />
     </LinearLayout>
 
-    <!-- Project / Workspace Selector Strip -->
+    <!-- Project / Workspace & Profile Selector Strip -->
     <LinearLayout android:id="@+id/project_bar" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:background="@drawable/module_header"
         android:gravity="center_vertical" android:paddingHorizontal="12dp"
@@ -75,7 +75,54 @@
             android:gravity="start|center_vertical" android:fontFamily="monospace"
             android:textSize="12sp" android:maxLines="1" android:ellipsize="end"
             android:text="@string/all_projects" />
+        <Button style="@style/KeycapSecondary" android:id="@+id/profile_pick"
+            android:layout_width="wrap_content" android:minHeight="48dp"
+            android:layout_marginStart="6dp" android:fontFamily="monospace"
+            android:textSize="11sp" android:text="@string/tel_profiles"
+            android:paddingHorizontal="10dp" />
     </LinearLayout>
+
+    <!-- Search & Filter Strip -->
+    <LinearLayout android:id="@+id/search_bar" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical"
+        android:background="@color/panel_bg" android:paddingHorizontal="12dp"
+        android:paddingTop="6dp" android:paddingBottom="6dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <EditText style="@style/Field" android:id="@+id/search_chats"
+                android:layout_width="0dp" android:layout_weight="1"
+                android:minHeight="42dp" android:textSize="13sp"
+                android:hint="@string/search_chats_hint" android:maxLines="1"
+                android:inputType="text" android:imeOptions="actionSearch"
+                android:saveEnabled="false" android:paddingVertical="6dp" />
+            <Button style="@style/Action" android:id="@+id/search_clear"
+                android:layout_width="wrap_content" android:minWidth="44dp" android:minHeight="42dp"
+                android:text="×" android:textSize="16sp" android:visibility="gone"
+                android:contentDescription="@string/search_clear_desc" />
+        </LinearLayout>
+        <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" android:scrollbars="none">
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <Button style="@style/KeycapSecondary" android:id="@+id/filter_all"
+                    android:layout_width="wrap_content" android:minHeight="36dp"
+                    android:paddingHorizontal="12dp" android:fontFamily="monospace"
+                    android:textSize="11sp" android:text="@string/filter_all" />
+                <Button style="@style/KeycapSecondary" android:id="@+id/filter_attention"
+                    android:layout_width="wrap_content" android:minHeight="36dp"
+                    android:layout_marginStart="6dp" android:paddingHorizontal="12dp"
+                    android:fontFamily="monospace" android:textSize="11sp"
+                    android:text="@string/filter_attention" />
+                <Button style="@style/KeycapSecondary" android:id="@+id/filter_pinned"
+                    android:layout_width="wrap_content" android:minHeight="36dp"
+                    android:layout_marginStart="6dp" android:paddingHorizontal="12dp"
+                    android:fontFamily="monospace" android:textSize="11sp"
+                    android:text="@string/filter_pinned" />
+            </LinearLayout>
+        </HorizontalScrollView>
+    </LinearLayout>
+    <View android:layout_width="match_parent" android:layout_height="1dp"
+        android:background="@color/panel_border" />
 
     <!-- Channel Rack Body -->
     <LinearLayout android:layout_width="match_parent" android:layout_height="0dp"
