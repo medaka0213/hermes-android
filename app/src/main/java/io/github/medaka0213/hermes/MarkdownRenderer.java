@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.text.TextUtils;
+import android.text.method.ArrowKeyMovementMethod;
 import android.text.method.LinkMovementMethod;
 import android.view.Gravity;
 import android.view.View;
@@ -83,28 +84,46 @@ final class MarkdownRenderer {
     }
 
     void bind(TextView contentView, LinearLayout blocksContainer, String raw, boolean renderMarkdown, boolean streaming) {
-        if (blocksContainer != null) blocksContainer.removeAllViews();
         if (!renderMarkdown || raw == null || raw.isEmpty()) {
-            if (blocksContainer != null) blocksContainer.setVisibility(View.GONE);
+            if (blocksContainer != null) {
+                blocksContainer.removeAllViews();
+                blocksContainer.setTag(null);
+                blocksContainer.setVisibility(View.GONE);
+            }
             contentView.setVisibility(View.VISIBLE);
-            contentView.setMovementMethod(null);
+            contentView.setMovementMethod(ArrowKeyMovementMethod.getInstance());
             contentView.setText(raw == null ? "" : raw);
+            return;
+        }
+        String bindKey = (streaming ? "1:" : "0:") + raw;
+        if (blocksContainer != null && blocksContainer.getVisibility() == View.VISIBLE
+                && bindKey.equals(blocksContainer.getTag())) {
+            // Identical content already rendered; keep views and horizontal scroll offsets intact.
+            contentView.setVisibility(View.GONE);
             return;
         }
         List<MarkdownBlocks.Block> blocks = MarkdownBlocks.parse(raw, streaming);
         if (blocks.isEmpty()) {
-            if (blocksContainer != null) blocksContainer.setVisibility(View.GONE);
+            if (blocksContainer != null) {
+                blocksContainer.removeAllViews();
+                blocksContainer.setTag(null);
+                blocksContainer.setVisibility(View.GONE);
+            }
             contentView.setVisibility(View.VISIBLE);
-            contentView.setMovementMethod(null);
+            contentView.setMovementMethod(ArrowKeyMovementMethod.getInstance());
             contentView.setText(raw);
             return;
         }
         if (blocksContainer == null || !MarkdownBlocks.hasStructuredBlocks(blocks)) {
-            if (blocksContainer != null) blocksContainer.setVisibility(View.GONE);
+            if (blocksContainer != null) {
+                blocksContainer.removeAllViews();
+                blocksContainer.setTag(null);
+                blocksContainer.setVisibility(View.GONE);
+            }
             contentView.setVisibility(View.VISIBLE);
             if (!MarkdownBlocks.looksLikeMarkdown(raw)) {
-                // Plain text (including leading-indented text) stays verbatim without CommonMark indent stripping.
-                contentView.setMovementMethod(null);
+                // Plain text (including leading-indented text and streaming deltas) stays verbatim.
+                contentView.setMovementMethod(ArrowKeyMovementMethod.getInstance());
                 contentView.setText(raw);
             } else {
                 markwon.setMarkdown(contentView, raw);
@@ -112,13 +131,36 @@ final class MarkdownRenderer {
             }
             return;
         }
+        blocksContainer.setTag(bindKey);
         contentView.setVisibility(View.GONE);
         contentView.setText(raw);
         blocksContainer.setVisibility(View.VISIBLE);
         float d = ctx.getResources().getDisplayMetrics().density;
         int gap = Math.round(8 * d);
+        while (blocksContainer.getChildCount() > blocks.size()) {
+            blocksContainer.removeViewAt(blocksContainer.getChildCount() - 1);
+        }
         for (int i = 0; i < blocks.size(); i++) {
             MarkdownBlocks.Block block = blocks.get(i);
+            String key = blockKey(block);
+            View existing = i < blocksContainer.getChildCount() ? blocksContainer.getChildAt(i) : null;
+            if (existing != null && key.equals(existing.getTag(R.id.blocks))) {
+                continue; // Unchanged block: preserve view & horizontal scroll offset.
+            }
+            if (existing != null && block instanceof MarkdownBlocks.Code c && "code_card".equals(existing.getTag())) {
+                TextView codeView = existing.findViewWithTag("code_body");
+                TextView langView = existing.findViewWithTag("code_lang");
+                if (codeView != null) {
+                    codeView.setText(SyntaxHighlighter.highlight(c.code(), c.language()));
+                    if (langView != null) {
+                        langView.setText(c.language() == null || c.language().isEmpty()
+                                ? ctx.getString(R.string.code_plain)
+                                : c.language().toUpperCase(Locale.ROOT));
+                    }
+                    existing.setTag(R.id.blocks, key);
+                    continue; // Streaming code block updated in place without resetting HorizontalScrollView.
+                }
+            }
             View child;
             if (block instanceof MarkdownBlocks.Prose p) {
                 child = buildProseView(p.markdown());
@@ -130,11 +172,50 @@ final class MarkdownRenderer {
                 MarkdownBlocks.Callout c = (MarkdownBlocks.Callout) block;
                 child = buildCalloutView(c);
             }
+            child.setTag(R.id.blocks, key);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (i > 0) lp.topMargin = gap;
-            blocksContainer.addView(child, lp);
+            if (existing != null) {
+                int prevScroll = captureScrollX(existing);
+                blocksContainer.removeViewAt(i);
+                blocksContainer.addView(child, i, lp);
+                if (prevScroll > 0) restoreScrollPosition(child, prevScroll);
+            } else {
+                blocksContainer.addView(child, lp);
+            }
         }
+    }
+
+    private static String blockKey(MarkdownBlocks.Block block) {
+        if (block instanceof MarkdownBlocks.Prose p) return "P:" + p.markdown();
+        if (block instanceof MarkdownBlocks.Code c) return "C:" + c.language() + ":" + c.code();
+        if (block instanceof MarkdownBlocks.Table t) return "T:" + t.headers() + ":" + t.rows();
+        MarkdownBlocks.Callout c = (MarkdownBlocks.Callout) block;
+        return "A:" + c.kind() + ":" + c.body();
+    }
+
+    private static int captureScrollX(View blockView) {
+        HorizontalScrollView hsv = findHorizontalScroll(blockView);
+        return hsv == null ? 0 : hsv.getScrollX();
+    }
+
+    private static void restoreScrollPosition(View blockView, int scrollX) {
+        HorizontalScrollView hsv = findHorizontalScroll(blockView);
+        if (hsv != null) {
+            hsv.post(() -> hsv.scrollTo(scrollX, 0));
+        }
+    }
+
+    private static HorizontalScrollView findHorizontalScroll(View root) {
+        if (root instanceof HorizontalScrollView hsv) return hsv;
+        if (root instanceof ViewGroup vg) {
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                HorizontalScrollView found = findHorizontalScroll(vg.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     private TextView buildProseView(String md) {
@@ -144,6 +225,7 @@ final class MarkdownRenderer {
         tv.setLineSpacing(Math.round(3 * ctx.getResources().getDisplayMetrics().density), 1.0f);
         tv.setTextIsSelectable(true);
         if (!MarkdownBlocks.looksLikeMarkdown(md)) {
+            tv.setMovementMethod(ArrowKeyMovementMethod.getInstance());
             tv.setText(md);
         } else {
             markwon.setMarkdown(tv, md);
@@ -156,8 +238,7 @@ final class MarkdownRenderer {
         CharSequence cs = tv.getText();
         boolean hasLinks = cs instanceof android.text.Spanned sp
                 && sp.getSpans(0, sp.length(), android.text.style.ClickableSpan.class).length > 0;
-        if (hasLinks) tv.setMovementMethod(LinkMovementMethod.getInstance());
-        else tv.setMovementMethod(null);
+        tv.setMovementMethod(hasLinks ? LinkMovementMethod.getInstance() : ArrowKeyMovementMethod.getInstance());
     }
 
     private View buildCodeCard(String language, String code) {
@@ -174,6 +255,7 @@ final class MarkdownRenderer {
         header.setPadding(Math.round(10 * d), Math.round(4 * d), Math.round(6 * d), Math.round(4 * d));
 
         TextView langView = new TextView(ctx);
+        langView.setTag("code_lang");
         langView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         langView.setTextSize(11);
         langView.setTextColor(ctx.getColor(R.color.bezel_muted));
@@ -193,15 +275,6 @@ final class MarkdownRenderer {
         copyBtn.setMinimumHeight(Math.round(36 * d));
         copyBtn.setPadding(Math.round(10 * d), 0, Math.round(10 * d), 0);
         copyBtn.setText(R.string.copy_code);
-        copyBtn.setOnClickListener(v -> {
-            ClipboardManager cm = ctx.getSystemService(ClipboardManager.class);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("code", code));
-                copyBtn.setText(R.string.copied);
-                Toast.makeText(ctx, R.string.copied, Toast.LENGTH_SHORT).show();
-                copyBtn.postDelayed(() -> copyBtn.setText(R.string.copy_code), 1500);
-            }
-        });
         header.addView(copyBtn);
         card.addView(header);
 
@@ -217,6 +290,15 @@ final class MarkdownRenderer {
         codeView.setTextIsSelectable(true);
         codeView.setHorizontallyScrolling(true);
         codeView.setText(SyntaxHighlighter.highlight(code, language));
+        copyBtn.setOnClickListener(v -> {
+            ClipboardManager cm = ctx.getSystemService(ClipboardManager.class);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("code", codeView.getText().toString()));
+                copyBtn.setText(R.string.copied);
+                Toast.makeText(ctx, R.string.copied, Toast.LENGTH_SHORT).show();
+                copyBtn.postDelayed(() -> copyBtn.setText(R.string.copy_code), 1500);
+            }
+        });
         scroll.addView(codeView);
         card.addView(scroll);
         return card;

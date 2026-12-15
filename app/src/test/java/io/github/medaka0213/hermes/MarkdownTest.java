@@ -114,4 +114,47 @@ public class MarkdownTest {
         assertTrue(blocks.get(0) instanceof MarkdownBlocks.Code);
         assertTrue(((MarkdownBlocks.Code) blocks.get(0)).code().contains("nested"));
     }
+
+    @Test public void stripsOpeningFenceIndentationAndRendersStandaloneEmphasis() {
+        String indented = "  ```python\n  def answer():\n      return 42\n  ```";
+        List<MarkdownBlocks.Block> blocks = MarkdownBlocks.parse(indented, false);
+        assertEquals(1, blocks.size());
+        assertEquals("def answer():\n    return 42", ((MarkdownBlocks.Code) blocks.get(0)).code());
+        assertTrue(MarkdownBlocks.looksLikeMarkdown("This is *important*."));
+        assertTrue(MarkdownBlocks.looksLikeMarkdown("1) First item"));
+        assertFalse(MarkdownBlocks.looksLikeMarkdown("    indented code"));
+        assertFalse(MarkdownBlocks.looksLikeMarkdown(" More text."));
+    }
+
+    @Test public void preservesSelectionMovementAndHorizontalScrollOnRebind() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            MarkdownRenderer renderer = new MarkdownRenderer(a);
+            TextView tv = new TextView(a);
+            LinearLayout blocks = new LinearLayout(a);
+
+            // Plain user message keeps ArrowKeyMovementMethod (selectable)
+            renderer.bind(tv, blocks, "hello user", false, false);
+            assertNotNull(tv.getMovementMethod());
+
+            // Single-delimiter italic renders via Markwon (no raw asterisks)
+            renderer.bind(tv, blocks, "This is *important*.", true, false);
+            assertEquals("This is important.", tv.getText().toString());
+            assertNotNull(tv.getMovementMethod());
+
+            // Streaming rebind reuses unchanged & growing code card HorizontalScrollView without recreating it
+            String first = "```java\nint x = 1;";
+            renderer.bind(tv, blocks, first, true, true);
+            android.widget.HorizontalScrollView hsv1 =
+                    (android.widget.HorizontalScrollView)((LinearLayout)blocks.getChildAt(0)).getChildAt(1);
+            renderer.bind(tv, blocks, first + "\nint y = 2;\n```\nmore prose", true, true);
+            android.widget.HorizontalScrollView hsv2 =
+                    (android.widget.HorizontalScrollView)((LinearLayout)blocks.getChildAt(0)).getChildAt(1);
+            assertSame(hsv1, hsv2);
+            // Copy button reflects the updated streamed code body
+            blocks.getChildAt(0).findViewWithTag("copy_code").performClick();
+            ClipboardManager cm = a.getSystemService(ClipboardManager.class);
+            assertEquals("int x = 1;\nint y = 2;", cm.getPrimaryClip().getItemAt(0).getText().toString());
+        }
+    }
 }

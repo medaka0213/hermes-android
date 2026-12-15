@@ -35,6 +35,8 @@ final class MarkdownBlocks {
             // 1. Fenced code block (``` or ~~~)
             Matcher fence = FENCE_OPEN.matcher(line);
             if (fence.matches()) {
+                int fenceIndent = 0;
+                while (fenceIndent < line.length() && line.charAt(fenceIndent) == ' ') fenceIndent++;
                 String marker = fence.group(1);
                 char ch = marker.charAt(0);
                 int len = marker.length();
@@ -51,7 +53,7 @@ final class MarkdownBlocks {
                     StringBuilder code = new StringBuilder();
                     for (int j = i + 1; j < end; j++) {
                         if (j > i + 1) code.append('\n');
-                        code.append(lines[j]);
+                        code.append(stripIndent(lines[j], fenceIndent));
                     }
                     out.add(new Code(lang, code.toString()));
                     i = closeIdx >= 0 ? closeIdx + 1 : lines.length;
@@ -114,9 +116,17 @@ final class MarkdownBlocks {
 
     static boolean looksLikeMarkdown(String text) {
         if (text == null || text.isEmpty()) return false;
-        return text.contains("**") || text.contains("__") || text.contains("~~")
-                || text.contains("`") || text.contains("](") || text.contains("http://")
-                || text.contains("https://") || text.matches("(?s).*(?m)^ {0,3}(#{1,6}\\s|>\\s|[-*+]\\s|\\d+\\.\\s|---+\\s*$).*");
+        return text.contains("*") || text.contains("_") || text.contains("~~")
+                || text.contains("`") || text.contains("](")
+                || text.contains("http://") || text.contains("https://")
+                || text.matches("(?s).*(?m)^ {0,3}(#{1,6}\\s|>\\s|[-*+]\\s|\\d+[.)]\\s|(?:===+|---+)[ \\t]*$).*");
+    }
+
+    private static String stripIndent(String line, int maxSpaces) {
+        if (maxSpaces <= 0 || line.isEmpty()) return line;
+        int remove = 0;
+        while (remove < maxSpaces && remove < line.length() && line.charAt(remove) == ' ') remove++;
+        return remove == 0 ? line : line.substring(remove);
     }
 
     private static void flushProse(List<Block> out, StringBuilder prose) {
