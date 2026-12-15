@@ -4,8 +4,8 @@
     android:fitsSystemWindows="true" android:orientation="vertical"
     android:background="@color/chassis_bg">
 
-    <!-- Jet-black hardware bezel header -->
-    <LinearLayout android:layout_width="match_parent" android:layout_height="52dp"
+    <!-- Jet-black hardware bezel header (compact 48dp) -->
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp"
         android:background="@color/bezel_bg" android:gravity="center_vertical"
         android:paddingHorizontal="4dp">
         <Button style="@style/BezelAction" android:id="@+id/up" android:text="@string/sessions" />
@@ -16,41 +16,43 @@
         <Button style="@style/BezelAction" android:id="@+id/refresh" android:text="@string/refresh" />
     </LinearLayout>
 
-    <!-- Permanent 2-column Hardware Telemetry Strip: strictly separates Connection (LINK) vs Job (TASK) -->
-    <LinearLayout android:layout_width="match_parent" android:layout_height="34dp"
-        android:background="@drawable/telemetry_bar" android:orientation="horizontal"
-        android:gravity="center_vertical">
-        <LinearLayout android:layout_width="0dp" android:layout_height="match_parent"
-            android:layout_weight="1" android:gravity="center_vertical" android:paddingHorizontal="12dp">
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:fontFamily="monospace" android:textSize="10sp" android:letterSpacing="0.08"
-                android:textColor="@color/ink_hint" android:text="@string/tel_link" />
-            <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+    <!-- Slim Hardware Telemetry & Compact Controls Summary Strip (LINK | TASK | Controls toggle) -->
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:minHeight="36dp" android:background="@drawable/telemetry_bar"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
+            android:gravity="center_vertical" android:paddingHorizontal="10dp">
             <View android:id="@+id/link_dot" android:layout_width="7dp" android:layout_height="7dp"
-                android:layout_marginEnd="6dp" android:background="@drawable/led_green" />
+                android:layout_marginEnd="5dp" android:background="@drawable/led_green" />
             <TextView android:id="@+id/link_state" android:layout_width="wrap_content"
-                android:layout_height="wrap_content" android:fontFamily="monospace" android:textSize="11sp"
+                android:layout_height="wrap_content" android:fontFamily="monospace" android:textSize="10sp"
                 android:textStyle="bold" android:textColor="@color/led_green" android:text="@string/tel_online" />
         </LinearLayout>
         <View android:layout_width="1dp" android:layout_height="match_parent"
             android:background="@color/panel_border" />
-        <LinearLayout android:layout_width="0dp" android:layout_height="match_parent"
-            android:layout_weight="1" android:gravity="center_vertical" android:paddingHorizontal="12dp">
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:fontFamily="monospace" android:textSize="10sp" android:letterSpacing="0.08"
-                android:textColor="@color/ink_hint" android:text="@string/tel_task" />
-            <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
+            android:gravity="center_vertical" android:paddingHorizontal="10dp">
             <View android:id="@+id/task_dot" android:layout_width="7dp" android:layout_height="7dp"
-                android:layout_marginEnd="6dp" android:background="@drawable/led_muted" />
+                android:layout_marginEnd="5dp" android:background="@drawable/led_muted" />
             <TextView android:id="@+id/task_state" android:layout_width="wrap_content"
-                android:layout_height="wrap_content" android:fontFamily="monospace" android:textSize="11sp"
+                android:layout_height="wrap_content" android:fontFamily="monospace" android:textSize="10sp"
                 android:textStyle="bold" android:textColor="@color/ink_secondary" android:text="@string/tel_ready" />
         </LinearLayout>
+        <View android:layout_width="1dp" android:layout_height="match_parent"
+            android:background="@color/panel_border" />
+        <Button style="@style/Action" android:id="@+id/controls_toggle"
+            android:layout_width="0dp" android:layout_weight="1" android:minHeight="48dp"
+            android:gravity="end|center_vertical" android:paddingHorizontal="10dp"
+            android:fontFamily="monospace" android:textSize="11sp"
+            android:textColor="@color/ink_primary" android:maxLines="1" android:ellipsize="end"
+            android:contentDescription="@string/controls_toggle_desc"
+            android:text="@string/tel_model" />
     </LinearLayout>
 
-    <!-- Instrument Control Bar: Model / Effort / Workspace Folder + Live STOP keycap -->
-    <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:scrollbars="none" android:background="@drawable/module_header">
+    <!-- Collapsible Instrument Control Strip: Model / Effort / Workspace Folder -->
+    <HorizontalScrollView android:id="@+id/controls_strip" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:scrollbars="none"
+        android:background="@drawable/module_header" android:visibility="gone">
         <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:orientation="horizontal" android:gravity="center_vertical"
             android:paddingHorizontal="10dp" android:paddingVertical="4dp">
@@ -65,10 +67,6 @@
                 android:layout_marginStart="6dp" android:minHeight="48dp"
                 android:fontFamily="monospace" android:textSize="11sp"
                 android:maxLines="1" android:ellipsize="end" android:text="@string/tel_project" />
-            <Button style="@style/SubmitSignal" android:id="@+id/stop"
-                android:layout_marginStart="6dp" android:minHeight="48dp"
-                android:fontFamily="monospace" android:textSize="12sp"
-                android:text="@string/stop" android:visibility="gone" />
         </LinearLayout>
     </HorizontalScrollView>
 
@@ -128,6 +126,13 @@
         android:layout_marginHorizontal="10dp" android:layout_marginTop="6dp"
         android:layout_marginBottom="4dp" android:visibility="gone" android:text="@string/review" />
 
+    <!-- Queued Pending Turns Indicator -->
+    <TextView android:id="@+id/queue_banner" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:background="@drawable/module_header"
+        android:paddingHorizontal="12dp" android:paddingVertical="5dp"
+        android:fontFamily="monospace" android:textSize="11sp" android:textStyle="bold"
+        android:textColor="@color/led_green" android:visibility="gone" />
+
     <!-- Queued Outbound Image Attachments Strip -->
     <HorizontalScrollView android:id="@+id/attachments_bar" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:scrollbars="none"
@@ -135,13 +140,13 @@
         <LinearLayout android:id="@+id/attachments_list" android:layout_width="wrap_content"
             android:layout_height="wrap_content" android:orientation="horizontal"
             android:gravity="center_vertical" android:paddingHorizontal="10dp"
-            android:paddingVertical="4dp" />
+            android:paddingVertical="6dp" />
     </HorizontalScrollView>
 
     <!-- Matte Hardware Composer Deck -->
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:background="@drawable/composer_deck" android:gravity="bottom"
-        android:paddingHorizontal="10dp" android:paddingVertical="9dp">
+        android:paddingHorizontal="10dp" android:paddingVertical="8dp">
         <Button style="@style/KeycapSecondary" android:id="@+id/attach"
             android:text="@string/attach_image" android:minHeight="50dp"
             android:fontFamily="monospace" android:textSize="12sp"
@@ -151,7 +156,17 @@
             android:hint="@string/message_hint" android:maxLines="4" android:maxLength="16000"
             android:inputType="textMultiLine|textCapSentences"
             android:imeOptions="flagNoPersonalizedLearning|flagNoExtractUi" />
+        <Button style="@style/KeycapSecondary" android:id="@+id/queue_btn"
+            android:text="@string/queue_send" android:minHeight="50dp"
+            android:fontFamily="monospace" android:textSize="11sp"
+            android:paddingHorizontal="10dp" android:layout_marginStart="6dp"
+            android:visibility="gone" />
+        <Button style="@style/SubmitSignal" android:id="@+id/stop_compact"
+            android:text="■" android:contentDescription="@string/stop"
+            android:minWidth="48dp" android:minHeight="50dp"
+            android:paddingHorizontal="12dp" android:layout_marginStart="6dp"
+            android:visibility="gone" />
         <Button style="@style/Submit" android:id="@+id/send" android:text="@string/send"
-            android:minHeight="50dp" android:layout_marginStart="8dp" />
+            android:minHeight="50dp" android:layout_marginStart="6dp" />
     </LinearLayout>
 </LinearLayout>

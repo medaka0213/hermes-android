@@ -872,4 +872,43 @@ public class ChatTest {
             assertTrue(createParams.getBoolean("cwd_explicit"));
         }
     }
+
+    @Test public void preservesPerSessionDraftInMemoryAndPrefillsSharedTextWithoutAutoSending() throws Exception {
+        savedLogin();
+        Intent shareIntent = new Intent().putExtra("origin", ORIGIN).putExtra("shared_text", "https://example.org/doc");
+        try (var screen = Robolectric.buildActivity(ChatActivity.class, shareIntent)) {
+            screen.get().getSharedPreferences("webapp", 0).edit().putString("origin", ORIGIN).apply();
+            screen.setup();
+            ChatActivity a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.list();
+            assertTrue(a.findViewById(R.id.share_banner).isShown());
+
+            // Open chat A -> shared text is prefilled without auto-sending
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A"));
+            EditText draftA = a.findViewById(R.id.draft);
+            assertEquals("https://example.org/doc", draftA.getText().toString());
+            assertTrue("Shared text must not auto-send", socket.requests.isEmpty());
+
+            // Append user notes, leave room A, open room B, return to room A -> draft restored
+            draftA.setText("https://example.org/doc\nSummarize this");
+            a.findViewById(R.id.up).performClick();
+            socket.reply("session.detach", fields());
+            socket.list();
+            assertFalse(a.findViewById(R.id.share_banner).isShown());
+
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 1, 1);
+            socket.reply("session.resume", snapshot("B"));
+            assertEquals("", ((EditText)a.findViewById(R.id.draft)).getText().toString());
+            a.findViewById(R.id.up).performClick();
+            socket.reply("session.detach", fields());
+            socket.list();
+
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A"));
+            assertEquals("https://example.org/doc\nSummarize this",
+                    ((EditText)a.findViewById(R.id.draft)).getText().toString());
+        }
+    }
 }
