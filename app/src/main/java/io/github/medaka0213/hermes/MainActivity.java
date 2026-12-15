@@ -98,8 +98,10 @@ public final class MainActivity extends Activity {
         if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
         String type = intent.getType();
         if (type == null || !type.startsWith("text/")) return;
-        String body = intent.getStringExtra(Intent.EXTRA_TEXT);
-        String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        CharSequence rawBody = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        CharSequence rawSubject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
+        String body = rawBody == null ? null : rawBody.toString();
+        String subject = rawSubject == null ? null : rawSubject.toString();
         StringBuilder sb = new StringBuilder();
         if (subject != null && !subject.trim().isEmpty() && (body == null || !body.contains(subject.trim()))) {
             sb.append(subject.trim()).append('\n');

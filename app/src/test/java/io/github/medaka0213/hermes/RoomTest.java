@@ -344,6 +344,8 @@ public class RoomTest {
             new Room(a, recorder, () -> {}, data, "test");
             assertFalse(a.findViewById(R.id.review).isShown());
             assertFalse(a.findViewById(R.id.send).isEnabled());
+            assertTrue("Compact stop stays available while waiting on approval", a.findViewById(R.id.stop_compact).isShown());
+            assertTrue(a.findViewById(R.id.stop_compact).isEnabled());
             assertTrue(calls.isEmpty());
         }
     }
@@ -464,7 +466,7 @@ public class RoomTest {
             ChatActivity a = screen.get();
             JSONObject snap = snapshot().put("running", true).put("execution_generation", 7)
                     .put("info", fields("model", "anthropic/claude-sonnet-4-6", "reasoning_effort", "high", "cwd", "/work/app"));
-            new Room(a, recorder, () -> {}, snap, "Chat");
+            Room room = new Room(a, recorder, () -> {}, snap, "Chat");
             EditText draft = a.findViewById(R.id.draft);
             TextView send = a.findViewById(R.id.send);
             android.view.View queueBtn = a.findViewById(R.id.queue_btn);
@@ -485,6 +487,7 @@ public class RoomTest {
             assertEquals("A", calls.get(0).params().getString("session_id"));
             assertEquals(7, calls.get(0).params().getInt("execution_generation"));
             assertEquals("Focus on tests first", calls.get(0).params().getString("text"));
+            assertFalse("Cannot leave while steer is in flight", room.leave());
             calls.get(0).done().accept(fields("status", "queued", "text", "Focus on tests first"));
             assertEquals("", draft.getText().toString());
             assertEquals(a.getString(R.string.stop_symbol), send.getText().toString());

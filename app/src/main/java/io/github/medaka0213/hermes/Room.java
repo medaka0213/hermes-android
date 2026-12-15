@@ -940,7 +940,7 @@ final class Room {
             queueBtn.setAlpha(queueBtn.isEnabled() ? 1 : 0.5f);
         }
         if (stopCompact != null) {
-            boolean showCompactStop = running && !question && !waiting && hasComposerPayload();
+            boolean showCompactStop = running && !isStopPrimaryMode();
             stopCompact.setVisibility(showCompactStop ? View.VISIBLE : View.GONE);
             stopCompact.setEnabled(showCompactStop && online && attached && !loading && !stopping);
             stopCompact.setAlpha(stopCompact.isEnabled() ? 1 : 0.5f);
@@ -1355,7 +1355,7 @@ final class Room {
     }
 
     boolean leave() {
-        if (submitting) return false;
+        if (submitting || steering) return false;
         closeReview();
         closeErrorDialog();
         loseSubscription();
