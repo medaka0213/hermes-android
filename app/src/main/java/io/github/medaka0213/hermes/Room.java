@@ -1432,19 +1432,21 @@ final class Room {
         long started = android.os.SystemClock.uptimeMillis();
         rpc.call("slash.exec", fields("session_id", id, "command", command), result -> {
             // A timed-out command may still be running, so only a refusal moves on to command.dispatch.
-            if (result != null || android.os.SystemClock.uptimeMillis() - started >= 29000) {
-                finishSlashCommand(command, result, followAlias);
+            if (result != null || timedOut(started)) {
+                finishSlashCommand(command, result, followAlias, started);
                 return;
             }
             String[] parts = command.substring(1).split("\\s+", 2);
             rpc.call("command.dispatch", fields("session_id", id, "name", parts[0],
-                    "arg", parts.length > 1 ? parts[1] : ""), reply -> finishSlashCommand(command, reply, followAlias));
+                    "arg", parts.length > 1 ? parts[1] : ""),
+                    reply -> finishSlashCommand(command, reply, followAlias, started));
         });
     }
 
-    private void finishSlashCommand(String command, JSONObject result, boolean followAlias) {
+    private void finishSlashCommand(String command, JSONObject result, boolean followAlias, long started) {
         submitting = false;
         if (left || activity.isFinishing() || activity.isDestroyed()) return;
+        if (result == null && timedOut(started)) { draft.setText(""); reportUnfinished(); return; }
         if (result == null) {
             controls(0);
             android.widget.Toast.makeText(activity, activity.withReason(R.string.command_failed),
@@ -1470,6 +1472,17 @@ final class Room {
             return;
         }
         if ("prefill".equals(type)) draft.setText(message);
+        sync();
+    }
+
+    /** The gateway client gives up on auxiliary requests after 30 seconds. */
+    private static boolean timedOut(long started) {
+        return android.os.SystemClock.uptimeMillis() - started >= 29000;
+    }
+
+    private void reportUnfinished() {
+        android.widget.Toast.makeText(activity, R.string.still_running, android.widget.Toast.LENGTH_LONG).show();
+        controls(0);
         sync();
     }
 
@@ -2047,8 +2060,10 @@ final class Room {
 
     private void compactSession() {
         if (left || !online || !attached || running) return;
+        long started = android.os.SystemClock.uptimeMillis();
         mutate("compress", result -> {
             if (left || activity.isFinishing() || activity.isDestroyed()) return;
+            if (result == null && timedOut(started)) { reportUnfinished(); return; }
             if (result == null) {
                 android.widget.Toast.makeText(activity, activity.withReason(R.string.compact_failed),
                         android.widget.Toast.LENGTH_LONG).show();
@@ -2115,9 +2130,11 @@ final class Room {
         auxDialog = new android.app.AlertDialog.Builder(activity)
                 .setTitle(R.string.rollback_confirm)
                 .setMessage(label)
-                .setPositiveButton(R.string.rollback_restore, (d, w) ->
+                .setPositiveButton(R.string.rollback_restore, (d, w) -> {
+                        long started = android.os.SystemClock.uptimeMillis();
                         rpc.call("rollback.restore", fields("session_id", id, "hash", ref), res -> {
                             if (left || activity.isFinishing() || activity.isDestroyed()) return;
+                            if (res == null && timedOut(started)) { reportUnfinished(); return; }
                             if (res == null || Boolean.FALSE.equals(res.opt("success"))) {
                                 String why = text(res, "error");
                                 android.widget.Toast.makeText(activity, why.isEmpty()
@@ -2129,7 +2146,8 @@ final class Room {
                                         android.widget.Toast.LENGTH_SHORT).show();
                                 sync();
                             }
-                        }))
+                        });
+                })
                 .setNeutralButton(R.string.rollback_diff, (d, w) ->
                         rpc.call("rollback.diff", fields("session_id", id, "hash", ref), res -> {
                             if (left || activity.isFinishing() || activity.isDestroyed()) return;

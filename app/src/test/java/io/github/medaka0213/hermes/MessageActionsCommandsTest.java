@@ -75,6 +75,20 @@ public class MessageActionsCommandsTest {
         }
     }
 
+    @Test public void slowCompactionIsNotReportedAsAFailure() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            new Room(a, recorder, () -> {}, fields("session_id", "A", "subscription_id", "sub",
+                    "prompts", new JSONArray(), "running", false, "display_messages", new JSONArray()), "Chat");
+            ((EditText)a.findViewById(R.id.draft)).setText("/compact");
+            a.findViewById(R.id.send).performClick();
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31));
+            calls.get(0).done().accept(null);
+            assertEquals(a.getString(R.string.still_running), org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            assertEquals("session.resume", calls.get(1).method());
+        }
+    }
+
     @Test public void staleMutationIsSentOnceMoreWithTheFencesFromTheRefusal() throws Exception {
         List<JSONObject> data = new ArrayList<>();
         data.add(fields("reason", "revision_conflict", "revision", 7, "execution_generation", 3));

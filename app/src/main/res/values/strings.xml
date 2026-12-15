@@ -244,4 +244,5 @@
     </plurals>
     <string name="command_failed">Could not run the command.</string>
     <string name="retry_attachments">Remove the attached images before retrying.</string>
+    <string name="still_running">No answer yet. It may still be running; refresh in a moment.</string>
 </resources>

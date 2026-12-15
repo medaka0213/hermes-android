@@ -202,4 +202,5 @@
     </plurals>
     <string name="command_failed">コマンドを実行できませんでした。</string>
     <string name="retry_attachments">再生成する前に添付画像を外してください。</string>
+    <string name="still_running">完了を確認できません。処理は続いている場合があります。少し待って更新してください。</string>
 </resources>
