@@ -869,8 +869,10 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = Math.round(12 * getResources().getDisplayMetrics().density);
         box.addView(previewCheck, lp);
-        previewCheck.setOnCheckedChangeListener((buttonView, isChecked) ->
-                prefs.edit().putBoolean(ChatAlerts.PREF_PREVIEW, isChecked).apply());
+        previewCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            prefs.edit().putBoolean(ChatAlerts.PREF_PREVIEW, isChecked).apply();
+            if (!isChecked) new ChatAlerts(app, binding).redactActive();
+        });
         new android.app.AlertDialog.Builder(this).setTitle(R.string.alerts_channel)
                 .setView(box)
                 .setPositiveButton(stop ? R.string.notify_disable : R.string.notify_enable, (d, w) -> {

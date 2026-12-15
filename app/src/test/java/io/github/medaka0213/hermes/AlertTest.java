@@ -169,4 +169,23 @@ public class AlertTest {
                     .getString(Notification.EXTRA_TITLE));
         }
     }
+
+    @Test public void redactsActiveNotificationsWhenPreviewsDisabled() {
+        try (var screen = ChatTest.open(ORIGIN)) {
+            var app = (TrialApp)screen.get().getApplication();
+            app.sessionTitles.put("pc", "Private Secret Room");
+            ChatAlerts alerts = new ChatAlerts(app, "binding");
+            alerts.event(fields("type", "message.complete", "session_id", "pc", "seq", 31,
+                    "replay_epoch", "E", "payload", fields("status", "complete", "admission_id", "done-1",
+                            "text", "Sensitive summary text")));
+            var before = app.notifications.getActiveNotifications()[0].getNotification();
+            assertEquals("Private Secret Room", before.extras.getString(Notification.EXTRA_TITLE));
+
+            alerts.redactActive();
+            var after = app.notifications.getActiveNotifications()[0].getNotification();
+            assertEquals("作業が完了しました", after.extras.getString(Notification.EXTRA_TITLE));
+            assertNull(after.extras.getCharSequence(Notification.EXTRA_TEXT));
+            assertNotNull(after.contentIntent);
+        }
+    }
 }

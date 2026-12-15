@@ -149,6 +149,29 @@ final class ChatAlerts {
 
     void read(String id) { manager.cancel(key(binding + ":" + id), CHAT); }
 
+    void redactActive() {
+        for (android.service.notification.StatusBarNotification sbn : manager.getActiveNotifications()) {
+            if (sbn.getId() != CHAT) continue;
+            Notification n = sbn.getNotification();
+            Notification pub = n == null ? null : n.publicVersion;
+            if (pub != null && n.contentIntent != null) {
+                CharSequence genericTitle = pub.extras == null ? null : pub.extras.getCharSequence(Notification.EXTRA_TITLE);
+                if (genericTitle != null && genericTitle.length() > 0) {
+                    Notification.Builder rebuilt = new Notification.Builder(app, TrialApp.CHANNEL)
+                            .setSmallIcon(R.drawable.wing)
+                            .setContentTitle(genericTitle)
+                            .setVisibility(Notification.VISIBILITY_PRIVATE)
+                            .setPublicVersion(pub)
+                            .setAutoCancel(true)
+                            .setContentIntent(n.contentIntent);
+                    manager.notify(sbn.getTag(), CHAT, rebuilt.build());
+                    continue;
+                }
+            }
+            manager.cancel(sbn.getTag(), CHAT);
+        }
+    }
+
     void test() { notify("", R.string.notify_test, "", ""); }
 
     private void remember(String tag, String epoch, long seq) {
