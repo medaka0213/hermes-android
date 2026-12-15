@@ -1,0 +1,123 @@
+package io.github.medaka0213.hermes;
+
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import static io.github.medaka0213.hermes.Gateway.fields;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34, qualifiers = "ja-rJP-w360dp-h760dp-port")
+public class ClarifyApprovalTest {
+    private record Req(String method, JSONObject params, Consumer<JSONObject> done) {}
+    private final List<Req> calls = new ArrayList<>();
+    private final Room.Rpc recorder = (m, p, d) -> calls.add(new Req(m, p, d));
+
+    private JSONObject baseSnap() {
+        return fields("session_id", "A", "subscription_id", "sub", "prompts", new JSONArray(),
+                "running", true, "info", fields("cwd", "/work/app"), "display_messages", new JSONArray());
+    }
+
+    @Test public void singleSelectClarifyChoiceChipSubmitsAnswerOnTap() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject q = fields("kind", "clarify", "prompt_id", "Q1", "execution_generation", 4,
+                    "question", "Which theme?", "choices", new JSONArray().put("Light").put("Dark"));
+            JSONObject snap = baseSnap().put("prompts", new JSONArray().put(q));
+            new Room(a, recorder, () -> {}, snap, "Chat");
+
+            assertTrue(a.findViewById(R.id.clarify_card).isShown());
+            assertEquals("Which theme?", ((TextView)a.findViewById(R.id.clarify_question)).getText().toString());
+            LinearLayout choices = a.findViewById(R.id.clarify_choices);
+            assertEquals(2, choices.getChildCount());
+            choices.getChildAt(1).performClick();
+
+            assertEquals(1, calls.size());
+            assertEquals("clarify.respond", calls.get(0).method());
+            assertEquals("Dark", calls.get(0).params().getString("answer"));
+            assertEquals("Q1", calls.get(0).params().getString("prompt_id"));
+            assertEquals(4, calls.get(0).params().getInt("execution_generation"));
+        }
+    }
+
+    @Test public void multiSelectClarifyTogglesChipsAndSubmitsBatch() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject q = fields("kind", "clarify", "prompt_id", "Q2", "execution_generation", 9,
+                    "question", "Select targets", "multi_select", true,
+                    "choices", new JSONArray().put("Android").put("Desktop").put("Web"));
+            new Room(a, recorder, () -> {}, baseSnap().put("prompts", new JSONArray().put(q)), "Chat");
+
+            LinearLayout choices = a.findViewById(R.id.clarify_choices);
+            View sendMulti = a.findViewById(R.id.clarify_multi_send);
+            assertFalse(sendMulti.isShown());
+            choices.getChildAt(0).performClick();
+            choices.getChildAt(2).performClick();
+            assertTrue(calls.isEmpty());
+            assertTrue(sendMulti.isShown());
+            sendMulti.performClick();
+
+            assertEquals(1, calls.size());
+            assertEquals("clarify.respond", calls.get(0).method());
+            assertEquals("Android, Web", calls.get(0).params().getString("answer"));
+        }
+    }
+
+    @Test public void inlineApprovalCardShowsQueueCountDirectOnceAndBroaderScopeWithConfirmation() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject p1 = fields("kind", "approval", "prompt_id", "P1", "execution_generation", 3,
+                    "description", "Run gradle tests", "command", "./gradlew test",
+                    "choices", new JSONArray().put("once").put("session").put("always").put("deny"));
+            JSONObject p2 = fields("kind", "approval", "prompt_id", "P2", "execution_generation", 3,
+                    "command", "git status", "choices", new JSONArray().put("once").put("deny"));
+            JSONObject snap = baseSnap().put("prompts", new JSONArray().put(p1).put(p2));
+            new Room(a, recorder, () -> {}, snap, "Chat");
+
+            assertTrue(a.findViewById(R.id.approval_card).isShown());
+            assertTrue(((TextView)a.findViewById(R.id.approval_title)).getText().toString().contains("1/2"));
+            assertEquals("./gradlew test", ((TextView)a.findViewById(R.id.approval_code)).getText().toString());
+
+            // Open More -> Allow this session -> Confirm -> sends choice=session
+            a.findViewById(R.id.approval_more).performClick();
+            var menu = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            org.robolectric.Shadows.shadowOf(menu).clickOnItem(0); // session
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertTrue("Must require confirmation before broader scope", calls.isEmpty());
+            var confirm = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            confirm.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+
+            assertEquals(1, calls.size());
+            assertEquals("approval.respond", calls.get(0).method());
+            assertEquals("session", calls.get(0).params().getString("choice"));
+            assertEquals("P1", calls.get(0).params().getString("prompt_id"));
+        }
+    }
+
+    @Test public void renderableEditDiffApprovalIsReviewableInline() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject edit = fields("path", "README.md", "diff", "- old line\n+ new line");
+            JSONObject p = fields("kind", "approval", "prompt_id", "E1", "execution_generation", 2,
+                    "edit", edit, "choices", new JSONArray().put("once").put("deny"));
+            new Room(a, recorder, () -> {}, baseSnap().put("prompts", new JSONArray().put(p)), "Chat");
+
+            assertTrue(a.findViewById(R.id.approval_card).isShown());
+            assertTrue(((TextView)a.findViewById(R.id.approval_code)).getText().toString().contains("+ new line"));
+            a.findViewById(R.id.approval_once).performClick();
+            assertEquals(1, calls.size());
+            assertEquals("approval.respond", calls.get(0).method());
+            assertEquals("once", calls.get(0).params().getString("choice"));
+        }
+    }
+}

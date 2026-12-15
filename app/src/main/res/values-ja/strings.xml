@@ -165,6 +165,14 @@
     <string name="work_running_tool">実行中: %1$s</string>
     <string name="work_done_count">%1$d件完了</string>
     <string name="todo_summary">TODO // %1$d/%2$d 完了</string>
+    <string name="clarify_submit_selected">選択を送信（%1$d件）</string>
+    <string name="approval_queue_count">承認待ち // %1$d/%2$d件</string>
+    <string name="allow_session">このセッションで許可</string>
+    <string name="allow_always">常に許可</string>
+    <string name="approval_more">その他…</string>
+    <string name="approval_confirm_scope">広い許可範囲を付与しますか？</string>
+    <string name="deny_with_reason">理由を添えて拒否</string>
+    <string name="deny_reason_hint">拒否する理由（任意）</string>
     <plurals name="work_tools_count">
         <item quantity="other">ツール %1$d件</item>
     </plurals>
