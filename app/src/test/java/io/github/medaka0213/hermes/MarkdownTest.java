@@ -60,17 +60,18 @@ public class MarkdownTest {
         assertEquals("Check before deploy.", callout.body());
     }
 
-    @Test public void streamingModeRendersUnclosedCodeFenceImmediately() {
-        String partial = "Working:\n```python\ndef fib(n):\n    return n";
+    @Test public void unclosedCodeFenceRemainsCodeBlockInBothStreamingAndFinalModes() {
+        String partial = "Working:\n```md\n| a | b |\n|---|---|\n| 1 | 2 |";
         List<MarkdownBlocks.Block> streaming = MarkdownBlocks.parse(partial, true);
         assertEquals(2, streaming.size());
         assertTrue(streaming.get(1) instanceof MarkdownBlocks.Code);
-        assertEquals("python", ((MarkdownBlocks.Code) streaming.get(1)).language());
-        assertTrue(((MarkdownBlocks.Code) streaming.get(1)).code().contains("def fib(n):"));
+        assertEquals("md", ((MarkdownBlocks.Code) streaming.get(1)).language());
+        assertTrue(((MarkdownBlocks.Code) streaming.get(1)).code().contains("| a | b |"));
 
         List<MarkdownBlocks.Block> finalBlocks = MarkdownBlocks.parse(partial, false);
-        assertEquals(1, finalBlocks.size());
-        assertTrue(finalBlocks.get(0) instanceof MarkdownBlocks.Prose);
+        assertEquals(2, finalBlocks.size());
+        assertTrue(finalBlocks.get(1) instanceof MarkdownBlocks.Code);
+        assertEquals(((MarkdownBlocks.Code) streaming.get(1)).code(), ((MarkdownBlocks.Code) finalBlocks.get(1)).code());
     }
 
     @Test public void rendersCodeCardCopyButtonTableAndCalloutInTranscript() throws Exception {
@@ -177,5 +178,20 @@ public class MarkdownTest {
         List<MarkdownBlocks.Block> listBlocks = MarkdownBlocks.parse(listWithFence, false);
         assertEquals(1, listBlocks.size());
         assertTrue(listBlocks.get(0) instanceof MarkdownBlocks.Prose);
+    }
+
+    @Test public void resolvesReferenceLinkAcrossStructuredBlocks() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            MarkdownRenderer renderer = new MarkdownRenderer(a);
+            TextView tv = new TextView(a);
+            LinearLayout blocks = new LinearLayout(a);
+            String md = "See **[docs][d]**.\n\n```sh\necho hi\n```\n\n[d]: https://example.org";
+            renderer.bind(tv, blocks, md, true, false);
+            TextView proseView = (TextView) blocks.getChildAt(0);
+            assertEquals("See docs.", proseView.getText().toString());
+            android.text.Spanned spanned = (android.text.Spanned) proseView.getText();
+            assertTrue(spanned.getSpans(0, spanned.length(), android.text.style.ClickableSpan.class).length > 0);
+        }
     }
 }

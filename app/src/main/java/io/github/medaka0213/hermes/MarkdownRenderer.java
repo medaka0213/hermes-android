@@ -143,6 +143,7 @@ final class MarkdownRenderer {
         contentView.setTag(R.id.content, null);
         contentView.setText(raw);
         blocksContainer.setVisibility(View.VISIBLE);
+        String refDefs = MarkdownBlocks.collectRefDefs(blocks);
         float d = ctx.getResources().getDisplayMetrics().density;
         int gap = Math.round(8 * d);
         while (blocksContainer.getChildCount() > blocks.size()) {
@@ -150,7 +151,7 @@ final class MarkdownRenderer {
         }
         for (int i = 0; i < blocks.size(); i++) {
             MarkdownBlocks.Block block = blocks.get(i);
-            String key = blockKey(block);
+            String key = blockKey(block, refDefs);
             View existing = i < blocksContainer.getChildCount() ? blocksContainer.getChildAt(i) : null;
             if (existing != null && key.equals(existing.getTag(R.id.blocks))) {
                 continue; // Unchanged block: preserve view & horizontal scroll offset.
@@ -171,14 +172,14 @@ final class MarkdownRenderer {
             }
             View child;
             if (block instanceof MarkdownBlocks.Prose p) {
-                child = buildProseView(p.markdown());
+                child = buildProseView(withRefDefs(p.markdown(), refDefs));
             } else if (block instanceof MarkdownBlocks.Code c) {
                 child = buildCodeCard(c.language(), c.code());
             } else if (block instanceof MarkdownBlocks.Table t) {
                 child = buildTableView(t);
             } else {
                 MarkdownBlocks.Callout c = (MarkdownBlocks.Callout) block;
-                child = buildCalloutView(c);
+                child = buildCalloutView(c, refDefs);
             }
             child.setTag(R.id.blocks, key);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -195,12 +196,17 @@ final class MarkdownRenderer {
         }
     }
 
-    private static String blockKey(MarkdownBlocks.Block block) {
-        if (block instanceof MarkdownBlocks.Prose p) return "P:" + p.markdown();
+    private static String withRefDefs(String md, String refDefs) {
+        if (refDefs == null || refDefs.isEmpty() || md.contains(refDefs)) return md;
+        return md + "\n\n" + refDefs;
+    }
+
+    private static String blockKey(MarkdownBlocks.Block block, String refDefs) {
+        if (block instanceof MarkdownBlocks.Prose p) return "P:" + p.markdown() + "\0" + refDefs;
         if (block instanceof MarkdownBlocks.Code c) return "C:" + c.language() + ":" + c.code();
         if (block instanceof MarkdownBlocks.Table t) return "T:" + t.headers() + ":" + t.alignments() + ":" + t.rows();
         MarkdownBlocks.Callout c = (MarkdownBlocks.Callout) block;
-        return "A:" + c.kind() + ":" + c.body();
+        return "A:" + c.kind() + ":" + c.body() + "\0" + refDefs;
     }
 
     private static int captureScrollX(View blockView) {
@@ -236,7 +242,12 @@ final class MarkdownRenderer {
             tv.setMovementMethod(ArrowKeyMovementMethod.getInstance());
             tv.setText(md);
         } else {
-            markwon.setMarkdown(tv, md);
+            android.text.Spanned rendered = markwon.toMarkdown(md);
+            int end = rendered.length();
+            while (end > 0 && rendered.charAt(end - 1) == '\n') end--;
+            CharSequence clean = end == rendered.length() ? rendered : rendered.subSequence(0, end);
+            markwon.setParsedMarkdown(tv, clean instanceof android.text.Spanned sp
+                    ? sp : new android.text.SpannableString(clean));
             updateLinkMovement(tv);
         }
         return tv;
@@ -367,7 +378,7 @@ final class MarkdownRenderer {
         return cell;
     }
 
-    private View buildCalloutView(MarkdownBlocks.Callout callout) {
+    private View buildCalloutView(MarkdownBlocks.Callout callout, String refDefs) {
         float d = ctx.getResources().getDisplayMetrics().density;
         LinearLayout outer = new LinearLayout(ctx);
         outer.setOrientation(LinearLayout.HORIZONTAL);
@@ -399,7 +410,7 @@ final class MarkdownRenderer {
         inner.addView(tag);
 
         if (!callout.body().isEmpty()) {
-            TextView body = buildProseView(callout.body());
+            TextView body = buildProseView(withRefDefs(callout.body(), refDefs));
             body.setTextSize(14);
             LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

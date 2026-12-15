@@ -56,18 +56,16 @@ final class MarkdownBlocks {
                     i = end + 1;
                     continue;
                 }
-                if (closeIdx >= 0 || streaming) {
-                    flushProse(out, prose);
-                    int end = closeIdx >= 0 ? closeIdx : lines.length;
-                    StringBuilder code = new StringBuilder();
-                    for (int j = i + 1; j < end; j++) {
-                        if (j > i + 1) code.append('\n');
-                        code.append(stripIndent(lines[j], fenceIndent));
-                    }
-                    out.add(new Code(lang, code.toString()));
-                    i = closeIdx >= 0 ? closeIdx + 1 : lines.length;
-                    continue;
+                flushProse(out, prose);
+                int end = closeIdx >= 0 ? closeIdx : lines.length;
+                StringBuilder code = new StringBuilder();
+                for (int j = i + 1; j < end; j++) {
+                    if (j > i + 1) code.append('\n');
+                    code.append(stripIndent(lines[j], fenceIndent));
                 }
+                out.add(new Code(lang, code.toString()));
+                i = closeIdx >= 0 ? closeIdx + 1 : lines.length;
+                continue;
             }
 
             // 2. GitHub Alert callout (> [!NOTE], > [!WARNING], etc.)
@@ -114,6 +112,23 @@ final class MarkdownBlocks {
         }
         flushProse(out, prose);
         return out;
+    }
+
+    private static final Pattern REF_DEF = Pattern.compile("^ {0,3}\\[[^\\]]+\\]:\\s+\\S+.*$");
+
+    static String collectRefDefs(List<Block> blocks) {
+        StringBuilder defs = new StringBuilder();
+        for (Block b : blocks) {
+            if (b instanceof Prose p) {
+                for (String line : p.markdown().split("\n", -1)) {
+                    if (REF_DEF.matcher(line).matches()) {
+                        if (defs.length() > 0) defs.append('\n');
+                        defs.append(line);
+                    }
+                }
+            }
+        }
+        return defs.toString();
     }
 
     static boolean hasStructuredBlocks(List<Block> blocks) {
