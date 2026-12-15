@@ -366,11 +366,14 @@ public class WatchFeedTest {
                 fields("session_id", "pc", "title", "Nightly Build", "last_reply", "Stale old reply",
                         "message_count", 2, "running", true))));
         assertEquals("Nightly Build", titles.get("pc"));
+        // Early deltas arriving before session.resume reply: seq 10 is covered, seq 11 is newer.
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 10, "replay_epoch", "E",
+                "payload", fields("text", "Old ")));
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 11, "replay_epoch", "E",
+                "payload", fields("text", "Fresh ")));
         answer("session.resume", running("s1", 10, null));
         feed.event(fields("type", "session.info", "session_id", "pc", "payload", fields("title", "Renamed Room")));
         assertEquals("Renamed Room", titles.get("pc"));
-        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 11, "replay_epoch", "E",
-                "payload", fields("text", "Fresh ")));
         feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 12, "replay_epoch", "E",
                 "payload", fields("text", "answer!")));
         feed.event(fields("session_id", "pc", "type", "message.complete", "seq", 13, "replay_epoch", "E",

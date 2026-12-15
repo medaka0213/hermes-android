@@ -22,6 +22,8 @@ final class WatchFeed {
         long sequence = -1;
         boolean gap;
         final java.util.List<JSONObject> early = new java.util.ArrayList<>();
+        int earlyControlCount;
+        int earlyDeltaChars;
         final StringBuilder streamed = new StringBuilder();
 
         boolean covers(JSONObject frame) {
@@ -216,6 +218,8 @@ final class WatchFeed {
             // snapshot; by now we also have the right token to detach on completion.
             java.util.List<JSONObject> early = new java.util.ArrayList<>(sub.early);
             sub.early.clear();
+            sub.earlyControlCount = 0;
+            sub.earlyDeltaChars = 0;
             JSONArray prompts = snapshot.optJSONArray("prompts");
             for (int i = 0; i < prompts.length(); i++) {
                 JSONObject prompt = prompts.optJSONObject(i);
@@ -262,8 +266,31 @@ final class WatchFeed {
         }
         if (sub.token.isEmpty()) {
             if ("message.complete".equals(type) || type.startsWith("approval.") || type.startsWith("clarify.")) {
-                if (sub.early.size() >= 16) sub.early.remove(0);
+                if (sub.earlyControlCount >= 16) {
+                    for (int i = 0; i < sub.early.size(); i++) {
+                        String et = text(sub.early.get(i), "type");
+                        if ("message.complete".equals(et) || et.startsWith("approval.") || et.startsWith("clarify.")) {
+                            sub.early.remove(i);
+                            sub.earlyControlCount--;
+                            break;
+                        }
+                    }
+                }
                 sub.early.add(event);
+                sub.earlyControlCount++;
+            } else if ("message.start".equals(type)) {
+                sub.early.removeIf(f -> {
+                    String et = text(f, "type");
+                    return "message.start".equals(et) || "message.delta".equals(et);
+                });
+                sub.earlyDeltaChars = 0;
+                sub.early.add(event);
+            } else if ("message.delta".equals(type)) {
+                String chunk = text(event.optJSONObject("payload"), "text");
+                if (!chunk.isEmpty() && sub.earlyDeltaChars < 600) {
+                    sub.early.add(event);
+                    sub.earlyDeltaChars += chunk.length();
+                }
             }
             return;
         }
