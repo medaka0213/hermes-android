@@ -154,6 +154,8 @@
             <TextView style="@style/ModuleLabel" android:text="@string/clarify_header"
                 android:textColor="@color/signal_vermilion_dark" />
         </LinearLayout>
+        <io.github.medaka0213.hermes.BoundedScrollView android:layout_width="match_parent"
+            android:layout_height="wrap_content">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:orientation="vertical" android:padding="10dp">
             <TextView android:id="@+id/clarify_question" android:layout_width="match_parent"
@@ -166,6 +168,7 @@
                 android:layout_width="match_parent" android:minHeight="48dp"
                 android:layout_marginTop="6dp" android:visibility="gone" />
         </LinearLayout>
+        </io.github.medaka0213.hermes.BoundedScrollView>
     </LinearLayout>
 
     <!-- Inline Safety-Interlock Approval Card Stack -->
@@ -187,7 +190,8 @@
         </LinearLayout>
         <TextView android:id="@+id/approval_desc" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:layout_marginTop="2dp"
-            android:textSize="13sp" android:textColor="@color/ink_primary" />
+            android:textSize="13sp" android:textColor="@color/ink_primary"
+            android:maxLines="4" android:ellipsize="end" />
         <TextView android:id="@+id/approval_cwd" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:layout_marginTop="2dp"
             android:fontFamily="monospace" android:textSize="11sp"
