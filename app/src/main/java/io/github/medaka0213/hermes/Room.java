@@ -96,14 +96,24 @@ final class Room {
             @Override public void onScrollStateChanged(android.widget.AbsListView view, int scrollState) {
                 userTouchingList = scrollState == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL;
                 if (userTouchingList) streamFollowPending = false;
+                if (scrollState == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                    followTail = !view.canScrollVertically(1);
+                }
                 updateJumpBottom();
             }
             @Override public void onScroll(android.widget.AbsListView view, int first, int visible, int total) {
                 updateJumpBottom();
             }
         });
+        // Panels and the keyboard resize the list, which would otherwise slide the newest reply out of view.
+        messages.addOnLayoutChangeListener((v, x1, y1, x2, y2, oldX1, oldY1, oldX2, oldY2) -> {
+            if (followTail && y2 - y1 != oldY2 - oldY1) v.post(() -> {
+                if (!left && !userTouchingList && transcript.getCount() > 0) scrollToBottom();
+            });
+        });
         if (jumpBottom != null) {
             jumpBottom.setOnClickListener(v -> {
+                followTail = true;
                 userTouchingList = false;
                 scrollToBottom();
                 jumpBottom.setVisibility(View.GONE);
@@ -1101,7 +1111,8 @@ final class Room {
                 if (!answer && !body.trim().isEmpty() && !state.equals("queued")) {
                     transcript.add(true, body);
                     transcript.notifyDataSetChanged();
-                    messages.setSelection(transcript.getCount() - 1);
+                    followTail = true;
+                    scrollToBottom();
                 }
             } else {
                 uncertain = !answer;
@@ -1502,6 +1513,8 @@ final class Room {
     }
 
     private boolean userTouchingList;
+    /** The reader was at the newest message when last scrolling. */
+    private boolean followTail = true;
 
     private void updateJumpBottom() {
         if (jumpBottom == null) return;
