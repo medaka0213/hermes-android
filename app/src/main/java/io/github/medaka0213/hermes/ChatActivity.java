@@ -46,6 +46,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     private List<JSONObject> allRows = new ArrayList<>();
     private final List<JSONObject> visibleRows = new ArrayList<>();
     private BaseAdapter listAdapter;
+    private final java.util.Map<String, String> sessionDrafts = new java.util.HashMap<>();
+    private String pendingShare = "";
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -66,9 +68,17 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             target = state.getString("conversation", "");
             username = state.getString("username", "");
             targetUser = state.getString("targetUser", "");
-        } else if (notification) {
-            target = getIntent().getStringExtra("conversation");
-            if (target.isEmpty()) new ChatAlerts(app, app.access.binding()).read("");
+            pendingShare = state.getString("pendingShare", "");
+        } else {
+            if (notification) {
+                target = getIntent().getStringExtra("conversation");
+                if (target.isEmpty()) new ChatAlerts(app, app.access.binding()).read("");
+            }
+            String shared = getIntent().getStringExtra("shared_text");
+            if (shared != null && !shared.trim().isEmpty()) {
+                pendingShare = shared.trim();
+                getIntent().removeExtra("shared_text");
+            }
         }
         restore(notification);
     }
@@ -159,6 +169,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             signedIn = false;
             if (reason == R.string.expired && !binding.isEmpty() && binding.equals(app.access.binding())) {
                 targetUser = username;
+                sessionDrafts.clear();
                 app.signOut();
                 binding = "";
             }
@@ -194,7 +205,19 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         }
         findViewById(R.id.create).setOnClickListener(v -> openChat(null));
         history.setOnItemClickListener((parent, view, position, id) -> openChat((JSONObject)parent.getItemAtPosition(position)));
+        updateShareBanner();
         if (connected) loadList(); else setBusy(false, R.string.socket_failed);
+    }
+
+    private void updateShareBanner() {
+        View banner = findViewById(R.id.share_banner);
+        if (banner == null) return;
+        banner.setVisibility(pendingShare.isEmpty() ? View.GONE : View.VISIBLE);
+        View cancel = findViewById(R.id.share_cancel);
+        if (cancel != null) cancel.setOnClickListener(v -> {
+            pendingShare = "";
+            updateShareBanner();
+        });
     }
 
     private void updateProjectButton() {
@@ -534,8 +557,22 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             history = null;
             status = null;
             // The first transcript send can synchronously call disconnected().
-            room = new Room(this, gateway::rpc, () -> gateway.connect(null, null), text(snapshot, "session_id"), title(row));
+            String sid = text(snapshot, "session_id");
+            room = new Room(this, gateway::rpc, () -> gateway.connect(null, null), sid, title(row));
             room.apply(snapshot);
+            String initialDraft = sessionDrafts.remove(sid);
+            if (!pendingShare.isEmpty()) {
+                String merged = (initialDraft == null || initialDraft.isEmpty())
+                        ? pendingShare
+                        : initialDraft + "\n" + pendingShare;
+                if (merged.length() > DRAFT_MAX_LENGTH) {
+                    android.widget.Toast.makeText(this, R.string.share_too_long, android.widget.Toast.LENGTH_LONG).show();
+                } else {
+                    initialDraft = merged;
+                    pendingShare = "";
+                }
+            }
+            if (initialDraft != null && !initialDraft.isEmpty()) room.restoreDraft(initialDraft);
             long watermark = snapshot.optLong("last_sequence", -1);
             String epoch = text(snapshot, "replay_epoch");
             for (JSONObject early : openingEvents) {
@@ -558,6 +595,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         return p;
     }
 
+    private static final int DRAFT_MAX_LENGTH = 16000;
     private final java.util.ArrayList<JSONObject> openingEvents = new java.util.ArrayList<>();
 
     String lastGatewayError() { return gateway == null ? "" : gateway.lastError(); }
@@ -667,7 +705,12 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     void leaveRoom() {
-        if (room == null || !room.leave()) return;
+        if (room == null) return;
+        String draftText = room.currentDraft();
+        String roomId = room.id();
+        if (!room.leave()) return;
+        if (draftText != null && !draftText.isEmpty()) sessionDrafts.put(roomId, draftText);
+        else sessionDrafts.remove(roomId);
         room = null;
         showList();
     }
@@ -694,6 +737,16 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        String shared = intent == null ? null : intent.getStringExtra("shared_text");
+        if (shared != null && !shared.trim().isEmpty()) {
+            pendingShare = shared.trim();
+            if (room == null) updateShareBanner();
+            else if (!room.editing()) {
+                room.restoreDraft(pendingShare);
+                pendingShare = "";
+            }
+            return;
+        }
         if (!validTap(intent) || !binding.equals(app.access.binding())) return;
         String id = intent.getStringExtra("conversation");
         if (id.isEmpty()) { new ChatAlerts(app, binding).read(""); return; }
@@ -719,9 +772,12 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         out.putString("conversation", room == null ? target : room.id());
         out.putString("username", username);
         out.putString("targetUser", targetUser);
+        out.putString("pendingShare", pendingShare);
     }
 
     private void logout() {
+        sessionDrafts.clear();
+        pendingShare = "";
         app.signOut();
         if (gateway != null) gateway.close();
         finish();

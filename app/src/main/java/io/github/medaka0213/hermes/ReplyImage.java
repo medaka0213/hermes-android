@@ -36,6 +36,25 @@ final class ReplyImage {
         return BitmapFactory.decodeByteArray(encoded, 0, encoded.length, opts);
     }
 
+    static Bitmap decodeThumbnailFromBase64(String contentBase64) {
+        if (contentBase64 == null || contentBase64.isEmpty()) return null;
+        try {
+            byte[] raw = Base64.decode(contentBase64, Base64.DEFAULT);
+            if (raw == null || raw.length == 0) return null;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(raw, 0, raw.length, opts);
+            int side = Math.max(opts.outWidth, opts.outHeight);
+            if (side <= 0 || side > 24000) return null;
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = 1;
+            while (side / opts.inSampleSize > 160) opts.inSampleSize *= 2;
+            return BitmapFactory.decodeByteArray(raw, 0, raw.length, opts);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
     static String encodeForUpload(InputStream in) throws IOException {
         if (in == null) return null;
         ByteArrayOutputStream raw = new ByteArrayOutputStream();

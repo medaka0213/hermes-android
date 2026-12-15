@@ -48,6 +48,21 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Pending Share Target Banner -->
+    <LinearLayout android:id="@+id/share_banner" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:background="@drawable/alert_banner"
+        android:gravity="center_vertical" android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp" android:visibility="gone">
+        <TextView android:id="@+id/share_banner_text" android:layout_width="0dp"
+            android:layout_height="wrap_content" android:layout_weight="1"
+            android:textSize="12sp" android:textStyle="bold"
+            android:textColor="@color/signal_vermilion_dark"
+            android:text="@string/share_pick_chat" android:maxLines="2" android:ellipsize="end" />
+        <Button style="@style/Action" android:id="@+id/share_cancel"
+            android:text="@string/share_cancel" android:textSize="11sp"
+            android:fontFamily="monospace" android:textColor="@color/signal_vermilion_dark" />
+    </LinearLayout>
+
     <!-- Project / Workspace Selector Strip -->
     <LinearLayout android:id="@+id/project_bar" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:background="@drawable/module_header"
