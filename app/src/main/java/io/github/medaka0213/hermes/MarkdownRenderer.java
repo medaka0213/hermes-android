@@ -151,7 +151,7 @@ final class MarkdownRenderer {
         }
         for (int i = 0; i < blocks.size(); i++) {
             MarkdownBlocks.Block block = blocks.get(i);
-            String key = blockKey(block, refDefs);
+            BlockKey key = blockKey(block, refDefs);
             View existing = i < blocksContainer.getChildCount() ? blocksContainer.getChildAt(i) : null;
             if (existing != null && key.equals(existing.getTag(R.id.blocks))) {
                 continue; // Unchanged block: preserve view & horizontal scroll offset.
@@ -202,12 +202,12 @@ final class MarkdownRenderer {
         return refDefs + "\n\n" + md;
     }
 
-    private static String blockKey(MarkdownBlocks.Block block, String refDefs) {
-        if (block instanceof MarkdownBlocks.Prose p) return "P:" + p.markdown() + "\0" + refDefs;
-        if (block instanceof MarkdownBlocks.Code c) return "C:" + c.language() + ":" + c.code();
-        if (block instanceof MarkdownBlocks.Table t) return "T:" + t.headers() + ":" + t.alignments() + ":" + t.rows() + "\0" + refDefs;
-        MarkdownBlocks.Callout c = (MarkdownBlocks.Callout) block;
-        return "A:" + c.kind() + ":" + c.body() + "\0" + refDefs;
+    /** Compared structurally, so cell and field boundaries can't collide the way joined strings do. */
+    private record BlockKey(MarkdownBlocks.Block block, String refDefs) {}
+
+    private static BlockKey blockKey(MarkdownBlocks.Block block, String refDefs) {
+        // Code is shown verbatim, so reference definitions never change its view.
+        return new BlockKey(block, block instanceof MarkdownBlocks.Code ? "" : refDefs);
     }
 
     private static int captureScrollX(View blockView) {

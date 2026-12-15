@@ -192,6 +192,38 @@ public class MarkdownTest {
         List<MarkdownBlocks.Block> listBlocks = MarkdownBlocks.parse(listWithFence, false);
         assertEquals(1, listBlocks.size());
         assertTrue(listBlocks.get(0) instanceof MarkdownBlocks.Prose);
+
+        // A continuation line between the marker and the fence keeps the fence in the item
+        List<MarkdownBlocks.Block> continued = MarkdownBlocks.parse(
+                "1. Step\n   explanation\n   ```sh\n   echo hi\n   ```\n1. Next", false);
+        assertEquals(1, continued.size());
+        assertTrue(continued.get(0) instanceof MarkdownBlocks.Prose);
+
+        // A paragraph ends the list, so the indented fence after it is a top-level code block
+        List<MarkdownBlocks.Block> afterList = MarkdownBlocks.parse("- item\n\nparagraph\n  ```\n  x\n  ```", false);
+        assertEquals(2, afterList.size());
+        assertEquals("x", ((MarkdownBlocks.Code) afterList.get(1)).code());
+
+        // A shallower line ends the item and its unclosed fence; the next fence opens its own block
+        List<MarkdownBlocks.Block> unclosed = MarkdownBlocks.parse("- a\n  ```\n  x\n\ndone\n```\ny\n```", false);
+        assertEquals(2, unclosed.size());
+        assertEquals("y", ((MarkdownBlocks.Code) unclosed.get(1)).code());
+    }
+
+    @Test public void tableCellsThatJoinToTheSameTextStillRebuild() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            MarkdownRenderer renderer = new MarkdownRenderer(a);
+            TextView tv = new TextView(a);
+            LinearLayout blocks = new LinearLayout(a);
+            renderer.bind(tv, blocks, "| A | B |\n|---|---|\n| a, b | c |", true, false);
+            View before = blocks.getChildAt(0);
+            renderer.bind(tv, blocks, "| A | B |\n|---|---|\n| a | b, c |", true, false);
+            assertNotSame(before, blocks.getChildAt(0));
+            View rebuilt = blocks.getChildAt(0);
+            renderer.bind(tv, blocks, "| A | B |\n|---|---|\n| a | b, c |\n\nmore", true, false);
+            assertSame(rebuilt, blocks.getChildAt(0));
+        }
     }
 
     @Test public void resolvesReferenceLinkAcrossStructuredBlocks() throws Exception {

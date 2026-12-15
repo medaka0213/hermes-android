@@ -47,18 +47,18 @@ final class MarkdownBlocks {
                 String lang = fence.group(2).trim();
                 int sp = lang.indexOf(' ');
                 if (sp > 0) lang = lang.substring(0, sp);
-                int closeIdx = -1;
-                for (int j = i + 1; j < lines.length; j++) {
-                    if (isFenceClose(lines[j], ch, len)) { closeIdx = j; break; }
-                }
-                if (fenceIndent > 0 && inActiveList(prose)) {
-                    int end = closeIdx >= 0 ? closeIdx : lines.length - 1;
+                if (fenceIndent > 0 && fenceInList(prose, line)) {
+                    int end = listFenceEnd(lines, i, ch, len);
                     for (int k = i; k <= end; k++) {
                         if (prose.length() > 0) prose.append('\n');
                         prose.append(lines[k]);
                     }
                     i = end + 1;
                     continue;
+                }
+                int closeIdx = -1;
+                for (int j = i + 1; j < lines.length; j++) {
+                    if (isFenceClose(lines[j], ch, len)) { closeIdx = j; break; }
                 }
                 flushProse(out, prose);
                 int end = closeIdx >= 0 ? closeIdx : lines.length;
@@ -180,14 +180,28 @@ final class MarkdownBlocks {
         return line.matches("^ {0,3}(?:#{1,6}(?:\\s|$)|>|(?:[-*+]|\\d+[.)])\\s+|(?:\\*{3,}|-{3,}|_{3,})\\s*$).*");
     }
 
-    private static boolean inActiveList(StringBuilder prose) {
+    /** True when CommonMark places the fence opening {@code line} inside a list item of the preceding prose. */
+    private static boolean fenceInList(StringBuilder prose, String line) {
         if (prose.length() == 0) return false;
-        String[] prev = prose.toString().split("\n", -1);
-        for (int k = prev.length - 1; k >= 0; k--) {
-            if (prev[k].trim().isEmpty()) continue;
-            return prev[k].matches("^ {0,3}(?:[-*+]|\\d+[.)])\\s+.*");
+        boolean inItem = false;
+        // The appended line is last in the document, so its node is on the chain of last children.
+        for (org.commonmark.node.Node node = CM_PARSER.parse(prose + "\n" + line).getLastChild();
+                node != null; node = node.getLastChild()) {
+            if (node instanceof org.commonmark.node.ListItem) inItem = true;
+            if (node instanceof org.commonmark.node.FencedCodeBlock) return inItem;
         }
         return false;
+    }
+
+    /** Last line of a fence inside a list item: its closing fence, or where the item itself ends. */
+    private static int listFenceEnd(String[] lines, int open, char ch, int minLen) {
+        for (int j = open + 1; j < lines.length; j++) {
+            // List content is indented by at least two columns, so a shallower line has left the item.
+            if (!lines[j].trim().isEmpty() && (lines[j].startsWith(" ") ? !lines[j].startsWith("  ")
+                    : !lines[j].startsWith("\t"))) return j - 1;
+            if (isFenceClose(lines[j], ch, minLen)) return j;
+        }
+        return lines.length - 1;
     }
 
     private static String stripIndent(String line, int maxSpaces) {
