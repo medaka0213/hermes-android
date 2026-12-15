@@ -383,4 +383,24 @@ public class WatchFeedTest {
         assertEquals("message.complete", completed.optString("type"));
         assertEquals("Fresh answer!", completed.optJSONObject("payload").optString("text"));
     }
+
+    @Test public void coveredEarlyDeltaAtLimitDoesNotStarveUncoveredEarlyDelta() {
+        WatchFeed feed = feed();
+        feed.refresh();
+        answer("session.list", page(true, 2));
+        // Covered seq 10 fills 600 chars; uncovered seq 11 must still be retained until resume filters covered frames.
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 10, "replay_epoch", "E",
+                "payload", fields("text", "a".repeat(600))));
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 11, "replay_epoch", "E",
+                "payload", fields("text", "Fresh ")));
+        answer("session.resume", running("s1", 10, null));
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 12, "replay_epoch", "E",
+                "payload", fields("text", "answer!")));
+        feed.event(fields("session_id", "pc", "type", "message.complete", "seq", 13, "replay_epoch", "E",
+                "payload", fields("status", "complete")));
+        answer("session.detach", fields());
+        JSONObject completed = events.get(events.size() - 1);
+        assertEquals("message.complete", completed.optString("type"));
+        assertEquals("Fresh answer!", completed.optJSONObject("payload").optString("text"));
+    }
 }

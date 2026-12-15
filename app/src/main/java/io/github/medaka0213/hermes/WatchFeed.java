@@ -23,7 +23,6 @@ final class WatchFeed {
         boolean gap;
         final java.util.List<JSONObject> early = new java.util.ArrayList<>();
         int earlyControlCount;
-        int earlyDeltaChars;
         final StringBuilder streamed = new StringBuilder();
 
         boolean covers(JSONObject frame) {
@@ -219,7 +218,6 @@ final class WatchFeed {
             java.util.List<JSONObject> early = new java.util.ArrayList<>(sub.early);
             sub.early.clear();
             sub.earlyControlCount = 0;
-            sub.earlyDeltaChars = 0;
             JSONArray prompts = snapshot.optJSONArray("prompts");
             for (int i = 0; i < prompts.length(); i++) {
                 JSONObject prompt = prompts.optJSONObject(i);
@@ -283,14 +281,10 @@ final class WatchFeed {
                     String et = text(f, "type");
                     return "message.start".equals(et) || "message.delta".equals(et);
                 });
-                sub.earlyDeltaChars = 0;
                 sub.early.add(event);
             } else if ("message.delta".equals(type)) {
                 String chunk = text(event.optJSONObject("payload"), "text");
-                if (!chunk.isEmpty() && sub.earlyDeltaChars < 600) {
-                    sub.early.add(event);
-                    sub.earlyDeltaChars += chunk.length();
-                }
+                if (!chunk.isEmpty()) sub.early.add(event);
             }
             return;
         }
@@ -302,7 +296,10 @@ final class WatchFeed {
             sub.streamed.setLength(0);
         } else if ("message.delta".equals(type)) {
             String chunk = text(event.optJSONObject("payload"), "text");
-            if (!chunk.isEmpty() && sub.streamed.length() < 600) sub.streamed.append(chunk);
+            int remaining = 600 - sub.streamed.length();
+            if (!chunk.isEmpty() && remaining > 0) {
+                sub.streamed.append(chunk, 0, Math.min(chunk.length(), remaining));
+            }
         }
         JSONObject toDeliver = event;
         if ("message.complete".equals(type) && sub.streamed.length() > 0) {
