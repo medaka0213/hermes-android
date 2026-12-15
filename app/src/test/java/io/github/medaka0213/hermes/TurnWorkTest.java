@@ -24,7 +24,7 @@ public class TurnWorkTest {
                     "running", true, "display_messages", new JSONArray());
             Room room = new Room(a, (m, p, d) -> {}, () -> {}, snap, "Chat");
 
-            room.event(fields("type", "thinking.delta", "session_id", "A", "seq", 1, "replay_epoch", "e",
+            room.event(fields("type", "reasoning.delta", "session_id", "A", "seq", 1, "replay_epoch", "e",
                     "payload", fields("text", "Checking gradle config...")));
             LinearLayout liveHost = a.findViewById(R.id.live_work_host);
             assertEquals(View.VISIBLE, liveHost.getVisibility());
@@ -61,6 +61,41 @@ public class TurnWorkTest {
             todoToggle.performClick();
             assertEquals(2, ((LinearLayout)todoHost.getChildAt(0)).getChildCount());
         }
+    }
+
+    @Test public void spinnerNoticesReplaceEachOtherAndTheHeaderSurvivesUpdates() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            Room room = new Room(a, (m, p, d) -> {}, () -> {}, fields("session_id", "A", "subscription_id", "s1",
+                    "prompts", new JSONArray(), "running", true, "display_messages", new JSONArray()), "Chat");
+            LinearLayout liveHost = a.findViewById(R.id.live_work_host);
+
+            room.event(fields("type", "thinking.delta", "session_id", "A", "seq", 1, "replay_epoch", "e",
+                    "payload", fields("text", "pondering")));
+            View header = liveHost.findViewWithTag("work_fold_toggle");
+            room.event(fields("type", "thinking.delta", "session_id", "A", "seq", 2, "replay_epoch", "e",
+                    "payload", fields("text", "musing")));
+            TextView summary = liveHost.findViewWithTag("work_fold_summary");
+            assertEquals("musing", summary.getText().toString());
+            assertSame(header, liveHost.findViewWithTag("work_fold_toggle"));
+            // A spinner notice is not reasoning, and clearing it leaves nothing to show
+            room.event(fields("type", "thinking.delta", "session_id", "A", "seq", 3, "replay_epoch", "e",
+                    "payload", fields("text", "")));
+            assertEquals(View.GONE, liveHost.getVisibility());
+        }
+    }
+
+    @Test public void oneStepPerCallAndFailuresReadFromTheResult() throws Exception {
+        TurnWork work = new TurnWork();
+        work.addToolCalls(fields("tool_calls", new JSONArray().put(fields("id", "t1", "name", "terminal"))));
+        work.addHistoricalToolRow(fields("role", "tool", "name", "terminal", "tool_call_id", "t1", "context", "ls"));
+        assertEquals(1, work.tools.size());
+        assertEquals("ls", work.tools.get(0).argsSummary);
+
+        work.onToolProgress(fields("tool_id", "", "name", ""));
+        work.onToolComplete(fields("tool_id", "t2", "name", "patch", "result", fields("success", false)));
+        assertEquals(2, work.tools.size());
+        assertEquals(TurnWork.StepState.ERROR, work.tools.get(1).state);
     }
 
     @Test public void historicalToolAndReasoningRowsFoldIntoAssistantMessageCard() throws Exception {

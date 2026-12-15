@@ -164,8 +164,14 @@
     <string name="work_thought">思考ログ</string>
     <string name="work_running_tool">実行中: %1$s</string>
     <string name="work_done_count">%1$d件完了</string>
-    <string name="work_tools_count">ツール %1$d件</string>
-    <string name="work_files_count">変更 %1$dファイル</string>
-    <string name="work_subagents_count">サブエージェント %1$d件</string>
     <string name="todo_summary">TODO // %1$d/%2$d 完了</string>
+    <plurals name="work_tools_count">
+        <item quantity="other">ツール %1$d件</item>
+    </plurals>
+    <plurals name="work_files_count">
+        <item quantity="other">変更 %1$dファイル</item>
+    </plurals>
+    <plurals name="work_subagents_count">
+        <item quantity="other">サブエージェント %1$d件</item>
+    </plurals>
 </resources>

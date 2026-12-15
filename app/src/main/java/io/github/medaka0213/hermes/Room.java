@@ -43,7 +43,7 @@ final class Room {
     private boolean liveWorkExpanded;
     private List<TurnWork.TodoItem> todos = new ArrayList<>();
     private boolean todoExpanded;
-    private final java.util.Set<Integer> expandedWork = new java.util.HashSet<>();
+    private final java.util.Set<TurnWork> expandedWork = new java.util.HashSet<>();
     private final TextView errorTitle, errorBody, errorSwitchModel, errorDetails, errorDismiss;
     private final Transcript transcript = new Transcript();
     private final StringBuilder stream = new StringBuilder();
@@ -243,12 +243,6 @@ final class Room {
                 View anchor = messages.getChildAt(0);
                 int y = anchor == null ? 0 : anchor.getTop() - messages.getPaddingTop();
                 transcript.rows.addAll(0, visible);
-                if (!expandedWork.isEmpty() && !visible.isEmpty()) {
-                    var shifted = new java.util.HashSet<Integer>();
-                    for (int idx : expandedWork) shifted.add(idx + visible.size());
-                    expandedWork.clear();
-                    expandedWork.addAll(shifted);
-                }
                 transcript.notifyDataSetChanged();
                 if (anchor != null) messages.setSelectionFromTop(first + visible.size(), y);
                 controls(visible.isEmpty() && !cursor.isEmpty() ? R.string.tool_only_range : 0);
@@ -320,9 +314,12 @@ final class Room {
                 continue;
             }
             if (!role.equals("user") && !role.equals("assistant") && !role.equals("error")) continue;
-            if (role.equals("assistant")) pendingWork.addAssistantMetadata(row);
+            if (role.equals("assistant")) pendingWork.addReasoning(row);
             String body = extractBody(row);
-            if (body.trim().isEmpty()) continue;
+            if (body.trim().isEmpty()) {
+                if (role.equals("assistant")) pendingWork.addToolCalls(row);
+                continue;
+            }
             int alert = 0;
             if (!role.equals("user")) {
                 if ("error".equals(role) || "error".equals(kind)) alert = 2;
@@ -333,6 +330,7 @@ final class Room {
             if (attachedWork != null) pendingWork = new TurnWork();
             else if (role.equals("user")) pendingWork = new TurnWork();
             render(visible, role.equals("user"), body, alert, attachedWork);
+            if (role.equals("assistant")) pendingWork.addToolCalls(row);
         }
         return visible;
     }
@@ -1146,12 +1144,16 @@ final class Room {
                 if (loading || queuedCount > 0 || (!running && !submitting)) sync();
             }
             case "thinking.delta" -> {
-                String delta = text(payload, "text");
-                if (delta.isEmpty()) delta = text(payload, "delta");
-                if (!delta.isEmpty()) {
-                    liveWork.appendThinking(delta);
-                    renderLiveWork();
-                }
+                liveWork.setStatus(text(payload, "text"));
+                renderLiveWork();
+            }
+            case "reasoning.delta" -> {
+                liveWork.appendThinking(text(payload, "text"));
+                renderLiveWork();
+            }
+            case "reasoning.available" -> {
+                liveWork.offerThinking(text(payload, "text"));
+                renderLiveWork();
             }
             case "tool.start" -> {
                 liveWork.onToolStart(payload);
@@ -1545,12 +1547,16 @@ final class Room {
 
     private void renderLiveWork() {
         if (liveWorkHost == null) return;
-        liveWorkHost.removeAllViews();
         if (liveWork.isEmpty()) {
+            liveWorkHost.removeAllViews();
             liveWorkHost.setVisibility(View.GONE);
             return;
         }
         liveWorkHost.setVisibility(View.VISIBLE);
+        if (liveWorkHost.getChildCount() > 0) {
+            liveWork.bind(liveWorkHost.getChildAt(0), true, liveWorkExpanded);
+            return;
+        }
         liveWorkHost.addView(liveWork.buildView(activity, true, liveWorkExpanded, () -> {
             liveWorkExpanded = !liveWorkExpanded;
             renderLiveWork();
@@ -1688,9 +1694,9 @@ final class Room {
                 workFold.removeAllViews();
                 if (message.work != null && !message.work.isEmpty()) {
                     workFold.setVisibility(View.VISIBLE);
-                    final int pos = i;
-                    workFold.addView(message.work.buildView(activity, false, expandedWork.contains(pos), () -> {
-                        if (!expandedWork.add(pos)) expandedWork.remove(pos);
+                    TurnWork work = message.work;
+                    workFold.addView(work.buildView(activity, false, expandedWork.contains(work), () -> {
+                        if (!expandedWork.add(work)) expandedWork.remove(work);
                         notifyDataSetChanged();
                     }));
                 } else {

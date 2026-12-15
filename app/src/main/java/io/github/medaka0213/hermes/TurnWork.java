@@ -50,28 +50,42 @@ final class TurnWork {
 
     record TodoItem(String text, boolean done, boolean inProgress) {}
 
+    private static final int MAX_THINKING = 16000;
+
     private final StringBuilder thinking = new StringBuilder();
+    private String status = "";
     final List<ToolStep> tools = new ArrayList<>();
     final List<SubagentStep> subagents = new ArrayList<>();
     final Set<String> changedFiles = new LinkedHashSet<>();
 
     void clear() {
         thinking.setLength(0);
+        status = "";
         tools.clear();
         subagents.clear();
         changedFiles.clear();
     }
 
     boolean isEmpty() {
-        return thinking.length() == 0 && tools.isEmpty() && subagents.isEmpty() && changedFiles.isEmpty();
+        return thinking.length() == 0 && status.isEmpty() && tools.isEmpty() && subagents.isEmpty() && changedFiles.isEmpty();
     }
 
     String thinkingText() { return thinking.toString().trim(); }
 
     void appendThinking(String delta) {
-        if (delta == null || delta.isEmpty() || thinking.length() > 16000) return;
-        thinking.append(delta);
+        if (delta == null || delta.isEmpty()) return;
+        int length = Math.min(delta.length(), MAX_THINKING - thinking.length());
+        if (length > 0 && Character.isHighSurrogate(delta.charAt(length - 1))) length--;
+        if (length > 0) thinking.append(delta, 0, length);
     }
+
+    /** A reasoning preview, sent when no deltas streamed. */
+    void offerThinking(String preview) {
+        if (thinking.length() == 0) appendThinking(preview);
+    }
+
+    /** The gateway's spinner or wait notice. Each one replaces the last and an empty one clears it. */
+    void setStatus(String notice) { status = clip(notice, 60); }
 
     void onToolStart(JSONObject payload) {
         if (payload == null) return;
@@ -96,10 +110,11 @@ final class TurnWork {
         if (payload == null) return;
         String id = text(payload, "tool_id");
         String name = text(payload, "name");
+        if (id.isEmpty() && name.isEmpty()) return;
         ToolStep step = findOrAddTool(id, name);
         String msg = text(payload, "message");
         if (!msg.isEmpty()) step.progress = clip(msg, 120);
-        else if (payload.has("percent")) step.progress = Math.round(payload.optDouble("percent", 0)) + "%";
+        else if (!payload.isNull("percent")) step.progress = Math.round(payload.optDouble("percent", 0)) + "%";
     }
 
     void onToolComplete(JSONObject payload) {
@@ -112,7 +127,8 @@ final class TurnWork {
         ToolStep step = findOrAddTool(id, name);
         boolean errored = payload.optBoolean("is_error") || payload.optBoolean("error")
                 || "error".equalsIgnoreCase(text(payload, "status"))
-                || "failed".equalsIgnoreCase(text(payload, "status"));
+                || "failed".equalsIgnoreCase(text(payload, "status"))
+                || failedResult(payload.optJSONObject("result"));
         step.state = errored ? StepState.ERROR : StepState.DONE;
         step.progress = "";
         if (payload.has("duration_s") && !payload.isNull("duration_s")) {
@@ -128,11 +144,17 @@ final class TurnWork {
         if (!changed.isEmpty()) changedFiles.add(changed);
     }
 
+    /** tool.complete carries no error flag, so a failure is read from the tool's own result. */
+    private static boolean failedResult(JSONObject result) {
+        return result != null && (!text(result, "error").isEmpty() || Boolean.FALSE.equals(result.opt("success")));
+    }
+
     void onSubagentEvent(String type, JSONObject payload) {
         if (payload == null) return;
         String id = text(payload, "subagent_id");
         if (id.isEmpty()) id = text(payload, "id");
         if (id.isEmpty()) id = text(payload, "task_id");
+        if (id.isEmpty() && payload.has("task_index")) id = "task:" + payload.optInt("task_index");
         String label = text(payload, "goal");
         if (label.isEmpty()) label = text(payload, "name");
         if (label.isEmpty()) label = text(payload, "role");
@@ -148,13 +170,16 @@ final class TurnWork {
         }
         switch (type) {
             case "subagent.complete" -> {
-                step.state = payload.optBoolean("failed") || "failed".equals(text(payload, "status"))
+                String status = text(payload, "status");
+                step.state = payload.optBoolean("failed") || "failed".equals(status) || "error".equals(status)
+                        || "timeout".equals(status) || "interrupted".equals(status)
                         ? StepState.ERROR : StepState.DONE;
                 String sum = text(payload, "summary");
                 if (!sum.isEmpty()) step.detail = clip(sum, 120);
             }
             case "subagent.tool" -> {
-                String tn = text(payload, "tool");
+                String tn = text(payload, "tool_name");
+                if (tn.isEmpty()) tn = text(payload, "tool");
                 if (tn.isEmpty()) tn = text(payload, "name");
                 if (!tn.isEmpty()) step.detail = tn;
             }
@@ -172,7 +197,15 @@ final class TurnWork {
         String name = text(row, "name");
         if (name.isEmpty()) name = text(row, "tool_name");
         if (name.isEmpty()) return;
-        ToolStep step = new ToolStep(text(row, "tool_call_id"), name);
+        String id = text(row, "tool_call_id");
+        ToolStep step = null;
+        for (ToolStep s : tools) {
+            if (!id.isEmpty() && id.equals(s.id)) step = s;
+        }
+        if (step == null) {
+            step = new ToolStep(id, name);
+            tools.add(step);
+        }
         step.state = row.optBoolean("is_error") || "error".equals(text(row, "status"))
                 ? StepState.ERROR : StepState.DONE;
         String content = Room.extractBody(row);
@@ -180,16 +213,23 @@ final class TurnWork {
         JSONObject args = row.optJSONObject("args");
         if (args == null) args = row.optJSONObject("arguments");
         if (args != null) step.argsSummary = clip(summarizeArgs(args), 140);
+        if (step.argsSummary.isEmpty()) step.argsSummary = clip(text(row, "context"), 140);
         String changed = extractChangedPath(name, args, text(row, "inline_diff"));
         if (!changed.isEmpty()) changedFiles.add(changed);
-        tools.add(step);
     }
 
-    void addAssistantMetadata(JSONObject row) {
+    /** Reasoning belongs to the reply in the same row. */
+    void addReasoning(JSONObject row) {
         if (row == null) return;
         String reasoning = text(row, "reasoning");
+        if (reasoning.isEmpty()) reasoning = text(row, "reasoning_content");
         if (reasoning.isEmpty()) reasoning = text(row, "thinking");
         if (!reasoning.isEmpty()) appendThinking(reasoning);
+    }
+
+    /** Calls run after the row that made them, so their work belongs to the next reply. */
+    void addToolCalls(JSONObject row) {
+        if (row == null) return;
         JSONArray calls = row.optJSONArray("tool_calls");
         if (calls != null) {
             for (int i = 0; i < calls.length(); i++) {
@@ -290,6 +330,10 @@ final class TurnWork {
         return clean.length() <= max ? clean : clean.substring(0, Math.max(0, max - 1)) + "…";
     }
 
+    private static String count(Context ctx, int plural, int n) {
+        return ctx.getResources().getQuantityString(plural, n, n);
+    }
+
     String summaryLine(Context ctx, boolean live) {
         List<String> parts = new ArrayList<>();
         if (live) {
@@ -305,15 +349,16 @@ final class TurnWork {
                 parts.add(label);
                 if (doneCount > 0) parts.add(ctx.getString(R.string.work_done_count, doneCount));
             } else if (!tools.isEmpty()) {
-                parts.add(ctx.getString(R.string.work_tools_count, tools.size()));
+                parts.add(count(ctx, R.plurals.work_tools_count, tools.size()));
             }
-            if (!subagents.isEmpty()) parts.add(ctx.getString(R.string.work_subagents_count, subagents.size()));
-            if (thinking.length() > 0 && active == null) parts.add(ctx.getString(R.string.work_thinking));
+            if (!subagents.isEmpty()) parts.add(count(ctx, R.plurals.work_subagents_count, subagents.size()));
+            if (active == null && !status.isEmpty()) parts.add(status);
+            else if (active == null && thinking.length() > 0) parts.add(ctx.getString(R.string.work_thinking));
         } else {
             if (thinking.length() > 0) parts.add(ctx.getString(R.string.work_thought));
-            if (!tools.isEmpty()) parts.add(ctx.getString(R.string.work_tools_count, tools.size()));
-            if (!changedFiles.isEmpty()) parts.add(ctx.getString(R.string.work_files_count, changedFiles.size()));
-            if (!subagents.isEmpty()) parts.add(ctx.getString(R.string.work_subagents_count, subagents.size()));
+            if (!tools.isEmpty()) parts.add(count(ctx, R.plurals.work_tools_count, tools.size()));
+            if (!changedFiles.isEmpty()) parts.add(count(ctx, R.plurals.work_files_count, changedFiles.size()));
+            if (!subagents.isEmpty()) parts.add(count(ctx, R.plurals.work_subagents_count, subagents.size()));
         }
         return String.join(" · ", parts);
     }
@@ -335,19 +380,8 @@ final class TurnWork {
         header.setTag("work_fold_toggle");
         header.setOnClickListener(v -> onToggle.run());
 
-        boolean hasError = false;
-        boolean hasRunning = false;
-        for (ToolStep s : tools) {
-            if (s.state == StepState.ERROR) hasError = true;
-            if (s.state == StepState.RUNNING) hasRunning = true;
-        }
-        for (SubagentStep s : subagents) {
-            if (s.state == StepState.ERROR) hasError = true;
-            if (s.state == StepState.RUNNING) hasRunning = true;
-        }
         View dot = new View(ctx);
-        dot.setBackgroundResource(hasError ? R.drawable.led_signal
-                : (live || hasRunning) ? R.drawable.led_green : R.drawable.led_muted);
+        dot.setTag("work_fold_dot");
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(Math.round(7 * d), Math.round(7 * d));
         dotLp.rightMargin = Math.round(7 * d);
         header.addView(dot, dotLp);
@@ -359,17 +393,40 @@ final class TurnWork {
         summary.setTextColor(ctx.getColor(R.color.ink_primary));
         summary.setMaxLines(1);
         summary.setEllipsize(TextUtils.TruncateAt.END);
-        summary.setText(summaryLine(ctx, live));
         header.addView(summary, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView chevron = new TextView(ctx);
+        chevron.setTag("work_fold_chevron");
         chevron.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         chevron.setTextSize(11);
         chevron.setTextColor(ctx.getColor(R.color.ink_secondary));
-        chevron.setText(expanded ? "▴" : "▾");
         chevron.setPadding(Math.round(8 * d), 0, 0, 0);
         header.addView(chevron);
         card.addView(header);
+        bind(card, live, expanded);
+        return card;
+    }
+
+    /** Refreshes a card made by {@link #buildView}, keeping its header view. */
+    void bind(View view, boolean live, boolean expanded) {
+        LinearLayout card = (LinearLayout) view;
+        Context ctx = card.getContext();
+        float d = ctx.getResources().getDisplayMetrics().density;
+        boolean hasError = false;
+        boolean hasRunning = false;
+        for (ToolStep s : tools) {
+            if (s.state == StepState.ERROR) hasError = true;
+            if (s.state == StepState.RUNNING) hasRunning = true;
+        }
+        for (SubagentStep s : subagents) {
+            if (s.state == StepState.ERROR) hasError = true;
+            if (s.state == StepState.RUNNING) hasRunning = true;
+        }
+        card.findViewWithTag("work_fold_dot").setBackgroundResource(hasError ? R.drawable.led_signal
+                : (live || hasRunning) ? R.drawable.led_green : R.drawable.led_muted);
+        ((TextView) card.findViewWithTag("work_fold_summary")).setText(summaryLine(ctx, live));
+        ((TextView) card.findViewWithTag("work_fold_chevron")).setText(expanded ? "▴" : "▾");
+        while (card.getChildCount() > 1) card.removeViewAt(card.getChildCount() - 1);
 
         if (expanded) {
             View div = new View(ctx);
@@ -445,7 +502,6 @@ final class TurnWork {
             }
             card.addView(body);
         }
-        return card;
     }
 
     private static TextView sectionTag(Context ctx, String label, float d) {
