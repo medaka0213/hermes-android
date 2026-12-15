@@ -1907,7 +1907,7 @@ final class Room {
         if (at >= 0) {
             String word = textValue.substring(at, cursorPos);
             int req = ++completionGeneration;
-            pendingCompletion = () -> queryPathCompletions(req, at, cursorPos, word);
+            pendingCompletion = () -> queryPathCompletions(req, word);
             streamUi.postDelayed(pendingCompletion, 150L);
             return;
         }
@@ -1954,7 +1954,7 @@ final class Room {
         });
     }
 
-    private void queryPathCompletions(int req, int atIndex, int endIndex, String word) {
+    private void queryPathCompletions(int req, String word) {
         JSONObject params = fields("session_id", id, "word", word);
         if (!location.isEmpty()) {
             try { params.put("cwd", location); } catch (org.json.JSONException ignored) {}
@@ -1972,8 +1972,9 @@ final class Room {
             }
             renderCompletionChips(items, chosen -> {
                 String cur = draft.getText().toString();
-                int safeStart = Math.min(atIndex, cur.length());
-                int safeEnd = Math.min(Math.max(safeStart, endIndex), cur.length());
+                int safeEnd = Math.max(0, Math.min(draft.getSelectionStart(), cur.length()));
+                int safeStart = findAtTokenStart(cur, safeEnd);
+                if (safeStart < 0) { hideCompletions(); return; }
                 String reference = chosen.startsWith("@") ? chosen : "@" + chosen;
                 // A folder or a kind such as "@file:" goes on completing.
                 String replacement = reference.endsWith("/") || reference.endsWith(":") ? reference : reference + " ";
