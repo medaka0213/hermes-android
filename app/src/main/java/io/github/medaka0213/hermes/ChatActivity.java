@@ -597,7 +597,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                             Toast.makeText(this, withReason(R.string.rename_failed), Toast.LENGTH_LONG).show();
                             return;
                         }
-                        try { row.put("title", next); } catch (org.json.JSONException ignored) {}
+                        updateListed(sid, "title", next);
                         if (listAdapter != null) listAdapter.notifyDataSetChanged();
                         Toast.makeText(this, R.string.rename_done, Toast.LENGTH_SHORT).show();
                     });
@@ -605,6 +605,18 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 .setNegativeButton(android.R.string.cancel, null).create();
         inboxDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         inboxDialog.show();
+    }
+
+    private void updateListed(String sid, String key, Object value) {
+        for (JSONObject listed : allRows) {
+            if (!sid.equals(text(listed, "session_id"))) continue;
+            try { listed.put(key, value); }
+            catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+        }
+    }
+
+    private void removeListed(String sid) {
+        allRows.removeIf(listed -> sid.equals(text(listed, "session_id")));
     }
 
     private void pinSession(JSONObject row, boolean pinned) {
@@ -616,8 +628,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 Toast.makeText(this, withReason(R.string.pin_failed), Toast.LENGTH_LONG).show();
                 return;
             }
-            try { row.put("pinned", pinned); }
-            catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+            updateListed(sid, "pinned", pinned);
             applyFilters();
         });
     }
@@ -631,7 +642,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 Toast.makeText(this, withReason(R.string.archive_failed), Toast.LENGTH_LONG).show();
                 return;
             }
-            allRows.remove(row);
+            removeListed(sid);
             applyFilters();
             Toast.makeText(this, R.string.archive_done, Toast.LENGTH_SHORT).show();
         });
@@ -653,7 +664,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                             Toast.makeText(this, withReason(R.string.delete_failed), Toast.LENGTH_LONG).show();
                             return;
                         }
-                        allRows.remove(row);
+                        removeListed(sid);
                         sessionDrafts.remove(sid);
                         applyFilters();
                         Toast.makeText(this, R.string.delete_done, Toast.LENGTH_SHORT).show();
