@@ -1,0 +1,188 @@
+package io.github.medaka0213.hermes;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Splits GFM Markdown into prose, fenced code, GFM table, and GitHub Alert callout blocks. */
+final class MarkdownBlocks {
+    enum Align { LEFT, CENTER, RIGHT }
+    enum AlertKind { NOTE, TIP, IMPORTANT, WARNING, CAUTION }
+
+    sealed interface Block permits Prose, Code, Table, Callout {}
+    record Prose(String markdown) implements Block {}
+    record Code(String language, String code) implements Block {}
+    record Table(List<String> headers, List<Align> alignments, List<List<String>> rows) implements Block {}
+    record Callout(AlertKind kind, String body) implements Block {}
+
+    private static final Pattern FENCE_OPEN = Pattern.compile("^ {0,3}(`{3,}|~{3,})([^`\\r\\n]*)$");
+    private static final Pattern ALERT_OPEN = Pattern.compile("^ {0,3}>\\s*\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]\\s*$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TABLE_DELIM = Pattern.compile("^\\s*\\|?(?:\\s*:?-{3,}:?\\s*\\|)+\\s*:?-{3,}:?\\s*\\|?\\s*$");
+    private static final Pattern TABLE_SINGLE_COL_DELIM = Pattern.compile("^\\s*\\|\\s*:?-{3,}:?\\s*\\|\\s*$");
+
+    static List<Block> parse(String raw, boolean streaming) {
+        List<Block> out = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) return out;
+        String[] lines = raw.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        StringBuilder prose = new StringBuilder();
+        int i = 0;
+        while (i < lines.length) {
+            String line = lines[i];
+
+            // 1. Fenced code block (``` or ~~~)
+            Matcher fence = FENCE_OPEN.matcher(line);
+            if (fence.matches()) {
+                String marker = fence.group(1);
+                char ch = marker.charAt(0);
+                int len = marker.length();
+                String lang = fence.group(2).trim();
+                int sp = lang.indexOf(' ');
+                if (sp > 0) lang = lang.substring(0, sp);
+                int closeIdx = -1;
+                for (int j = i + 1; j < lines.length; j++) {
+                    if (isFenceClose(lines[j], ch, len)) { closeIdx = j; break; }
+                }
+                if (closeIdx >= 0 || streaming) {
+                    flushProse(out, prose);
+                    int end = closeIdx >= 0 ? closeIdx : lines.length;
+                    StringBuilder code = new StringBuilder();
+                    for (int j = i + 1; j < end; j++) {
+                        if (j > i + 1) code.append('\n');
+                        code.append(lines[j]);
+                    }
+                    out.add(new Code(lang, code.toString()));
+                    i = closeIdx >= 0 ? closeIdx + 1 : lines.length;
+                    continue;
+                }
+            }
+
+            // 2. GitHub Alert callout (> [!NOTE], > [!WARNING], etc.)
+            Matcher alert = ALERT_OPEN.matcher(line);
+            if (alert.matches()) {
+                flushProse(out, prose);
+                AlertKind kind = AlertKind.valueOf(alert.group(1).toUpperCase(Locale.ROOT));
+                StringBuilder body = new StringBuilder();
+                i++;
+                while (i < lines.length && lines[i].matches("^ {0,3}>.*$")) {
+                    String stripped = lines[i].replaceFirst("^ {0,3}> ?", "");
+                    if (body.length() > 0) body.append('\n');
+                    body.append(stripped);
+                    i++;
+                }
+                out.add(new Callout(kind, body.toString().trim()));
+                continue;
+            }
+
+            // 3. GFM Pipe Table (header row + delimiter row)
+            if (i + 1 < lines.length && line.contains("|") && isTableDelimiter(lines[i + 1])) {
+                List<String> headers = splitTableRow(line);
+                List<Align> aligns = parseAlignments(lines[i + 1]);
+                if (!headers.isEmpty() && headers.size() == aligns.size()) {
+                    flushProse(out, prose);
+                    List<List<String>> rows = new ArrayList<>();
+                    i += 2;
+                    while (i < lines.length && !lines[i].trim().isEmpty() && lines[i].contains("|")) {
+                        if (FENCE_OPEN.matcher(lines[i]).matches()) break;
+                        List<String> cells = splitTableRow(lines[i]);
+                        while (cells.size() < headers.size()) cells.add("");
+                        if (cells.size() > headers.size()) cells = new ArrayList<>(cells.subList(0, headers.size()));
+                        rows.add(cells);
+                        i++;
+                    }
+                    out.add(new Table(headers, aligns, rows));
+                    continue;
+                }
+            }
+
+            if (prose.length() > 0) prose.append('\n');
+            prose.append(line);
+            i++;
+        }
+        flushProse(out, prose);
+        return out;
+    }
+
+    static boolean hasStructuredBlocks(List<Block> blocks) {
+        for (Block b : blocks) {
+            if (!(b instanceof Prose)) return true;
+        }
+        return false;
+    }
+
+    static boolean looksLikeMarkdown(String text) {
+        if (text == null || text.isEmpty()) return false;
+        return text.contains("**") || text.contains("__") || text.contains("~~")
+                || text.contains("`") || text.contains("](") || text.contains("http://")
+                || text.contains("https://") || text.matches("(?s).*(?m)^ {0,3}(#{1,6}\\s|>\\s|[-*+]\\s|\\d+\\.\\s|---+\\s*$).*");
+    }
+
+    private static void flushProse(List<Block> out, StringBuilder prose) {
+        if (prose.length() == 0) return;
+        String chunk = prose.toString();
+        prose.setLength(0);
+        if (!chunk.trim().isEmpty()) {
+            // Strip only leading/trailing blank lines around block boundaries, keep internal indentation.
+            chunk = chunk.replaceAll("^\\n+", "").replaceAll("\\n+$", "");
+            out.add(new Prose(chunk));
+        }
+    }
+
+    private static boolean isFenceClose(String line, char ch, int minLen) {
+        int indent = 0;
+        while (indent < line.length() && line.charAt(indent) == ' ') indent++;
+        if (indent > 3) return false;
+        int count = 0;
+        int i = indent;
+        while (i < line.length() && line.charAt(i) == ch) { count++; i++; }
+        if (count < minLen) return false;
+        while (i < line.length()) {
+            char c = line.charAt(i);
+            if (c != ' ' && c != '\t') return false;
+            i++;
+        }
+        return true;
+    }
+
+    private static boolean isTableDelimiter(String line) {
+        return TABLE_DELIM.matcher(line).matches() || TABLE_SINGLE_COL_DELIM.matcher(line).matches();
+    }
+
+    static List<String> splitTableRow(String line) {
+        String s = line.trim();
+        if (s.startsWith("|")) s = s.substring(1);
+        if (s.endsWith("|") && !s.endsWith("\\|")) s = s.substring(0, s.length() - 1);
+        List<String> cells = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length() && s.charAt(i + 1) == '|') {
+                cur.append('|');
+                i++;
+            } else if (c == '|') {
+                cells.add(cur.toString().trim());
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        cells.add(cur.toString().trim());
+        return cells;
+    }
+
+    private static List<Align> parseAlignments(String delimLine) {
+        List<String> cols = splitTableRow(delimLine);
+        List<Align> aligns = new ArrayList<>(cols.size());
+        for (String col : cols) {
+            String t = col.trim();
+            boolean left = t.startsWith(":");
+            boolean right = t.endsWith(":");
+            if (left && right) aligns.add(Align.CENTER);
+            else if (right) aligns.add(Align.RIGHT);
+            else aligns.add(Align.LEFT);
+        }
+        return aligns;
+    }
+}

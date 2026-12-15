@@ -156,4 +156,8 @@
     <string name="err_load_projects">プロジェクト一覧を取得できませんでした。</string>
     <string name="err_load_models">モデル一覧を取得できませんでした。</string>
     <string name="err_detach_failed">添付画像を解除できませんでした。</string>
+    <string name="copy_code">コピー</string>
+    <string name="copied">コピー済み</string>
+    <string name="jump_bottom">↓ 最新へ</string>
+    <string name="link_open_failed">リンクを開けませんでした。</string>
 </resources>

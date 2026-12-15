@@ -75,11 +75,20 @@
         android:layout_marginHorizontal="10dp" android:layout_marginTop="8dp"
         android:text="@string/older" android:visibility="gone" />
 
-    <!-- Structured Log Stream -->
-    <ListView android:id="@+id/messages" android:layout_width="match_parent" android:layout_height="0dp"
-        android:layout_weight="1" android:divider="@color/chassis_bg" android:dividerHeight="8dp"
-        android:saveEnabled="false" android:transcriptMode="normal" android:clipToPadding="false"
-        android:paddingHorizontal="10dp" android:paddingVertical="10dp" />
+    <!-- Structured Log Stream + Floating Jump-to-Bottom Keycap -->
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1">
+        <ListView android:id="@+id/messages" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:divider="@color/chassis_bg"
+            android:dividerHeight="8dp" android:saveEnabled="false"
+            android:transcriptMode="normal" android:clipToPadding="false"
+            android:paddingHorizontal="10dp" android:paddingVertical="10dp" />
+        <Button style="@style/KeycapSecondary" android:id="@+id/jump_bottom"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end" android:layout_margin="12dp"
+            android:minHeight="44dp" android:fontFamily="monospace" android:textSize="11sp"
+            android:text="@string/jump_bottom" android:visibility="gone" />
+    </FrameLayout>
 
     <!-- Live Status Readout -->
     <TextView style="@style/Body" android:id="@+id/status" android:accessibilityLiveRegion="polite"
