@@ -36,6 +36,10 @@ public final class MainActivity extends Activity {
     private Future<?> request;
     private int generation;
 
+    @Override protected void attachBaseContext(android.content.Context newBase) {
+        super.attachBaseContext(ThemeMode.wrap(newBase));
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         setContentView(R.layout.connect);
@@ -62,6 +66,8 @@ public final class MainActivity extends Activity {
             return true;
         });
         findViewById(R.id.paste).setOnClickListener(v -> paste());
+        View themeBtn = findViewById(R.id.theme_btn);
+        if (themeBtn != null) themeBtn.setOnClickListener(v -> ThemeMode.showPicker(this, false));
         connect.setOnClickListener(v -> check());
         change.setOnClickListener(v -> show(!editing));
         findViewById(R.id.forget).setOnClickListener(v -> {

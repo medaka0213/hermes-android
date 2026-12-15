@@ -2656,7 +2656,7 @@ final class Room {
                 if (bar != null) bar.setBackgroundColor(activity.getColor(message.mine ? R.color.user_header_bg : R.color.panel_header));
                 speaker.setText(message.mine ? R.string.me : R.string.app_title);
                 speaker.setTextColor(activity.getColor(message.mine ? R.color.bezel_ink : R.color.ink_secondary));
-                int bodyBg = message.mine ? 0xFFFFFFFF : activity.getColor(R.color.panel_bg);
+                int bodyBg = activity.getColor(message.mine ? R.color.surface_elevated : R.color.panel_bg);
                 content.setBackgroundColor(bodyBg);
                 if (blocks != null) blocks.setBackgroundColor(bodyBg);
             }

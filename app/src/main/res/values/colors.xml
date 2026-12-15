@@ -5,6 +5,8 @@
     <color name="bezel_muted">#A2A6A0</color>
     <color name="panel_bg">#F7F8F6</color>
     <color name="panel_header">#EFEFED</color>
+    <color name="surface_elevated">#FFFFFF</color>
+    <color name="telemetry_bg">#F4F5F2</color>
     <color name="panel_border">#BDC1BB</color>
     <color name="grid_hairline">#D4D7D1</color>
     <color name="ink_primary">#0E0F10</color>
@@ -18,4 +20,17 @@
     <color name="terminal_bg">#141617</color>
     <color name="terminal_ink">#EAECE9</color>
     <color name="user_header_bg">#1C1E20</color>
+    <color name="keycap_bg">#FFFFFF</color>
+    <color name="keycap_bg_pressed">#E8EAE6</color>
+    <color name="keycap_bg_disabled">#ECEEEB</color>
+    <color name="keycap_border">#8E938C</color>
+    <color name="keycap_border_disabled">#C8CCC6</color>
+    <color name="keycap_shadow">#5C615A</color>
+    <color name="primary_bg">#0E0F10</color>
+    <color name="primary_bg_pressed">#222426</color>
+    <color name="primary_bg_disabled">#A7ABA5</color>
+    <color name="primary_border">#26282B</color>
+    <color name="primary_border_disabled">#8F948D</color>
+    <color name="primary_shadow">#000000</color>
+    <color name="ripple_tint">#220E0F10</color>
 </resources>

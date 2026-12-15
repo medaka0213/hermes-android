@@ -2,11 +2,11 @@
 
 [![Android CI](https://github.com/medaka0213/hermes-android/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/medaka0213/hermes-android/actions/workflows/android.yml) · [APK を入手](https://github.com/medaka0213/hermes-android/releases) · [実機の画面と試験記録](docs/aquos-trial.md) · [常用版の要件](docs/requirements.md)
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) の非公式 Android クライアントです。Android 9 以上に対応しています。**0.4.0-trial のチャットは Android の画面で動作します。** Webapp と同じサーバーに接続しますが、Chrome、Custom Tabs、WebView、PC 側の中継、USB は使いません。
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) の非公式 Android クライアントです。Android 9 以上に対応しています。**0.5.0-trial のチャットは Android ネイティブ画面で動作し、本家 WebUI 相当の主要操作（送信↔停止統合・Steer/Queue・GFM Markdown・Thinking/ツールログ折りたたみ・Clarify/Approval インラインカード・メッセージ操作・`/` / `@` 補完・ライブ Inbox・Olympus Dark テーマ・リッチ通知）に対応します。** Webapp と同じサーバーに接続しますが、Chrome、Custom Tabs、WebView、PC 側の中継、USB は使いません。
 
 ## スマホで始める
 
-1. [Releases](https://github.com/medaka0213/hermes-android/releases) のバージョンを確認してください。`v0.2.0-trial` はブラウザで開く旧版です。ネイティブ版（Field Instrument UI・モデル／画像／プロジェクト・エラーカード対応）には `v0.4.0-trial` 以降の APK を推奨します。同じ配布署名の **Hermes Android** に上書き更新してください。旧版を削除すると保存した URL・権限設定が失われます。配布前にソースから試す場合は下の「ビルドとテスト」を参照してください。
+1. [Releases](https://github.com/medaka0213/hermes-android/releases) のバージョンを確認してください。`v0.2.0-trial` はブラウザで開く旧版です。ネイティブ版には `v0.5.0-trial` 以降の APK を推奨します。同じ配布署名の **Hermes Android** に上書き更新してください。旧版を削除すると保存した URL・権限設定が失われます。配布前にソースから試す場合は下の「ビルドとテスト」を参照してください。
 2. **サーバーの URL** に Webapp の URL（例：`https://hermes.example.com`）を貼り付けて **ログインへ進む** を押します。ホスト名だけでも HTTPS になります。以前のバージョンで URL を保存済みなら **チャットを開く** を押します。
 3. アプリのログイン画面で接続先を確認し、Webapp のユーザー名とパスワードを入力します。ブラウザのログイン状態は引き継ぎません。モデルの API キーや一時ログインリンクは入力しないでください。
 4. **会話一覧** から PC の会話を選ぶか、**＋ 新しい会話** をタップします。改行は改行のまま、**送信** を押すと送信します。追加質問には **回答** で返信できます。通常の承認は **承認内容を確認** から実行場所と内容を見て **今回のみ許可** または **拒否** を選択します。編集など詳細を表示できない依頼は PC で確認してください。

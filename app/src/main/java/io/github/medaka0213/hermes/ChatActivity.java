@@ -58,6 +58,10 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     private java.util.Set<String> seenUnlisted = new java.util.HashSet<>();
     private android.app.AlertDialog inboxDialog;
 
+    @Override protected void attachBaseContext(android.content.Context newBase) {
+        super.attachBaseContext(ThemeMode.wrap(newBase));
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -202,6 +206,11 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         history = findViewById(R.id.history);
         status = findViewById(R.id.status);
         findViewById(R.id.exit).setOnClickListener(v -> logout());
+        View themeBtn = findViewById(R.id.theme_btn);
+        if (themeBtn != null) themeBtn.setOnClickListener(v -> {
+            closeInboxDialog();
+            inboxDialog = ThemeMode.showPicker(this, true);
+        });
         findViewById(R.id.alerts).setOnClickListener(v -> alertSettings());
         findViewById(R.id.test_alert).setOnClickListener(v -> {
             if (app.receiver != null) app.receiver.testAlert();

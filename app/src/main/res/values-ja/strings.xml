@@ -241,4 +241,8 @@
     <string name="time_just_now">たった今</string>
     <string name="pin_failed">ピン留めを変更できませんでした。</string>
     <string name="list_unconfirmed">完了を確認できません。一覧を読み込み直して確認します。</string>
+    <string name="theme_title">テーマ切替</string>
+    <string name="theme_system">システム設定に従う</string>
+    <string name="theme_light">Field Instrument（ライト）</string>
+    <string name="theme_dark">Olympus Dark（ダーク）</string>
 </resources>

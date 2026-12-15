@@ -285,4 +285,9 @@
     <string name="badge_waiting" translatable="false">WAITING</string>
     <string name="pin_failed">Could not change the pin.</string>
     <string name="list_unconfirmed">No answer yet. Reloading the list to check.</string>
+    <string name="theme_btn" translatable="false">THEME</string>
+    <string name="theme_title">Theme</string>
+    <string name="theme_system">System default</string>
+    <string name="theme_light">Field Instrument (Light)</string>
+    <string name="theme_dark">Olympus Dark</string>
 </resources>
