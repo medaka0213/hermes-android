@@ -242,4 +242,6 @@
         <item quantity="one">%1$d subagent</item>
         <item quantity="other">%1$d subagents</item>
     </plurals>
+    <string name="command_failed">Could not run the command.</string>
+    <string name="retry_attachments">Remove the attached images before retrying.</string>
 </resources>

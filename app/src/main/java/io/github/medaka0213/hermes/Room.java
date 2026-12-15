@@ -602,12 +602,7 @@ final class Room {
         String m = text(info, "model");
         if (!m.isEmpty()) modelName = m;
         if (info.has("reasoning_effort")) effortName = text(info, "reasoning_effort");
-        JSONObject usage = info.optJSONObject("usage");
-        long ctxLen = info.optLong("context_length", 0);
-        if (usage != null && ctxLen > 0) {
-            long used = usage.optLong("total", usage.optLong("prompt", usage.optLong("input", 0)));
-            if (used > 0) contextPercent = (int)Math.min(100, Math.round(used * 100.0 / ctxLen));
-        }
+        applyContextUsage(info.optJSONObject("usage"));
         updateControlChips();
     }
 
@@ -1425,6 +1420,67 @@ final class Room {
         });
     }
 
+    /** "/name args". A path such as "/etc/hosts" is ordinary text. */
+    private static final java.util.regex.Pattern SLASH_COMMAND =
+            java.util.regex.Pattern.compile("/[A-Za-z0-9_:-]+(\\s[\\s\\S]*)?");
+
+    private void runSlashCommand(String command, boolean followAlias) {
+        submitting = true;
+        controls(R.string.sent_pending);
+        long started = android.os.SystemClock.uptimeMillis();
+        rpc.call("slash.exec", fields("session_id", id, "command", command), result -> {
+            // A timed-out command may still be running, so only a refusal moves on to command.dispatch.
+            if (result != null || android.os.SystemClock.uptimeMillis() - started >= 29000) {
+                finishSlashCommand(command, result, followAlias);
+                return;
+            }
+            String[] parts = command.substring(1).split("\\s+", 2);
+            rpc.call("command.dispatch", fields("session_id", id, "name", parts[0],
+                    "arg", parts.length > 1 ? parts[1] : ""), reply -> finishSlashCommand(command, reply, followAlias));
+        });
+    }
+
+    private void finishSlashCommand(String command, JSONObject result, boolean followAlias) {
+        submitting = false;
+        if (left || activity.isFinishing() || activity.isDestroyed()) return;
+        if (result == null) {
+            controls(0);
+            android.widget.Toast.makeText(activity, activity.withReason(R.string.command_failed),
+                    android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        String type = text(result, "type");
+        String target = text(result, "target");
+        if ("alias".equals(type) && followAlias && !target.isEmpty()) {
+            String[] parts = command.split("\\s+", 2);
+            String next = (target.startsWith("/") ? target : "/" + target) + (parts.length > 1 ? " " + parts[1] : "");
+            runSlashCommand(next, false);
+            return;
+        }
+        draft.setText("");
+        controls(0);
+        String output = text(result, "output");
+        if (output.isEmpty()) output = text(result, "notice");
+        if (!output.isEmpty()) showCommandOutput(command, output);
+        String message = text(result, "message");
+        if (("send".equals(type) || "skill".equals(type)) && !message.isEmpty()) {
+            submitText(message, false, false);
+            return;
+        }
+        if ("prefill".equals(type)) draft.setText(message);
+        sync();
+    }
+
+    private void showCommandOutput(String command, String output) {
+        closeAuxDialog();
+        auxDialog = new android.app.AlertDialog.Builder(activity)
+                .setTitle(command)
+                .setMessage(output.replaceAll("\u001B\\[[0-9;]*m", ""))
+                .setPositiveButton(android.R.string.ok, null).create();
+        auxDialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        auxDialog.show();
+    }
+
     private void submit(boolean queued) {
         submitText(draft.getText().toString(), queued, true);
     }
@@ -1439,6 +1495,7 @@ final class Room {
             if ("/usage".equals(cmd)) { draft.setText(""); showUsage(); return; }
             if ("/compact".equals(cmd)) { draft.setText(""); compactSession(); return; }
             if ("/rollback".equals(cmd)) { draft.setText(""); showRollback(); return; }
+            if (!running && SLASH_COMMAND.matcher(cmd).matches()) { runSlashCommand(cmd, true); return; }
         }
         JSONObject params = answer
                 ? fields("session_id", id, "prompt_id", prompt, "execution_generation", generation, "answer", body)
@@ -1828,7 +1885,7 @@ final class Room {
         int cursorPos = sel < 0 ? textValue.length() : Math.min(sel, textValue.length());
         int at = findAtTokenStart(textValue, cursorPos);
         if (at >= 0) {
-            String word = textValue.substring(at + 1, cursorPos);
+            String word = textValue.substring(at, cursorPos);
             int req = ++completionGeneration;
             pendingCompletion = () -> queryPathCompletions(req, at, cursorPos, word);
             streamUi.postDelayed(pendingCompletion, 150L);
@@ -1897,7 +1954,9 @@ final class Room {
                 String cur = draft.getText().toString();
                 int safeStart = Math.min(atIndex, cur.length());
                 int safeEnd = Math.min(Math.max(safeStart, endIndex), cur.length());
-                String replacement = (chosen.startsWith("@") ? chosen : "@" + chosen) + " ";
+                String reference = chosen.startsWith("@") ? chosen : "@" + chosen;
+                // A folder or a kind such as "@file:" goes on completing.
+                String replacement = reference.endsWith("/") || reference.endsWith(":") ? reference : reference + " ";
                 String next = cur.substring(0, safeStart) + replacement + cur.substring(safeEnd);
                 draft.setText(next);
                 draft.setSelection(Math.min(next.length(), safeStart + replacement.length()));
@@ -1935,6 +1994,14 @@ final class Room {
         }
     }
 
+    private void applyContextUsage(JSONObject usage) {
+        if (usage == null) return;
+        double percent = usage.optDouble("context_percent", -1);
+        long max = usage.optLong("context_max", 0);
+        if (percent < 0 && max > 0 && usage.has("context_used")) percent = usage.optLong("context_used") * 100.0 / max;
+        if (percent >= 0) contextPercent = (int)Math.min(100, Math.round(percent));
+    }
+
     private void showUsage() {
         if (left || !online || !attached) return;
         rpc.call("session.usage", fields("session_id", id), result -> {
@@ -1944,6 +2011,8 @@ final class Room {
                         android.widget.Toast.LENGTH_LONG).show();
                 return;
             }
+            applyContextUsage(result);
+            updateControlChips();
             StringBuilder sb = new StringBuilder();
             String m = text(result, "model");
             if (!m.isEmpty()) sb.append("Model: ").append(m).append('\n');
@@ -2031,10 +2100,13 @@ final class Room {
                 .setTitle(R.string.rollback_confirm)
                 .setMessage(label)
                 .setPositiveButton(R.string.rollback_restore, (d, w) ->
-                        rpc.call("rollback.restore", fields("session_id", id, "target", ref), res -> {
+                        rpc.call("rollback.restore", fields("session_id", id, "hash", ref), res -> {
                             if (left || activity.isFinishing() || activity.isDestroyed()) return;
-                            if (res == null) {
-                                android.widget.Toast.makeText(activity, activity.withReason(R.string.rollback_failed),
+                            if (res == null || Boolean.FALSE.equals(res.opt("success"))) {
+                                String why = text(res, "error");
+                                android.widget.Toast.makeText(activity, why.isEmpty()
+                                        ? activity.withReason(R.string.rollback_failed)
+                                        : activity.getString(R.string.rollback_failed) + " (" + why + ")",
                                         android.widget.Toast.LENGTH_LONG).show();
                             } else {
                                 android.widget.Toast.makeText(activity, R.string.rollback_done,
@@ -2043,7 +2115,7 @@ final class Room {
                             }
                         }))
                 .setNeutralButton(R.string.rollback_diff, (d, w) ->
-                        rpc.call("rollback.diff", fields("session_id", id, "target", ref), res -> {
+                        rpc.call("rollback.diff", fields("session_id", id, "hash", ref), res -> {
                             if (left || activity.isFinishing() || activity.isDestroyed()) return;
                             String diff = text(res, "diff");
                             if (diff.isEmpty()) diff = text(res, "text");
@@ -2071,7 +2143,7 @@ final class Room {
                 return;
             }
             android.widget.Toast.makeText(activity, R.string.branch_created, android.widget.Toast.LENGTH_SHORT).show();
-            activity.openBranchedSession(newId, text(result, "title"));
+            activity.openBranchedSession(newId);
         });
     }
 
@@ -2083,6 +2155,10 @@ final class Room {
             if (m.mine && !m.body.trim().isEmpty()) { userPrompt = m.body; break; }
         }
         if (userPrompt.isEmpty()) return;
+        if (!attachments.isEmpty()) {
+            android.widget.Toast.makeText(activity, R.string.retry_attachments, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
         submitText(userPrompt, false, false);
     }
 
@@ -2435,7 +2511,9 @@ final class Room {
                     if (editBtn != null) {
                         editBtn.setVisibility(message.mine ? View.VISIBLE : View.GONE);
                         editBtn.setOnClickListener(x -> {
-                            draft.setText(message.body);
+                            String unsent = draft.getText().toString();
+                            draft.setText(unsent.trim().isEmpty() || unsent.equals(message.body)
+                                    ? message.body : unsent + "\n" + message.body);
                             draft.setSelection(draft.length());
                         });
                     }

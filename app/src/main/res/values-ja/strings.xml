@@ -200,4 +200,6 @@
     <plurals name="work_subagents_count">
         <item quantity="other">サブエージェント %1$d件</item>
     </plurals>
+    <string name="command_failed">コマンドを実行できませんでした。</string>
+    <string name="retry_attachments">再生成する前に添付画像を外してください。</string>
 </resources>

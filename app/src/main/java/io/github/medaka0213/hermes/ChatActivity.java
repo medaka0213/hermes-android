@@ -715,14 +715,13 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         showList();
     }
 
-    void openBranchedSession(String sessionId, String sessionTitle) {
+    void openBranchedSession(String sessionId) {
         if (sessionId == null || sessionId.isEmpty() || !connected || gateway == null) return;
         if (room != null && !room.leave()) return;
         room = null;
-        showList();
-        JSONObject row = fields("session_id", sessionId,
-                "title", sessionTitle == null || sessionTitle.isEmpty() ? getString(R.string.untitled) : sessionTitle);
-        openChat(row);
+        target = sessionId;
+        targetUser = username;
+        showList(); // The loaded list resumes the target.
     }
 
     @Override public void onBackPressed() {

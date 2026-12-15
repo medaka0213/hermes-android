@@ -37,7 +37,7 @@ public class MessageActionsCommandsTest {
                     .put(fields("role", "assistant", "text", "Quicksort picks a pivot.", "timestamp", nowSec));
             JSONObject snap = fields("session_id", "A", "subscription_id", "sub", "prompts", new JSONArray(),
                     "running", false, "display_messages", msgs,
-                    "info", fields("cwd", "/work/app", "context_length", 100000, "usage", fields("total", 42000)));
+                    "info", fields("cwd", "/work/app", "usage", fields("total", 900000, "context_percent", 42)));
             new Room(a, recorder, () -> {}, snap, "Chat");
 
             assertEquals("CTX 42%", ((TextView)a.findViewById(R.id.usage_btn)).getText().toString());
@@ -72,6 +72,38 @@ public class MessageActionsCommandsTest {
         }
     }
 
+    @Test public void slashCommandsRunOnTheGatewayAndPathsStayText() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            JSONObject snap = fields("session_id", "A", "subscription_id", "sub", "prompts", new JSONArray(),
+                    "running", false, "display_messages", new JSONArray(), "info", fields("cwd", "/work/app"));
+            new Room(a, recorder, () -> {}, snap, "Chat");
+            EditText draft = a.findViewById(R.id.draft);
+
+            // Refused by slash.exec, so the skill goes through command.dispatch and its message is sent
+            draft.setText("/review the diff");
+            a.findViewById(R.id.send).performClick();
+            assertEquals("slash.exec", calls.get(0).method());
+            calls.get(0).done().accept(null);
+            assertEquals("command.dispatch", calls.get(1).method());
+            assertEquals("review", calls.get(1).params().getString("name"));
+            assertEquals("the diff", calls.get(1).params().getString("arg"));
+            calls.get(1).done().accept(fields("type", "skill", "message", "SKILL BODY"));
+            assertEquals("prompt.submit", calls.get(2).method());
+            assertEquals("SKILL BODY", calls.get(2).params().getString("text"));
+            assertEquals("", draft.getText().toString());
+        }
+        calls.clear();
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            new Room(a, recorder, () -> {}, fields("session_id", "A", "subscription_id", "sub",
+                    "prompts", new JSONArray(), "running", false, "display_messages", new JSONArray()), "Chat");
+            ((EditText)a.findViewById(R.id.draft)).setText("/etc/hosts を見て");
+            a.findViewById(R.id.send).performClick();
+            assertEquals("prompt.submit", calls.get(0).method());
+        }
+    }
+
     @Test public void slashAndAtCompletionsUsageCompactAndRollbackWork() throws Exception {
         try (var screen = ChatTest.open("https://home.example.org")) {
             ChatActivity a = screen.get();
@@ -103,7 +135,7 @@ public class MessageActionsCommandsTest {
             draft.append("check @src/Ap");
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
             assertEquals("complete.path", calls.get(3).method());
-            assertEquals("src/Ap", calls.get(3).params().getString("word"));
+            assertEquals("@src/Ap", calls.get(3).params().getString("word"));
             calls.get(3).done().accept(fields("items", new JSONArray().put(fields("text", "src/App.java"))));
             compList.getChildAt(0).performClick();
             assertEquals("check @src/App.java ", draft.getText().toString());
@@ -128,7 +160,7 @@ public class MessageActionsCommandsTest {
             confirmDlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
             shadowOf(Looper.getMainLooper()).idle();
             assertEquals("rollback.restore", calls.get(6).method());
-            assertEquals("abc123", calls.get(6).params().getString("target"));
+            assertEquals("abc123", calls.get(6).params().getString("hash"));
         }
     }
 }

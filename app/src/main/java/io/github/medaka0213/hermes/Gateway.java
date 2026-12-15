@@ -208,7 +208,8 @@ final class Gateway {
                 || "session.branch_whole".equals(method) || "session.usage".equals(method)
                 || "session.context_breakdown".equals(method) || "session.compress".equals(method)
                 || "rollback.list".equals(method) || "rollback.diff".equals(method)
-                || "rollback.restore".equals(method);
+                || "rollback.restore".equals(method) || "slash.exec".equals(method)
+                || "command.dispatch".equals(method);
         ui.postDelayed(() -> {
             Consumer<JSONObject> expired = pending.remove(id);
             if (expired == null) return;
