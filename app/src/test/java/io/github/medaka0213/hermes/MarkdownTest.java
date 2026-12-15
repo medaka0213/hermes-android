@@ -186,12 +186,21 @@ public class MarkdownTest {
             MarkdownRenderer renderer = new MarkdownRenderer(a);
             TextView tv = new TextView(a);
             LinearLayout blocks = new LinearLayout(a);
-            String md = "See **[docs][d]**.\n\n```sh\necho hi\n```\n\n[d]: https://example.org";
+            // Reference without space after colon, in callout, in table, and first-definition precedence
+            String md = "> [!NOTE]\n> [d]:https://first.example.org\n\n| Ref |\n|---|\n| [docs][d] |\n\n[d]: https://second.example.org\n\nSee **[docs][d]**.";
             renderer.bind(tv, blocks, md, true, false);
-            TextView proseView = (TextView) blocks.getChildAt(0);
+            assertEquals(3, blocks.getChildCount());
+            TextView proseView = (TextView) blocks.getChildAt(2);
             assertEquals("See docs.", proseView.getText().toString());
             android.text.Spanned spanned = (android.text.Spanned) proseView.getText();
-            assertTrue(spanned.getSpans(0, spanned.length(), android.text.style.ClickableSpan.class).length > 0);
+            var spans = spanned.getSpans(0, spanned.length(), io.noties.markwon.core.spans.LinkSpan.class);
+            assertEquals(1, spans.length);
+            assertEquals("https://first.example.org", spans[0].getLink());
+
+            // 4-space indented pipe table stays plain code prose, not a Table block
+            List<MarkdownBlocks.Block> indentedTable = MarkdownBlocks.parse("    | a | b |\n    |---|---|\n    | 1 | 2 |", false);
+            assertEquals(1, indentedTable.size());
+            assertTrue(indentedTable.get(0) instanceof MarkdownBlocks.Prose);
         }
     }
 }

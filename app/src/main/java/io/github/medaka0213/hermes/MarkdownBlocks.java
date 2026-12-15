@@ -20,8 +20,9 @@ final class MarkdownBlocks {
     private static final Pattern FENCE_OPEN = Pattern.compile("^ {0,3}(`{3,}|~{3,})([^`\\r\\n]*)$");
     private static final Pattern ALERT_OPEN = Pattern.compile("^ {0,3}>\\s*\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]\\s*$",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern TABLE_DELIM = Pattern.compile("^\\s*\\|?(?:\\s*:?-{3,}:?\\s*\\|)+\\s*:?-{3,}:?\\s*\\|?\\s*$");
-    private static final Pattern TABLE_SINGLE_COL_DELIM = Pattern.compile("^\\s*\\|\\s*:?-{3,}:?\\s*\\|\\s*$");
+    private static final Pattern TABLE_DELIM = Pattern.compile("^ {0,3}\\|?(?:\\s*:?-{3,}:?\\s*\\|)+\\s*:?-{3,}:?\\s*\\|?\\s*$");
+    private static final Pattern TABLE_SINGLE_COL_DELIM = Pattern.compile("^ {0,3}\\|\\s*:?-{3,}:?\\s*\\|\\s*$");
+    private static final org.commonmark.parser.Parser CM_PARSER = org.commonmark.parser.Parser.builder().build();
 
     static List<Block> parse(String raw, boolean streaming) {
         List<Block> out = new ArrayList<>();
@@ -85,8 +86,8 @@ final class MarkdownBlocks {
                 continue;
             }
 
-            // 3. GFM Pipe Table (header row + delimiter row)
-            if (i + 1 < lines.length && line.contains("|") && isTableDelimiter(lines[i + 1])) {
+            // 3. GFM Pipe Table (header row + delimiter row; ignore 4-space/tab indented code examples)
+            if (i + 1 < lines.length && !isIndentedCodeLine(line) && line.contains("|") && isTableDelimiter(lines[i + 1])) {
                 List<String> headers = splitTableRow(line);
                 List<Align> aligns = parseAlignments(lines[i + 1]);
                 if (!headers.isEmpty() && headers.size() == aligns.size()) {
@@ -114,21 +115,37 @@ final class MarkdownBlocks {
         return out;
     }
 
-    private static final Pattern REF_DEF = Pattern.compile("^ {0,3}\\[[^\\]]+\\]:\\s+\\S+.*$");
+    private static boolean isIndentedCodeLine(String line) {
+        return line.startsWith("    ") || line.startsWith("\t");
+    }
 
     static String collectRefDefs(List<Block> blocks) {
-        StringBuilder defs = new StringBuilder();
+        java.util.LinkedHashMap<String, String> seen = new java.util.LinkedHashMap<>();
         for (Block b : blocks) {
-            if (b instanceof Prose p) {
-                for (String line : p.markdown().split("\n", -1)) {
-                    if (REF_DEF.matcher(line).matches()) {
-                        if (defs.length() > 0) defs.append('\n');
-                        defs.append(line);
+            String src = null;
+            if (b instanceof Prose p) src = p.markdown();
+            else if (b instanceof Callout c) src = c.body();
+            if (src == null || src.isEmpty()) continue;
+            org.commonmark.node.Node doc = CM_PARSER.parse(src);
+            doc.accept(new org.commonmark.node.AbstractVisitor() {
+                @Override public void visit(org.commonmark.node.LinkReferenceDefinition def) {
+                    String label = def.getLabel();
+                    String dest = def.getDestination();
+                    if (label == null || dest == null) return;
+                    String norm = label.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+                    if (seen.containsKey(norm)) return;
+                    StringBuilder line = new StringBuilder();
+                    line.append('[').append(label).append("]: <").append(dest).append('>');
+                    String title = def.getTitle();
+                    if (title != null && !title.isEmpty()) {
+                        line.append(" \"").append(title.replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
                     }
+                    seen.put(norm, line.toString());
                 }
-            }
+            });
         }
-        return defs.toString();
+        if (seen.isEmpty()) return "";
+        return String.join("\n", seen.values());
     }
 
     static boolean hasStructuredBlocks(List<Block> blocks) {

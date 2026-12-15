@@ -176,7 +176,7 @@ final class MarkdownRenderer {
             } else if (block instanceof MarkdownBlocks.Code c) {
                 child = buildCodeCard(c.language(), c.code());
             } else if (block instanceof MarkdownBlocks.Table t) {
-                child = buildTableView(t);
+                child = buildTableView(t, refDefs);
             } else {
                 MarkdownBlocks.Callout c = (MarkdownBlocks.Callout) block;
                 child = buildCalloutView(c, refDefs);
@@ -197,14 +197,15 @@ final class MarkdownRenderer {
     }
 
     private static String withRefDefs(String md, String refDefs) {
-        if (refDefs == null || refDefs.isEmpty() || md.contains(refDefs)) return md;
-        return md + "\n\n" + refDefs;
+        if (refDefs == null || refDefs.isEmpty()) return md;
+        // Prepend document-wide definitions so first-definition-wins precedence holds everywhere.
+        return refDefs + "\n\n" + md;
     }
 
     private static String blockKey(MarkdownBlocks.Block block, String refDefs) {
         if (block instanceof MarkdownBlocks.Prose p) return "P:" + p.markdown() + "\0" + refDefs;
         if (block instanceof MarkdownBlocks.Code c) return "C:" + c.language() + ":" + c.code();
-        if (block instanceof MarkdownBlocks.Table t) return "T:" + t.headers() + ":" + t.alignments() + ":" + t.rows();
+        if (block instanceof MarkdownBlocks.Table t) return "T:" + t.headers() + ":" + t.alignments() + ":" + t.rows() + "\0" + refDefs;
         MarkdownBlocks.Callout c = (MarkdownBlocks.Callout) block;
         return "A:" + c.kind() + ":" + c.body() + "\0" + refDefs;
     }
@@ -242,15 +243,21 @@ final class MarkdownRenderer {
             tv.setMovementMethod(ArrowKeyMovementMethod.getInstance());
             tv.setText(md);
         } else {
-            android.text.Spanned rendered = markwon.toMarkdown(md);
-            int end = rendered.length();
-            while (end > 0 && rendered.charAt(end - 1) == '\n') end--;
-            CharSequence clean = end == rendered.length() ? rendered : rendered.subSequence(0, end);
-            markwon.setParsedMarkdown(tv, clean instanceof android.text.Spanned sp
-                    ? sp : new android.text.SpannableString(clean));
+            setTrimmedMarkdown(tv, md);
             updateLinkMovement(tv);
         }
         return tv;
+    }
+
+    private void setTrimmedMarkdown(TextView tv, String md) {
+        android.text.Spanned rendered = markwon.toMarkdown(md);
+        int start = 0;
+        int end = rendered.length();
+        while (start < end && rendered.charAt(start) == '\n') start++;
+        while (end > start && rendered.charAt(end - 1) == '\n') end--;
+        CharSequence clean = (start == 0 && end == rendered.length()) ? rendered : rendered.subSequence(start, end);
+        markwon.setParsedMarkdown(tv, clean instanceof android.text.Spanned sp
+                ? sp : new android.text.SpannableString(clean));
     }
 
     private static void updateLinkMovement(TextView tv) {
@@ -323,7 +330,7 @@ final class MarkdownRenderer {
         return card;
     }
 
-    private View buildTableView(MarkdownBlocks.Table table) {
+    private View buildTableView(MarkdownBlocks.Table table, String refDefs) {
         float d = ctx.getResources().getDisplayMetrics().density;
         HorizontalScrollView scroll = new HorizontalScrollView(ctx);
         scroll.setTag("gfm_table");
@@ -336,7 +343,7 @@ final class MarkdownRenderer {
         TableRow headRow = new TableRow(ctx);
         headRow.setBackgroundColor(ctx.getColor(R.color.panel_header));
         for (int c = 0; c < table.headers().size(); c++) {
-            TextView cell = makeTableCell(table.headers().get(c), table.alignments().get(c), true, d);
+            TextView cell = makeTableCell(table.headers().get(c), table.alignments().get(c), true, d, refDefs);
             headRow.addView(cell);
         }
         layout.addView(headRow);
@@ -347,7 +354,7 @@ final class MarkdownRenderer {
             row.setBackgroundColor(r % 2 == 0 ? 0xFFFFFFFF : ctx.getColor(R.color.panel_bg));
             for (int c = 0; c < rowData.size(); c++) {
                 MarkdownBlocks.Align align = c < table.alignments().size() ? table.alignments().get(c) : MarkdownBlocks.Align.LEFT;
-                row.addView(makeTableCell(rowData.get(c), align, false, d));
+                row.addView(makeTableCell(rowData.get(c), align, false, d, refDefs));
             }
             layout.addView(row);
         }
@@ -355,7 +362,7 @@ final class MarkdownRenderer {
         return scroll;
     }
 
-    private TextView makeTableCell(String text, MarkdownBlocks.Align align, boolean header, float d) {
+    private TextView makeTableCell(String text, MarkdownBlocks.Align align, boolean header, float d, String refDefs) {
         TextView cell = new TextView(ctx);
         int padH = Math.round(10 * d);
         int padV = Math.round(6 * d);
@@ -370,8 +377,10 @@ final class MarkdownRenderer {
         });
         cell.setMaxWidth(Math.round(260 * d));
         cell.setEllipsize(TextUtils.TruncateAt.END);
-        if (MarkdownBlocks.looksLikeMarkdown(text)) {
-            markwon.setMarkdown(cell, text);
+        String withRefs = withRefDefs(text, refDefs);
+        if (MarkdownBlocks.looksLikeMarkdown(withRefs)) {
+            setTrimmedMarkdown(cell, withRefs);
+            updateLinkMovement(cell);
         } else {
             cell.setText(text);
         }
