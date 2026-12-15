@@ -25,6 +25,12 @@ final class Room {
     private final String id;
     private String subscription;
     private final ListView messages;
+    private final View jumpBottom;
+    private final MarkdownRenderer markdown;
+    private final android.os.Handler streamUi = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean streamFlushScheduled;
+    private boolean streamFollowPending;
+    private long lastStreamFlushMs;
     private final EditText draft;
     private final TextView send, refresh, status, older;
     private final TextView linkState, taskState;
@@ -74,7 +80,26 @@ final class Room {
         this.id = id;
         activity.setContentView(R.layout.thread);
         messages = activity.findViewById(R.id.messages);
+        jumpBottom = activity.findViewById(R.id.jump_bottom);
+        markdown = new MarkdownRenderer(activity);
         messages.setAdapter(transcript);
+        messages.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(android.widget.AbsListView view, int scrollState) {
+                userTouchingList = scrollState == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL;
+                if (userTouchingList) streamFollowPending = false;
+                updateJumpBottom();
+            }
+            @Override public void onScroll(android.widget.AbsListView view, int first, int visible, int total) {
+                updateJumpBottom();
+            }
+        });
+        if (jumpBottom != null) {
+            jumpBottom.setOnClickListener(v -> {
+                userTouchingList = false;
+                scrollToBottom();
+                jumpBottom.setVisibility(View.GONE);
+            });
+        }
         draft = activity.findViewById(R.id.draft);
         send = activity.findViewById(R.id.send);
         older = activity.findViewById(R.id.older);
@@ -1085,12 +1110,12 @@ final class Room {
             case "message.delta" -> {
                 String part = text(payload, "text");
                 if (part.isEmpty() || stream.length() > 128000) return;
+                boolean wasEmpty = stream.length() == 0;
                 boolean follow = !messages.canScrollVertically(1);
                 if (loading)
                     refreshDeltas.add(new Delta(seq, text(event, "replay_epoch"), part));
                 stream.append(part);
-                transcript.notifyDataSetChanged();
-                if (follow) messages.setSelection(transcript.getCount() - 1);
+                scheduleStreamFlush(wasEmpty, follow);
             }
             case "message.complete" -> {
                 stopping = false;
@@ -1360,6 +1385,8 @@ final class Room {
         closeErrorDialog();
         loseSubscription();
         left = true;
+        streamUi.removeCallbacksAndMessages(null);
+        streamFlushScheduled = false;
         pickingModel = pickingFolder = steering = false;
         clearAttachments();
         mediaCache.clear();
@@ -1368,6 +1395,80 @@ final class Room {
         if (online && subscription != null && !subscription.isEmpty())
             rpc.call("session.detach", fields("session_id", id, "subscription_id", subscription), ignored -> {});
         return true;
+    }
+
+    private boolean userTouchingList;
+
+    private void updateJumpBottom() {
+        if (jumpBottom == null) return;
+        boolean canDown = transcript.getCount() > 0 && messages.canScrollVertically(1);
+        jumpBottom.setVisibility(canDown ? View.VISIBLE : View.GONE);
+    }
+
+    private void scrollToBottom() {
+        int count = transcript.getCount();
+        if (count <= 0) return;
+        int last = count - 1;
+        messages.setSelection(last);
+        alignLastItemBottom(last);
+        messages.post(() -> {
+            if (left || userTouchingList || transcript.getCount() == 0) return;
+            int currentLast = transcript.getCount() - 1;
+            if (messages.getLastVisiblePosition() < currentLast) {
+                messages.setSelection(currentLast);
+                messages.post(() -> {
+                    if (!left && !userTouchingList && transcript.getCount() > 0) {
+                        alignLastItemBottom(transcript.getCount() - 1);
+                        updateJumpBottom();
+                    }
+                });
+            } else {
+                alignLastItemBottom(currentLast);
+                updateJumpBottom();
+            }
+        });
+    }
+
+    private void alignLastItemBottom(int last) {
+        int listBottom = messages.getHeight() - messages.getPaddingBottom();
+        if (listBottom <= 0) return;
+        for (int iter = 0; iter < 4096; iter++) {
+            if (messages.getChildCount() == 0 || messages.getLastVisiblePosition() != last) return;
+            View lastChild = messages.getChildAt(messages.getChildCount() - 1);
+            if (lastChild == null) return;
+            int before = lastChild.getBottom();
+            int overflow = before - listBottom;
+            if (overflow <= 0) return;
+            int maxStep = Math.max(1, messages.getHeight() - 1);
+            messages.scrollListBy(Math.min(overflow, maxStep));
+            if (messages.getChildCount() == 0 || messages.getLastVisiblePosition() != last) return;
+            View afterChild = messages.getChildAt(messages.getChildCount() - 1);
+            if (afterChild == null || afterChild.getBottom() >= before) return;
+        }
+    }
+
+    private void scheduleStreamFlush(boolean immediate, boolean follow) {
+        if (follow) streamFollowPending = true;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (immediate || now - lastStreamFlushMs >= 90L) {
+            flushStreamNow();
+            return;
+        }
+        if (streamFlushScheduled) return;
+        streamFlushScheduled = true;
+        streamUi.postDelayed(this::flushStreamNow, Math.max(16L, 90L - (now - lastStreamFlushMs)));
+    }
+
+    private void flushStreamNow() {
+        streamUi.removeCallbacksAndMessages(null);
+        streamFlushScheduled = false;
+        if (left) return;
+        lastStreamFlushMs = android.os.SystemClock.uptimeMillis();
+        boolean follow = streamFollowPending;
+        streamFollowPending = false;
+        transcript.notifyDataSetChanged();
+        if (follow && !userTouchingList && transcript.getCount() > 0) scrollToBottom();
+        updateJumpBottom();
     }
 
     private record Message(boolean mine, String body, boolean image, int alert) {}
@@ -1444,21 +1545,26 @@ final class Room {
             View bar = v.findViewById(R.id.speaker_bar);
             TextView speaker = v.findViewById(R.id.speaker);
             TextView content = v.findViewById(R.id.content);
+            android.widget.LinearLayout blocks = v.findViewById(R.id.blocks);
             speaker.setGravity(Gravity.START);
+            boolean streamingRow = i >= rows.size();
             if (message.alert > 0) {
                 if (card != null) card.setBackgroundResource(R.drawable.alert_banner);
                 if (bar != null) bar.setBackgroundColor(activity.getColor(R.color.signal_vermilion_tint));
                 speaker.setText(message.alert == 2 ? R.string.err_error_tag : R.string.err_interrupted_tag);
                 speaker.setTextColor(activity.getColor(R.color.signal_vermilion_dark));
                 content.setBackgroundColor(activity.getColor(R.color.signal_vermilion_tint));
+                if (blocks != null) blocks.setBackgroundColor(activity.getColor(R.color.signal_vermilion_tint));
             } else {
                 if (card != null) card.setBackgroundResource(R.drawable.msg_card);
                 if (bar != null) bar.setBackgroundColor(activity.getColor(message.mine ? R.color.user_header_bg : R.color.panel_header));
                 speaker.setText(message.mine ? R.string.me : R.string.app_title);
                 speaker.setTextColor(activity.getColor(message.mine ? R.color.bezel_ink : R.color.ink_secondary));
-                content.setBackgroundColor(message.mine ? 0xFFFFFFFF : activity.getColor(R.color.panel_bg));
+                int bodyBg = message.mine ? 0xFFFFFFFF : activity.getColor(R.color.panel_bg);
+                content.setBackgroundColor(bodyBg);
+                if (blocks != null) blocks.setBackgroundColor(bodyBg);
             }
-            content.setText(message.body);
+            markdown.bind(content, blocks, message.body, !message.mine && message.alert == 0, streamingRow);
             return v;
         }
     }
