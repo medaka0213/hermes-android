@@ -34,10 +34,11 @@ final class ThemeMode {
         if (base == null) return null;
         String mode = get(base);
         if (SYSTEM.equals(mode)) return base;
-        Configuration cfg = new Configuration(base.getResources().getConfiguration());
+        Configuration override = new Configuration();
+        override.fontScale = 0; // 0 leaves the system's size in place.
         int nightFlag = DARK.equals(mode) ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
-        cfg.uiMode = (cfg.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | nightFlag;
-        return base.createConfigurationContext(cfg);
+        override.uiMode = (base.getResources().getConfiguration().uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | nightFlag;
+        return base.createConfigurationContext(override);
     }
 
     static AlertDialog showPicker(Activity activity, boolean secure) {
