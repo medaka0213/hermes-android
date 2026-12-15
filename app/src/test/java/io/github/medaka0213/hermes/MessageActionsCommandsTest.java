@@ -34,7 +34,7 @@ public class MessageActionsCommandsTest {
             long nowSec = System.currentTimeMillis() / 1000L;
             JSONArray msgs = new JSONArray()
                     .put(fields("role", "user", "text", "Explain quicksort", "timestamp", nowSec))
-                    .put(fields("role", "assistant", "text", "Quicksort picks a pivot.", "timestamp", nowSec));
+                    .put(fields("role", "assistant", "text", "Quicksort picks a pivot.", "timestamp", nowSec, "row_id", 57));
             JSONObject snap = fields("session_id", "A", "subscription_id", "sub", "prompts", new JSONArray(),
                     "running", false, "display_messages", msgs,
                     "info", fields("cwd", "/work/app", "usage", fields("total", 900000, "context_percent", 42)));
@@ -63,6 +63,7 @@ public class MessageActionsCommandsTest {
             botRow.findViewById(R.id.msg_branch).performClick();
             assertEquals("session.mutate", calls.get(0).method());
             assertEquals("branch", calls.get(0).params().getString("operation"));
+            assertEquals(57, calls.get(0).params().getJSONObject("payload").getInt("through_message_id"));
             assertEquals(0, calls.get(0).params().getLong("expected_revision"));
             assertTrue(calls.get(0).params().has("expected_generation"));
             assertEquals("A", calls.get(0).params().getString("session_id"));

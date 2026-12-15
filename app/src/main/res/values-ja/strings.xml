@@ -203,4 +203,9 @@
     <string name="command_failed">コマンドを実行できませんでした。</string>
     <string name="retry_attachments">再生成する前に添付画像を外してください。</string>
     <string name="still_running">完了を確認できません。処理は続いている場合があります。少し待って更新してください。</string>
+    <string name="usage_model">モデル: %1$s</string>
+    <string name="usage_input">入力: %1$d</string>
+    <string name="usage_output">出力: %1$d</string>
+    <string name="usage_reasoning">推論: %1$d</string>
+    <string name="usage_total">合計: %1$d</string>
 </resources>

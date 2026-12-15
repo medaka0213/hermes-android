@@ -438,7 +438,7 @@ final class Room {
             else if (role.equals("user")) pendingWork = new TurnWork();
             if (attachedWork != null) attachedWork.restoreLive(toolDurations, turnSubagents);
             String ts = formatRowTime(row);
-            render(visible, role.equals("user"), body, alert, attachedWork, ts);
+            render(visible, role.equals("user"), body, alert, attachedWork, ts, row.optLong("row_id"));
             if (role.equals("assistant")) pendingWork.addToolCalls(row);
         }
         if (trailing != null) trailing[0] = pendingWork;
@@ -2037,15 +2037,15 @@ final class Room {
             updateControlChips();
             StringBuilder sb = new StringBuilder();
             String m = text(result, "model");
-            if (!m.isEmpty()) sb.append("Model: ").append(m).append('\n');
+            if (!m.isEmpty()) sb.append(activity.getString(R.string.usage_model, m)).append('\n');
             long input = result.optLong("input_tokens", result.optLong("prompt_tokens", 0));
             long output = result.optLong("output_tokens", result.optLong("completion_tokens", 0));
             long reasoning = result.optLong("reasoning_tokens", 0);
             long total = result.optLong("total_tokens", input + output);
-            sb.append("Input: ").append(input).append('\n');
-            sb.append("Output: ").append(output).append('\n');
-            if (reasoning > 0) sb.append("Reasoning: ").append(reasoning).append('\n');
-            sb.append("Total: ").append(total);
+            sb.append(activity.getString(R.string.usage_input, input)).append('\n');
+            sb.append(activity.getString(R.string.usage_output, output)).append('\n');
+            if (reasoning > 0) sb.append(activity.getString(R.string.usage_reasoning, reasoning)).append('\n');
+            sb.append(activity.getString(R.string.usage_total, total));
             if (contextPercent >= 0) sb.append(" (").append(contextPercent).append("%)");
             closeAuxDialog();
             var b = new android.app.AlertDialog.Builder(activity)
@@ -2062,7 +2062,7 @@ final class Room {
     private void compactSession() {
         if (left || !online || !attached || running) return;
         long started = android.os.SystemClock.uptimeMillis();
-        mutate("compress", result -> {
+        mutate("compress", new JSONObject(), result -> {
             if (left || activity.isFinishing() || activity.isDestroyed()) return;
             if (result == null && timedOut(started)) { reportUnfinished(); return; }
             if (result == null) {
@@ -2075,8 +2075,8 @@ final class Room {
         });
     }
 
-    private void mutate(String operation, Consumer<JSONObject> done) {
-        SessionMutation.run(rpc, activity::lastGatewayErrorData, id, operation, new JSONObject(),
+    private void mutate(String operation, JSONObject payload, Consumer<JSONObject> done) {
+        SessionMutation.run(rpc, activity::lastGatewayErrorData, id, operation, payload,
                 revision, Math.max(0L, turnGeneration), result -> {
                     if (result != null) revision = result.optLong("revision", revision);
                     done.accept(result);
@@ -2167,9 +2167,10 @@ final class Room {
         auxDialog.show();
     }
 
-    private void branchConversation() {
+    /** Copies the conversation through the reply; without a row id the gateway copies all of it. */
+    private void branchConversation(long throughRow) {
         if (left || !online || !attached || submitting) return;
-        mutate("branch", result -> {
+        mutate("branch", throughRow > 0 ? fields("through_message_id", throughRow) : new JSONObject(), result -> {
             if (left || activity.isFinishing() || activity.isDestroyed()) return;
             String newId = text(result, "branched_session_id");
             if (newId.isEmpty()) {
@@ -2440,32 +2441,32 @@ final class Room {
         todoHost.addView(card);
     }
 
-    private record Message(boolean mine, String body, boolean image, int alert, TurnWork work, String time) {
-        Message withWork(TurnWork next) { return new Message(mine, body, image, alert, next, time); }
+    private record Message(boolean mine, String body, boolean image, int alert, TurnWork work, String time, long rowId) {
+        Message withWork(TurnWork next) { return new Message(mine, body, image, alert, next, time, rowId); }
     }
-    private static void render(List<Message> rows, boolean mine, String body, int alert, TurnWork work, String time) {
-        if (mine || alert > 0) { rows.add(new Message(mine, body, false, alert, null, time)); return; }
+    private static void render(List<Message> rows, boolean mine, String body, int alert, TurnWork work, String time, long rowId) {
+        if (mine || alert > 0) { rows.add(new Message(mine, body, false, alert, null, time, rowId)); return; }
         var markers = ReplyImage.MARKER.matcher(body);
-        if (!markers.find()) { rows.add(new Message(false, body, false, 0, work, time)); return; }
+        if (!markers.find()) { rows.add(new Message(false, body, false, 0, work, time, rowId)); return; }
         TurnWork firstWork = work;
         int first = rows.size();
         int start = 0;
         do {
             String before = body.substring(start, markers.start()).trim();
-            if (!before.isEmpty()) { rows.add(new Message(false, before, false, 0, firstWork, time)); firstWork = null; }
-            rows.add(new Message(false, markers.group(1), true, 0, null, time));
+            if (!before.isEmpty()) { rows.add(new Message(false, before, false, 0, firstWork, time, rowId)); firstWork = null; }
+            rows.add(new Message(false, markers.group(1), true, 0, null, time, rowId));
             start = markers.end();
         } while (markers.find());
         String after = body.substring(start).trim();
-        if (!after.isEmpty()) rows.add(new Message(false, after, false, 0, firstWork, time));
-        else if (firstWork != null) rows.add(first, new Message(false, "", false, 0, firstWork, time));
+        if (!after.isEmpty()) rows.add(new Message(false, after, false, 0, firstWork, time, rowId));
+        else if (firstWork != null) rows.add(first, new Message(false, "", false, 0, firstWork, time, rowId));
     }
 
     private final class Transcript extends BaseAdapter {
         private final List<Message> rows = new ArrayList<>();
-        void add(boolean mine, String body) { rows.add(new Message(mine, body, false, 0, null, "")); }
+        void add(boolean mine, String body) { rows.add(new Message(mine, body, false, 0, null, "", 0)); }
         public int getCount() { return rows.size() + (stream.length() == 0 ? 0 : 1); }
-        public Message getItem(int i) { return i < rows.size() ? rows.get(i) : new Message(false, stream.toString(), false, 0, null, ""); }
+        public Message getItem(int i) { return i < rows.size() ? rows.get(i) : new Message(false, stream.toString(), false, 0, null, "", 0); }
         public long getItemId(int i) { return i; }
         public int getViewTypeCount() { return 2; }
         public int getItemViewType(int i) { return i < rows.size() && rows.get(i).image ? 1 : 0; }
@@ -2562,7 +2563,7 @@ final class Room {
                         boolean canBranch = !message.mine && online && attached;
                         branchBtn.setVisibility(!message.mine ? View.VISIBLE : View.GONE);
                         branchBtn.setEnabled(canBranch);
-                        branchBtn.setOnClickListener(x -> branchConversation());
+                        branchBtn.setOnClickListener(x -> branchConversation(message.rowId));
                     }
                 }
             }
