@@ -26,6 +26,13 @@ public final class TrialApp extends Application {
     private SSLSocketFactory tls;
     ChatAccess access;
     String visibleChat;
+    final java.util.Map<String, String> sessionTitles = new java.util.concurrent.ConcurrentHashMap<>();
+
+    void rememberTitle(String id, String title, boolean fallback) {
+        if (id == null || id.isEmpty() || title == null || title.isEmpty()) return;
+        if (fallback) sessionTitles.putIfAbsent(id, title);
+        else sessionTitles.put(id, title);
+    }
     ChatService receiver;
     int receiverState = R.string.notify_connecting;
     Runnable receiverChanged;
@@ -43,6 +50,7 @@ public final class TrialApp extends Application {
         stopReceiver();
         access.clear();
         visibleChat = null;
+        sessionTitles.clear();
         getSharedPreferences("chat_alerts", MODE_PRIVATE).edit().clear().apply();
         getSharedPreferences("cursors", MODE_PRIVATE).edit().clear().apply();
     }

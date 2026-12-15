@@ -356,4 +356,86 @@ public class WatchFeedTest {
                 "type", "message.complete", "payload", fields("status", "error")))));
         assertEquals(1, events.size());
     }
+
+    @Test public void capturesSessionTitlesAndAccumulatesStreamedReplyForCompletionPreview() {
+        WatchFeed feed = feed();
+        var titles = new java.util.HashMap<String, String>();
+        feed.onTitle = titles::put;
+        feed.refresh();
+        answer("session.list", fields("sessions", new JSONArray().put(
+                fields("session_id", "pc", "title", "Nightly Build", "last_reply", "Stale old reply",
+                        "message_count", 2, "running", true))));
+        assertEquals("Nightly Build", titles.get("pc"));
+        // Early deltas arriving before session.resume reply: seq 10 is covered, seq 11 is newer.
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 10, "replay_epoch", "E",
+                "payload", fields("text", "Old ")));
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 11, "replay_epoch", "E",
+                "payload", fields("text", "Fresh ")));
+        answer("session.resume", running("s1", 10, null));
+        feed.event(fields("type", "session.info", "session_id", "pc", "payload", fields("title", "Renamed Room")));
+        assertEquals("Renamed Room", titles.get("pc"));
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 12, "replay_epoch", "E",
+                "payload", fields("text", "answer!")));
+        feed.event(fields("session_id", "pc", "type", "message.complete", "seq", 13, "replay_epoch", "E",
+                "payload", fields("status", "complete")));
+        answer("session.detach", fields());
+        JSONObject completed = events.get(events.size() - 1);
+        assertEquals("message.complete", completed.optString("type"));
+        assertEquals("Fresh answer!", completed.optJSONObject("payload").optString("text"));
+    }
+
+    @Test public void coveredEarlyDeltaAtLimitDoesNotStarveUncoveredEarlyDelta() {
+        WatchFeed feed = feed();
+        feed.refresh();
+        answer("session.list", page(true, 2));
+        // Covered seq 10 fills 600 chars; uncovered seq 11 must still be retained until resume filters covered frames.
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 10, "replay_epoch", "E",
+                "payload", fields("text", "a".repeat(600))));
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 11, "replay_epoch", "E",
+                "payload", fields("text", "Fresh ")));
+        answer("session.resume", running("s1", 10, null));
+        feed.event(fields("session_id", "pc", "type", "message.delta", "seq", 12, "replay_epoch", "E",
+                "payload", fields("text", "answer!")));
+        feed.event(fields("session_id", "pc", "type", "message.complete", "seq", 13, "replay_epoch", "E",
+                "payload", fields("status", "complete")));
+        answer("session.detach", fields());
+        JSONObject completed = events.get(events.size() - 1);
+        assertEquals("message.complete", completed.optString("type"));
+        assertEquals("Fresh answer!", completed.optJSONObject("payload").optString("text"));
+    }
+
+    @Test public void listPreviewFallbackDoesNotOverwriteKnownSessionTitle() {
+        WatchFeed feed = feed();
+        var titles = new java.util.HashMap<String, String>();
+        feed.onTitle = titles::put;
+        feed.onFallbackTitle = titles::putIfAbsent;
+        feed.refresh();
+        answer("session.list", fields("sessions", new JSONArray().put(
+                fields("session_id", "pc", "title", "Real Room Title", "message_count", 1, "running", false))));
+        answer("session.events.since", fields("replay_epoch", "E", "latest_seq", 1, "events", new JSONArray()));
+        assertEquals("Real Room Title", titles.get("pc"));
+
+        feed.refresh();
+        answer("session.list", fields("sessions", new JSONArray().put(
+                fields("session_id", "pc", "title", "", "preview", "First line snippet", "message_count", 1, "running", false))));
+        assertEquals("Real Room Title", titles.get("pc"));
+    }
+
+    @Test public void resumeSnapshotDoesNotRevertNewerEarlySessionInfoTitle() throws Exception {
+        WatchFeed feed = feed();
+        var titles = new java.util.HashMap<String, String>();
+        feed.onTitle = titles::put;
+        feed.refresh();
+        answer("session.list", page(true, 1));
+        // Stale covered seq 10 and newer uncovered seq 11 arrive before session.resume replies.
+        feed.event(fields("type", "session.info", "session_id", "pc", "seq", 10, "replay_epoch", "E",
+                "payload", fields("title", "Old Covered Title")));
+        feed.event(fields("type", "session.info", "session_id", "pc", "seq", 11, "replay_epoch", "E",
+                "payload", fields("title", "Newest Live Title")));
+        answer("session.resume", running("s1", 10, null).put("title", "Snapshot Title"));
+        assertEquals("Newest Live Title", titles.get("pc"));
+        // Unsubscribed session title updates still apply directly.
+        feed.event(fields("type", "session.info", "session_id", "other", "payload", fields("title", "Other Room")));
+        assertEquals("Other Room", titles.get("other"));
+    }
 }

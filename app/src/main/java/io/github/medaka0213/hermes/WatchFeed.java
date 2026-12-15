@@ -22,6 +22,8 @@ final class WatchFeed {
         long sequence = -1;
         boolean gap;
         final java.util.List<JSONObject> early = new java.util.ArrayList<>();
+        int earlyControlCount;
+        final StringBuilder streamed = new StringBuilder();
 
         boolean covers(JSONObject frame) {
             long seq = frame.optLong("seq", -1);
@@ -34,6 +36,8 @@ final class WatchFeed {
     private Set<String> changed = new HashSet<>(), queued;
     private boolean refreshing, full;
     Consumer<Boolean> onListed = ok -> {};
+    java.util.function.BiConsumer<String, String> onTitle = (id, title) -> {};
+    java.util.function.BiConsumer<String, String> onFallbackTitle = (id, title) -> {};
 
     WatchFeed(Room.Rpc rpc, Consumer<JSONObject> deliver, SharedPreferences cursors) {
         this.rpc = rpc;
@@ -82,6 +86,12 @@ final class WatchFeed {
                 JSONObject row = rows.optJSONObject(i);
                 String id = text(row, "session_id");
                 if (id.isEmpty()) continue;
+                String title = text(row, "title");
+                if (!title.isEmpty()) onTitle.accept(id, title);
+                else {
+                    String preview = text(row, "preview");
+                    if (!preview.isEmpty()) onFallbackTitle.accept(id, preview);
+                }
                 String key = "sid:" + id;
                 int count = row.optInt("message_count", 0);
                 if (row.optBoolean("running")) {
@@ -204,10 +214,14 @@ final class WatchFeed {
             sub.token = text(snapshot, "subscription_id");
             sub.epoch = text(snapshot, "replay_epoch");
             sub.sequence = snapshot.optLong("last_sequence", -1);
+            String snapTitle = text(snapshot, "title");
+            if (snapTitle.isEmpty()) snapTitle = text(snapshot.optJSONObject("info"), "title");
+            if (!snapTitle.isEmpty()) onTitle.accept(id, snapTitle);
             // Fanout starts before the RPC reply. Only a newer alert supersedes the
             // snapshot; by now we also have the right token to detach on completion.
             java.util.List<JSONObject> early = new java.util.ArrayList<>(sub.early);
             sub.early.clear();
+            sub.earlyControlCount = 0;
             JSONArray prompts = snapshot.optJSONArray("prompts");
             for (int i = 0; i < prompts.length(); i++) {
                 JSONObject prompt = prompts.optJSONObject(i);
@@ -240,6 +254,18 @@ final class WatchFeed {
         if ("sessions.changed".equals(type)) { changes(event.optJSONObject("payload")); return; }
         String id = text(event, "session_id");
         Subscription sub = attached.get(id);
+        if ("session.info".equals(type) && !id.isEmpty()) {
+            String t = text(event.optJSONObject("payload"), "title");
+            if (t.isEmpty()) return;
+            if (sub == null) { onTitle.accept(id, t); return; }
+            if (sub.token.isEmpty()) { sub.early.add(event); return; }
+            if (sub.covers(event)) return;
+            long seq = event.optLong("seq", -1);
+            String epoch = text(event, "replay_epoch");
+            if (seq >= 0) { sub.sequence = seq; sub.epoch = epoch; }
+            onTitle.accept(id, t);
+            return;
+        }
         if (sub == null) return;
         // Overflow already retired the server subscription. Only resume can restore it.
         if ("session.replay_gap".equals(type)) {
@@ -249,8 +275,27 @@ final class WatchFeed {
         }
         if (sub.token.isEmpty()) {
             if ("message.complete".equals(type) || type.startsWith("approval.") || type.startsWith("clarify.")) {
-                if (sub.early.size() >= 16) sub.early.remove(0);
+                if (sub.earlyControlCount >= 16) {
+                    for (int i = 0; i < sub.early.size(); i++) {
+                        String et = text(sub.early.get(i), "type");
+                        if ("message.complete".equals(et) || et.startsWith("approval.") || et.startsWith("clarify.")) {
+                            sub.early.remove(i);
+                            sub.earlyControlCount--;
+                            break;
+                        }
+                    }
+                }
                 sub.early.add(event);
+                sub.earlyControlCount++;
+            } else if ("message.start".equals(type)) {
+                sub.early.removeIf(f -> {
+                    String et = text(f, "type");
+                    return "message.start".equals(et) || "message.delta".equals(et);
+                });
+                sub.early.add(event);
+            } else if ("message.delta".equals(type)) {
+                String chunk = text(event.optJSONObject("payload"), "text");
+                if (!chunk.isEmpty()) sub.early.add(event);
             }
             return;
         }
@@ -258,8 +303,30 @@ final class WatchFeed {
         long seq = event.optLong("seq", -1);
         String epoch = text(event, "replay_epoch");
         if (seq >= 0) { sub.sequence = seq; sub.epoch = epoch; }
-        deliver.accept(event);
+        if ("message.start".equals(type)) {
+            sub.streamed.setLength(0);
+        } else if ("message.delta".equals(type)) {
+            String chunk = text(event.optJSONObject("payload"), "text");
+            int remaining = 600 - sub.streamed.length();
+            if (!chunk.isEmpty() && remaining > 0) {
+                sub.streamed.append(chunk, 0, Math.min(chunk.length(), remaining));
+            }
+        }
+        JSONObject toDeliver = event;
+        if ("message.complete".equals(type) && sub.streamed.length() > 0) {
+            JSONObject payload = event.optJSONObject("payload");
+            if (payload != null && text(payload, "text").isEmpty() && text(payload, "rendered").isEmpty()) {
+                try {
+                    JSONObject copyEvent = new JSONObject(event.toString());
+                    JSONObject copyPayload = copyEvent.optJSONObject("payload");
+                    if (copyPayload != null) copyPayload.put("text", sub.streamed.toString());
+                    toDeliver = copyEvent;
+                } catch (org.json.JSONException ignored) {}
+            }
+        }
+        deliver.accept(toDeliver);
         if ("message.complete".equals(type)) {
+            sub.streamed.setLength(0);
             if (!epoch.isEmpty() && seq >= 0) remember(id, -1, epoch, seq);
             detach(id);
         }
