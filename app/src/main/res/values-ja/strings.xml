@@ -238,9 +238,6 @@
     <string name="delete_confirm_body">「%1$s」を完全に削除しますか？</string>
     <string name="delete_done">会話を削除しました</string>
     <string name="delete_failed">会話を削除できませんでした。</string>
-    <string name="choose_profile">プロファイルを切替</string>
-    <string name="no_profiles">切替可能なプロファイルがありません。</string>
-    <string name="profile_switched">プロファイルを %1$s に切り替えました</string>
-    <string name="profile_failed">プロファイルの取得または切替に失敗しました。</string>
     <string name="time_just_now">たった今</string>
+    <string name="pin_failed">ピン留めを変更できませんでした。</string>
 </resources>

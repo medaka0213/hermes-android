@@ -75,11 +75,6 @@
             android:gravity="start|center_vertical" android:fontFamily="monospace"
             android:textSize="12sp" android:maxLines="1" android:ellipsize="end"
             android:text="@string/all_projects" />
-        <Button style="@style/KeycapSecondary" android:id="@+id/profile_pick"
-            android:layout_width="wrap_content" android:minHeight="48dp"
-            android:layout_marginStart="6dp" android:fontFamily="monospace"
-            android:textSize="11sp" android:text="@string/tel_profiles"
-            android:paddingHorizontal="10dp" />
     </LinearLayout>
 
     <!-- Search & Filter Strip -->

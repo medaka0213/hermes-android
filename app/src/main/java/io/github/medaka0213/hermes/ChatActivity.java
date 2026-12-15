@@ -53,9 +53,9 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     private static final int FILTER_PINNED = 2;
     private int activeFilter = FILTER_ALL;
     private String searchQuery = "";
-    private final java.util.Set<String> pinnedIds = new java.util.LinkedHashSet<>();
     private final android.os.Handler listUi = new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable pendingListRefresh;
+    private java.util.Set<String> seenUnlisted = new java.util.HashSet<>();
     private android.app.AlertDialog inboxDialog;
 
     @Override public void onCreate(Bundle state) {
@@ -181,7 +181,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             if (reason == R.string.expired && !binding.isEmpty() && binding.equals(app.access.binding())) {
                 targetUser = username;
                 sessionDrafts.clear();
-                clearPinnedFor(binding);
                 searchQuery = "";
                 activeFilter = FILTER_ALL;
                 app.signOut();
@@ -202,7 +201,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     private void showList(boolean fetchNow) {
         pickingProject = false;
-        loadPinnedIds();
         setContentView(R.layout.chats);
         ((TextView)findViewById(R.id.host)).setText(origin);
         history = findViewById(R.id.history);
@@ -222,8 +220,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             updateProjectButton();
             projectPick.setOnClickListener(v -> pickProject());
         }
-        View profilePick = findViewById(R.id.profile_pick);
-        if (profilePick != null) profilePick.setOnClickListener(v -> pickProfile());
         setupSearchAndFilters();
         findViewById(R.id.create).setOnClickListener(v -> openChat(null));
         history.setOnItemClickListener((parent, view, position, id) -> openChat((JSONObject)parent.getItemAtPosition(position)));
@@ -423,15 +419,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     private boolean needsAttention(JSONObject row) {
-        if (row == null) return false;
-        if (row.optBoolean("running") || row.optBoolean("pending_approval") || row.optBoolean("awaiting_approval")
-                || row.optBoolean("approval_pending") || row.optBoolean("pending_clarify")
-                || row.optBoolean("awaiting_clarify") || row.optBoolean("waiting")
-                || row.optBoolean("needs_attention")) return true;
-        String st = text(row, "status").toLowerCase(java.util.Locale.ROOT);
-        String out = text(row, "outcome").toLowerCase(java.util.Locale.ROOT);
-        return "error".equals(st) || "failed".equals(st) || "failed".equals(out)
-                || "approval".equals(st) || "clarify".equals(st);
+        return row != null && (row.optBoolean("running") || "waiting".equals(text(row, "status")));
     }
 
     private boolean matchesSearch(JSONObject row) {
@@ -451,7 +439,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         for (JSONObject row : allRows) {
             if (!matchesProject(row)) continue;
             String sid = text(row, "session_id");
-            boolean isPin = pinnedIds.contains(sid);
+            boolean isPin = row.optBoolean("pinned");
             if (activeFilter == FILTER_ATTENTION && !needsAttention(row)) continue;
             if (activeFilter == FILTER_PINNED && !isPin) continue;
             if (!matchesSearch(row)) continue;
@@ -469,25 +457,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         }
     }
 
-    private void loadPinnedIds() {
-        pinnedIds.clear();
-        if (prefs == null || binding.isEmpty()) return;
-        java.util.Set<String> saved = prefs.getStringSet("pinned:" + binding, null);
-        if (saved != null) pinnedIds.addAll(saved);
-    }
-
-    private void savePinnedIds() {
-        if (prefs == null || binding.isEmpty()) return;
-        prefs.edit().putStringSet("pinned:" + binding, new java.util.HashSet<>(pinnedIds)).apply();
-    }
-
-    private void clearPinnedFor(String key) {
-        pinnedIds.clear();
-        if (prefs != null && key != null && !key.isEmpty()) {
-            prefs.edit().remove("pinned:" + key).apply();
-        }
-    }
-
     private void closeInboxDialog() {
         if (inboxDialog != null) { inboxDialog.dismiss(); inboxDialog = null; }
     }
@@ -499,16 +468,42 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         }
     }
 
+    /** Refreshes the badges of the listed chats; a chat not yet listed reloads the list once. */
     private void scheduleListRefresh() {
-        if (room != null || history == null || !connected || busy) return;
-        if (pendingListRefresh != null) listUi.removeCallbacks(pendingListRefresh);
+        cancelScheduledListRefresh();
         pendingListRefresh = () -> {
             pendingListRefresh = null;
-            if (room == null && history != null && connected && !busy && !isFinishing() && !isDestroyed()) {
-                loadList();
-            }
+            if (room != null || history == null || !connected || !resumed || isFinishing() || isDestroyed()) return;
+            if (!busy) gateway.rpc("session.active_list", fields(), this::applyStatuses);
+            scheduleListRefresh();
         };
-        listUi.postDelayed(pendingListRefresh, 400L);
+        listUi.postDelayed(pendingListRefresh, 10_000L);
+    }
+
+    private void applyStatuses(JSONObject result) {
+        JSONArray active = result == null ? null : result.optJSONArray("sessions");
+        if (active == null || room != null || history == null || busy) return;
+        java.util.Map<String, String> statuses = new java.util.HashMap<>();
+        for (int i = 0; i < active.length(); i++) {
+            JSONObject entry = active.optJSONObject(i);
+            if (!text(entry, "id").isEmpty()) statuses.put(text(entry, "id"), text(entry, "status"));
+        }
+        java.util.Set<String> unlisted = new java.util.HashSet<>(statuses.keySet());
+        for (JSONObject row : allRows) {
+            String sid = text(row, "session_id");
+            unlisted.remove(sid);
+            String now = statuses.getOrDefault(sid, "idle");
+            try {
+                row.put("status", now);
+                row.put("running", "working".equals(now) || "waiting".equals(now) || "starting".equals(now));
+            } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+        }
+        applyFilters();
+        // Reload only for a chat that was not in the last answer either, so an unlisted one cannot loop.
+        if (!unlisted.isEmpty() && !unlisted.equals(seenUnlisted)) {
+            seenUnlisted = unlisted;
+            loadList();
+        }
     }
 
     static String formatRelativeTime(android.content.Context ctx, JSONObject row) {
@@ -526,7 +521,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     private static long parseRowTimestampMs(JSONObject row) {
         if (row == null) return 0;
-        for (String key : new String[]{"updated_at", "last_active_at", "last_message_at", "created_at"}) {
+        for (String key : new String[]{"updated_at", "last_active_at", "last_message_at", "created_at", "started_at"}) {
             if (!row.has(key) || row.isNull(key)) continue;
             double num = row.optDouble(key, Double.NaN);
             if (!Double.isNaN(num) && num > 0) {
@@ -546,22 +541,15 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     private int badgeLabel(JSONObject row) {
         if (row == null) return 0;
-        String st = text(row, "status").toLowerCase(java.util.Locale.ROOT);
-        String out = text(row, "outcome").toLowerCase(java.util.Locale.ROOT);
-        if (row.optBoolean("pending_approval") || row.optBoolean("awaiting_approval")
-                || row.optBoolean("approval_pending") || "approval".equals(st)) return R.string.badge_approval;
-        if (row.optBoolean("pending_clarify") || row.optBoolean("awaiting_clarify")
-                || row.optBoolean("waiting") || "clarify".equals(st)) return R.string.badge_question;
-        if ("error".equals(st) || "failed".equals(st) || "failed".equals(out)) return R.string.badge_failed;
-        if (row.optBoolean("running")) return R.string.badge_running;
-        return 0;
+        if ("waiting".equals(text(row, "status"))) return R.string.badge_waiting;
+        return row.optBoolean("running") ? R.string.badge_running : 0;
     }
 
     private void showSessionActions(JSONObject row) {
         if (!connected || busy || gateway == null || row == null) return;
         String sid = text(row, "session_id");
         if (sid.isEmpty()) return;
-        boolean isPin = pinnedIds.contains(sid);
+        boolean isPin = row.optBoolean("pinned");
         String[] items = new String[] {
                 getString(R.string.action_rename),
                 getString(isPin ? R.string.action_unpin : R.string.action_pin),
@@ -575,10 +563,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                     switch (which) {
                         case 0 -> promptRenameSession(row);
                         case 1 -> {
-                            if (isPin) pinnedIds.remove(sid);
-                            else pinnedIds.add(sid);
-                            savePinnedIds();
-                            applyFilters();
+                            pinSession(row, !isPin);
                         }
                         case 2 -> archiveSession(row);
                         case 3 -> confirmDeleteSession(row);
@@ -587,6 +572,12 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 .setNegativeButton(android.R.string.cancel, null).create();
         inboxDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         inboxDialog.show();
+    }
+
+    /** A listed row carries no revision, so the first send learns it from the refusal. */
+    private void mutate(String sid, String operation, JSONObject payload, long generation,
+            java.util.function.Consumer<JSONObject> done) {
+        SessionMutation.run(gateway::rpc, this::lastGatewayErrorData, sid, operation, payload, 0, generation, done);
     }
 
     private void promptRenameSession(JSONObject row) {
@@ -608,7 +599,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
                     String next = input.getText().toString().trim();
                     if (next.isEmpty() || !connected || gateway == null) return;
-                    gateway.rpc("session.title", fields("session_id", sid, "title", next), res -> {
+                    mutate(sid, "rename", fields("title", next), -1, res -> {
                         if (isFinishing() || isDestroyed()) return;
                         if (res == null) {
                             Toast.makeText(this, withReason(R.string.rename_failed), Toast.LENGTH_LONG).show();
@@ -624,10 +615,25 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         inboxDialog.show();
     }
 
+    private void pinSession(JSONObject row, boolean pinned) {
+        String sid = text(row, "session_id");
+        if (sid.isEmpty() || !connected || gateway == null) return;
+        mutate(sid, "sidebar", fields("pinned", pinned), -1, res -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (res == null) {
+                Toast.makeText(this, withReason(R.string.pin_failed), Toast.LENGTH_LONG).show();
+                return;
+            }
+            try { row.put("pinned", pinned); }
+            catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+            applyFilters();
+        });
+    }
+
     private void archiveSession(JSONObject row) {
         String sid = text(row, "session_id");
         if (sid.isEmpty() || !connected || gateway == null) return;
-        gateway.rpc("session.archive", fields("session_id", sid, "archived", true), res -> {
+        mutate(sid, "archive", fields("archived", true), -1, res -> {
             if (isFinishing() || isDestroyed()) return;
             if (res == null) {
                 Toast.makeText(this, withReason(R.string.archive_failed), Toast.LENGTH_LONG).show();
@@ -648,7 +654,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 .setMessage(getString(R.string.delete_confirm_body, title(row)))
                 .setPositiveButton(R.string.action_delete, (d, w) -> {
                     if (!connected || gateway == null) return;
-                    gateway.rpc("session.delete", fields("session_id", sid), res -> {
+                    // Delete is also fenced on the generation; the first refusal carries both fences.
+                    mutate(sid, "delete", fields(), 0, res -> {
                         if (isFinishing() || isDestroyed()) return;
                         if (res == null) {
                             Toast.makeText(this, withReason(R.string.delete_failed), Toast.LENGTH_LONG).show();
@@ -656,7 +663,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                         }
                         allRows.remove(row);
                         sessionDrafts.remove(sid);
-                        if (pinnedIds.remove(sid)) savePinnedIds();
                         applyFilters();
                         Toast.makeText(this, R.string.delete_done, Toast.LENGTH_SHORT).show();
                     });
@@ -664,54 +670,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 .setNegativeButton(android.R.string.cancel, null).create();
         inboxDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         inboxDialog.show();
-    }
-
-    private void pickProfile() {
-        if (!connected || busy || gateway == null) return;
-        gateway.rpc("profiles.list", fields(), res -> {
-            if (isFinishing() || isDestroyed() || history == null) return;
-            if (res == null) {
-                Toast.makeText(this, withReason(R.string.profile_failed), Toast.LENGTH_LONG).show();
-                return;
-            }
-            JSONArray profiles = res.optJSONArray("profiles");
-            String active = text(res, "active");
-            if (active.isEmpty()) active = text(res, "active_profile");
-            List<String> names = new ArrayList<>();
-            List<String> labels = new ArrayList<>();
-            if (profiles != null) {
-                for (int i = 0; i < profiles.length(); i++) {
-                    Object item = profiles.opt(i);
-                    String name = item instanceof JSONObject obj ? text(obj, "name") : String.valueOf(item);
-                    if (name == null || name.isEmpty() || "null".equals(name)) continue;
-                    boolean cur = name.equals(active) || (item instanceof JSONObject obj && obj.optBoolean("active"));
-                    names.add(name);
-                    labels.add((cur ? "● " : "   ") + name);
-                }
-            }
-            if (names.isEmpty()) {
-                Toast.makeText(this, R.string.no_profiles, Toast.LENGTH_SHORT).show();
-                return;
-            }
-            closeInboxDialog();
-            inboxDialog = new android.app.AlertDialog.Builder(this)
-                    .setTitle(R.string.choose_profile)
-                    .setItems(labels.toArray(new String[0]), (d, which) -> {
-                        String chosen = names.get(which);
-                        gateway.rpc("profiles.switch", fields("name", chosen), sw -> {
-                            if (isFinishing() || isDestroyed()) return;
-                            if (sw == null) {
-                                Toast.makeText(this, withReason(R.string.profile_failed), Toast.LENGTH_LONG).show();
-                                return;
-                            }
-                            Toast.makeText(this, getString(R.string.profile_switched, chosen), Toast.LENGTH_SHORT).show();
-                            if (connected) loadList();
-                        });
-                    })
-                    .setNegativeButton(android.R.string.cancel, null).create();
-            inboxDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            inboxDialog.show();
-        });
     }
 
     private void setBusy(boolean active, int message) {
@@ -725,8 +683,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         refresh.setEnabled(!active);
         View projectPick = findViewById(R.id.project_pick);
         if (projectPick != null) projectPick.setEnabled(!active && connected);
-        View profilePick = findViewById(R.id.profile_pick);
-        if (profilePick != null) profilePick.setEnabled(!active && connected);
         findViewById(R.id.create).setEnabled(!active && connected);
         history.setEnabled(!active && connected);
     }
@@ -735,12 +691,12 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         cancelScheduledListRefresh();
         setBusy(true, R.string.loading_list);
         // Don't keep a failed first read busy for a second RPC deadline.
-        gateway.rpc("session.list", fields("scope", "live", "limit", 80), live -> {
+        gateway.rpc("session.list", fields("scope", "live", "limit", 80, "picker", true), live -> {
             if (live == null || live.optJSONArray("sessions") == null) {
                 setBusy(false, R.string.rpc_failed);
                 return;
             }
-            gateway.rpc("session.list", fields("scope", "stored", "limit", 80), stored -> listed(live, stored));
+            gateway.rpc("session.list", fields("scope", "stored", "limit", 80, "picker", true), stored -> listed(live, stored));
         });
     }
 
@@ -777,9 +733,9 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 JSONObject row = getItem(i);
                 String sid = text(row, "session_id");
                 boolean running = row.optBoolean("running");
-                boolean pinned = pinnedIds.contains(sid);
+                boolean pinned = row.optBoolean("pinned");
                 int badgeRes = badgeLabel(row);
-                boolean urgent = badgeRes == R.string.badge_approval || badgeRes == R.string.badge_question || badgeRes == R.string.badge_failed;
+                boolean urgent = badgeRes == R.string.badge_waiting;
                 TextView num = v.findViewById(R.id.slot_num);
                 View rail = v.findViewById(R.id.slot_rail);
                 View dot = v.findViewById(R.id.slot_dot);
@@ -832,6 +788,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         history.setAdapter(listAdapter);
         setBusy(false, 0);
         applyFilters();
+        if (target.isEmpty()) gateway.rpc("session.active_list", fields(), this::applyStatuses);
+        scheduleListRefresh();
         if (!target.isEmpty()) {
             for (JSONObject row : allRows) {
                 if (target.equals(text(row, "session_id"))) { openChat(row); return; }
@@ -1118,8 +1076,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         else if (openingId != null && (openingId.isEmpty() || openingId.equals(text(event, "session_id")))) {
             if ("session.replay_gap".equals(text(event, "type"))) openingId = null;
             else openingEvents.add(event);
-        } else if ("sessions.changed".equals(text(event, "type"))) {
-            scheduleListRefresh();
         }
         if (signedIn && binding.equals(app.access.binding()) && ChatService.allowed(app)
                 && !prefs.getBoolean("paused", false)) new ChatAlerts(app, binding).event(event);
@@ -1175,7 +1131,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         cancelScheduledListRefresh();
         closeInboxDialog();
         sessionDrafts.clear();
-        clearPinnedFor(binding);
         searchQuery = "";
         activeFilter = FILTER_ALL;
         pendingShare = "";
@@ -1203,6 +1158,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         app.receiverChanged = this::updateAlerts;
         if (signedIn) {
             if (!binding.equals(app.access.binding())) { finish(); return; }
+            if (room == null && history != null) scheduleListRefresh();
             notifications();
             if (room != null && room.attached()) viewing(room.id());
         }
@@ -1210,6 +1166,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     @Override protected void onPause() {
         resumed = false;
+        cancelScheduledListRefresh();
         if (app != null) {
             app.visibleChat = null;
             app.receiverChanged = null;
