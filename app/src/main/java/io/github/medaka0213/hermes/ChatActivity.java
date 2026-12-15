@@ -196,10 +196,6 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     private void showList() {
-        showList(true);
-    }
-
-    private void showList(boolean fetchNow) {
         pickingProject = false;
         setContentView(R.layout.chats);
         ((TextView)findViewById(R.id.host)).setText(origin);
@@ -229,11 +225,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             return true;
         });
         updateShareBanner();
-        if (fetchNow) {
-            if (connected) loadList(); else setBusy(false, R.string.socket_failed);
-        } else {
-            setBusy(false, 0);
-        }
+        if (connected) loadList(); else setBusy(false, R.string.socket_failed);
     }
 
     private void setupSearchAndFilters() {
