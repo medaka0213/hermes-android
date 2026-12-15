@@ -22,6 +22,9 @@ final class MarkdownBlocks {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern TABLE_DELIM = Pattern.compile("^ {0,3}\\|?(?:\\s*:?-+:?\\s*\\|)+\\s*:?-+:?\\s*\\|?\\s*$");
     private static final Pattern TABLE_SINGLE_COL_DELIM = Pattern.compile("^ {0,3}(?:\\|\\s*:?-+:?\\s*\\|?|\\s*:?-+:?\\s*\\|)\\s*$");
+    private static final Pattern HTML_BLOCK_START = Pattern.compile(
+            "^ {0,3}(?:<!--|<\\?|<![A-Za-z]|<!\\[CDATA\\[|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \\t>]|/>|$))",
+            Pattern.CASE_INSENSITIVE);
     private static final org.commonmark.parser.Parser CM_PARSER = org.commonmark.parser.Parser.builder().build();
 
     static List<Block> parse(String raw, boolean streaming) {
@@ -172,6 +175,7 @@ final class MarkdownBlocks {
 
     private static boolean isTableInterrupt(String line) {
         if (FENCE_OPEN.matcher(line).matches()) return true;
+        if (HTML_BLOCK_START.matcher(line).find()) return true;
         return line.matches("^ {0,3}(?:#{1,6}(?:\\s|$)|>|(?:[-*+]|\\d+[.)])\\s+|(?:\\*{3,}|-{3,}|_{3,})\\s*$).*");
     }
 

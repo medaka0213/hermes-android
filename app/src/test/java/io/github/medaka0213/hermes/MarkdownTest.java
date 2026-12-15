@@ -174,6 +174,14 @@ public class MarkdownTest {
         assertTrue(blocks.get(1) instanceof MarkdownBlocks.Prose);
         assertTrue(((MarkdownBlocks.Prose) blocks.get(1)).markdown().contains("# Next | steps | keep"));
 
+        String withHtml = "| A |\n| - |\nvalue\n<div>\nafter\n</div>";
+        List<MarkdownBlocks.Block> htmlBlocks = MarkdownBlocks.parse(withHtml, false);
+        assertEquals(2, htmlBlocks.size());
+        assertTrue(htmlBlocks.get(0) instanceof MarkdownBlocks.Table);
+        assertEquals(1, ((MarkdownBlocks.Table) htmlBlocks.get(0)).rows().size());
+        assertTrue(htmlBlocks.get(1) instanceof MarkdownBlocks.Prose);
+        assertTrue(((MarkdownBlocks.Prose) htmlBlocks.get(1)).markdown().startsWith("<div>"));
+
         String listWithFence = "1. First step\n   ```sh\n   echo hi\n   ```\n1. Second step";
         List<MarkdownBlocks.Block> listBlocks = MarkdownBlocks.parse(listWithFence, false);
         assertEquals(1, listBlocks.size());
