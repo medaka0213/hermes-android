@@ -201,6 +201,21 @@ public class MarkdownTest {
             List<MarkdownBlocks.Block> indentedTable = MarkdownBlocks.parse("    | a | b |\n    |---|---|\n    | 1 | 2 |", false);
             assertEquals(1, indentedTable.size());
             assertTrue(indentedTable.get(0) instanceof MarkdownBlocks.Prose);
+
+            // Short-hyphen GFM delimiter (:-:, -:) and single-sided outer pipe 1-col table
+            List<MarkdownBlocks.Block> shortDelim = MarkdownBlocks.parse("| A | B |\n| :-: | -: |\n| 1 | 2 |", false);
+            assertEquals(1, shortDelim.size());
+            assertTrue(shortDelim.get(0) instanceof MarkdownBlocks.Table);
+            assertEquals(List.of(MarkdownBlocks.Align.CENTER, MarkdownBlocks.Align.RIGHT),
+                    ((MarkdownBlocks.Table) shortDelim.get(0)).alignments());
+
+            List<MarkdownBlocks.Block> oneSidePipe = MarkdownBlocks.parse("| Ref\n| ---\n| [docs][d]\n\n[d]: HTTPS://example.org/a\\>b", false);
+            assertEquals(2, oneSidePipe.size());
+            assertTrue(oneSidePipe.get(0) instanceof MarkdownBlocks.Table);
+            renderer.bind(tv, blocks, "| Ref\n| ---\n| [docs][d]\n\n[d]: HTTPS://example.org/a\\>b", true, false);
+            android.widget.TableLayout tl = (android.widget.TableLayout) ((android.widget.HorizontalScrollView) blocks.getChildAt(0)).getChildAt(0);
+            TextView cell = (TextView) ((android.widget.TableRow) tl.getChildAt(1)).getChildAt(0);
+            assertEquals("docs", cell.getText().toString());
         }
     }
 }

@@ -172,7 +172,7 @@ final class MarkdownRenderer {
             }
             View child;
             if (block instanceof MarkdownBlocks.Prose p) {
-                child = buildProseView(withRefDefs(p.markdown(), refDefs));
+                child = buildProseView(p.markdown(), refDefs);
             } else if (block instanceof MarkdownBlocks.Code c) {
                 child = buildCodeCard(c.language(), c.code());
             } else if (block instanceof MarkdownBlocks.Table t) {
@@ -233,17 +233,18 @@ final class MarkdownRenderer {
         return null;
     }
 
-    private TextView buildProseView(String md) {
+    private TextView buildProseView(String md, String refDefs) {
         TextView tv = new TextView(ctx);
         tv.setTextColor(ctx.getColor(R.color.ink_primary));
         tv.setTextSize(15);
         tv.setLineSpacing(Math.round(3 * ctx.getResources().getDisplayMetrics().density), 1.0f);
         tv.setTextIsSelectable(true);
-        if (!MarkdownBlocks.looksLikeMarkdown(md)) {
+        boolean hasRefs = refDefs != null && !refDefs.isEmpty();
+        if (!hasRefs && !MarkdownBlocks.looksLikeMarkdown(md)) {
             tv.setMovementMethod(ArrowKeyMovementMethod.getInstance());
             tv.setText(md);
         } else {
-            setTrimmedMarkdown(tv, md);
+            setTrimmedMarkdown(tv, withRefDefs(md, refDefs));
             updateLinkMovement(tv);
         }
         return tv;
@@ -377,9 +378,9 @@ final class MarkdownRenderer {
         });
         cell.setMaxWidth(Math.round(260 * d));
         cell.setEllipsize(TextUtils.TruncateAt.END);
-        String withRefs = withRefDefs(text, refDefs);
-        if (MarkdownBlocks.looksLikeMarkdown(withRefs)) {
-            setTrimmedMarkdown(cell, withRefs);
+        boolean hasRefs = refDefs != null && !refDefs.isEmpty();
+        if (hasRefs || MarkdownBlocks.looksLikeMarkdown(text)) {
+            setTrimmedMarkdown(cell, withRefDefs(text, refDefs));
             updateLinkMovement(cell);
         } else {
             cell.setText(text);
@@ -419,7 +420,7 @@ final class MarkdownRenderer {
         inner.addView(tag);
 
         if (!callout.body().isEmpty()) {
-            TextView body = buildProseView(withRefDefs(callout.body(), refDefs));
+            TextView body = buildProseView(callout.body(), refDefs);
             body.setTextSize(14);
             LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

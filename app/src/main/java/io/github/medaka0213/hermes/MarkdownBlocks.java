@@ -20,8 +20,8 @@ final class MarkdownBlocks {
     private static final Pattern FENCE_OPEN = Pattern.compile("^ {0,3}(`{3,}|~{3,})([^`\\r\\n]*)$");
     private static final Pattern ALERT_OPEN = Pattern.compile("^ {0,3}>\\s*\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]\\s*$",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern TABLE_DELIM = Pattern.compile("^ {0,3}\\|?(?:\\s*:?-{3,}:?\\s*\\|)+\\s*:?-{3,}:?\\s*\\|?\\s*$");
-    private static final Pattern TABLE_SINGLE_COL_DELIM = Pattern.compile("^ {0,3}\\|\\s*:?-{3,}:?\\s*\\|\\s*$");
+    private static final Pattern TABLE_DELIM = Pattern.compile("^ {0,3}\\|?(?:\\s*:?-+:?\\s*\\|)+\\s*:?-+:?\\s*\\|?\\s*$");
+    private static final Pattern TABLE_SINGLE_COL_DELIM = Pattern.compile("^ {0,3}(?:\\|\\s*:?-+:?\\s*\\|?|\\s*:?-+:?\\s*\\|)\\s*$");
     private static final org.commonmark.parser.Parser CM_PARSER = org.commonmark.parser.Parser.builder().build();
 
     static List<Block> parse(String raw, boolean streaming) {
@@ -135,10 +135,17 @@ final class MarkdownBlocks {
                     String norm = label.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
                     if (seen.containsKey(norm)) return;
                     StringBuilder line = new StringBuilder();
-                    line.append('[').append(label).append("]: <").append(dest).append('>');
+                    String safeLabel = label.replace("\\", "\\\\").replace("]", "\\]");
+                    String safeDest = dest.replace("\\", "\\\\")
+                            .replace("<", "\\<").replace(">", "\\>")
+                            .replace("\r", "%0D").replace("\n", "%0A");
+                    line.append('[').append(safeLabel).append("]: <").append(safeDest).append('>');
                     String title = def.getTitle();
                     if (title != null && !title.isEmpty()) {
-                        line.append(" \"").append(title.replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
+                        String safeTitle = title.replace("\\", "\\\\")
+                                .replace("\"", "\\\"")
+                                .replace("\r", " ").replace("\n", " ");
+                        line.append(" \"").append(safeTitle).append('"');
                     }
                     seen.put(norm, line.toString());
                 }
@@ -157,9 +164,10 @@ final class MarkdownBlocks {
 
     static boolean looksLikeMarkdown(String text) {
         if (text == null || text.isEmpty()) return false;
+        String lower = text.toLowerCase(Locale.ROOT);
         return text.contains("*") || text.contains("_") || text.contains("~~")
                 || text.contains("`") || text.contains("](")
-                || text.contains("http://") || text.contains("https://")
+                || lower.contains("http://") || lower.contains("https://")
                 || text.matches("(?s).*(?m)^ {0,3}(#{1,6}\\s|>\\s|[-*+]\\s|\\d+[.)]\\s|(?:===+|---+)[ \\t]*$).*");
     }
 
