@@ -85,6 +85,8 @@ final class Room {
         messages.setAdapter(transcript);
         messages.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
             @Override public void onScrollStateChanged(android.widget.AbsListView view, int scrollState) {
+                userTouchingList = scrollState == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL;
+                if (userTouchingList) streamFollowPending = false;
                 updateJumpBottom();
             }
             @Override public void onScroll(android.widget.AbsListView view, int first, int visible, int total) {
@@ -93,7 +95,8 @@ final class Room {
         });
         if (jumpBottom != null) {
             jumpBottom.setOnClickListener(v -> {
-                if (transcript.getCount() > 0) messages.setSelection(transcript.getCount() - 1);
+                userTouchingList = false;
+                scrollToBottom();
                 jumpBottom.setVisibility(View.GONE);
             });
         }
@@ -1394,10 +1397,54 @@ final class Room {
         return true;
     }
 
+    private boolean userTouchingList;
+
     private void updateJumpBottom() {
         if (jumpBottom == null) return;
         boolean canDown = transcript.getCount() > 0 && messages.canScrollVertically(1);
         jumpBottom.setVisibility(canDown ? View.VISIBLE : View.GONE);
+    }
+
+    private void scrollToBottom() {
+        int count = transcript.getCount();
+        if (count <= 0) return;
+        int last = count - 1;
+        messages.setSelection(last);
+        alignLastItemBottom(last);
+        messages.post(() -> {
+            if (left || userTouchingList || transcript.getCount() == 0) return;
+            int currentLast = transcript.getCount() - 1;
+            if (messages.getLastVisiblePosition() < currentLast) {
+                messages.setSelection(currentLast);
+                messages.post(() -> {
+                    if (!left && !userTouchingList && transcript.getCount() > 0) {
+                        alignLastItemBottom(transcript.getCount() - 1);
+                        updateJumpBottom();
+                    }
+                });
+            } else {
+                alignLastItemBottom(currentLast);
+                updateJumpBottom();
+            }
+        });
+    }
+
+    private void alignLastItemBottom(int last) {
+        int listBottom = messages.getHeight() - messages.getPaddingBottom();
+        if (listBottom <= 0) return;
+        for (int iter = 0; iter < 32; iter++) {
+            if (messages.getChildCount() == 0 || messages.getLastVisiblePosition() != last) return;
+            View lastChild = messages.getChildAt(messages.getChildCount() - 1);
+            if (lastChild == null) return;
+            int before = lastChild.getBottom();
+            int overflow = before - listBottom;
+            if (overflow <= 0) return;
+            int maxStep = Math.max(1, messages.getHeight() - 1);
+            messages.scrollListBy(Math.min(overflow, maxStep));
+            if (messages.getChildCount() == 0 || messages.getLastVisiblePosition() != last) return;
+            View afterChild = messages.getChildAt(messages.getChildCount() - 1);
+            if (afterChild == null || afterChild.getBottom() >= before) return;
+        }
     }
 
     private void scheduleStreamFlush(boolean immediate, boolean follow) {
@@ -1420,7 +1467,7 @@ final class Room {
         boolean follow = streamFollowPending;
         streamFollowPending = false;
         transcript.notifyDataSetChanged();
-        if (follow && transcript.getCount() > 0) messages.setSelection(transcript.getCount() - 1);
+        if (follow && !userTouchingList && transcript.getCount() > 0) scrollToBottom();
         updateJumpBottom();
     }
 

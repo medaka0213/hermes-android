@@ -155,6 +155,27 @@ public class MarkdownTest {
             blocks.getChildAt(0).findViewWithTag("copy_code").performClick();
             ClipboardManager cm = a.getSystemService(ClipboardManager.class);
             assertEquals("int x = 1;\nint y = 2;", cm.getPrimaryClip().getItemAt(0).getText().toString());
+
+            // Table differing only in alignment rebuilds properly
+            renderer.bind(tv, blocks, "| A | B |\n| :--- | :--- |\n| 1 | 2 |", true, false);
+            View tableLeft = blocks.getChildAt(0);
+            renderer.bind(tv, blocks, "| A | B |\n| ---: | ---: |\n| 1 | 2 |", true, false);
+            assertNotSame(tableLeft, blocks.getChildAt(0));
         }
+    }
+
+    @Test public void tableStopsAtInterruptingHeadingAndListPreservesNestedFence() {
+        String withHeading = "| A | B |\n|---|---|\n| 1 | 2 |\n# Next | steps | keep";
+        List<MarkdownBlocks.Block> blocks = MarkdownBlocks.parse(withHeading, false);
+        assertEquals(2, blocks.size());
+        assertTrue(blocks.get(0) instanceof MarkdownBlocks.Table);
+        assertEquals(1, ((MarkdownBlocks.Table) blocks.get(0)).rows().size());
+        assertTrue(blocks.get(1) instanceof MarkdownBlocks.Prose);
+        assertTrue(((MarkdownBlocks.Prose) blocks.get(1)).markdown().contains("# Next | steps | keep"));
+
+        String listWithFence = "1. First step\n   ```sh\n   echo hi\n   ```\n1. Second step";
+        List<MarkdownBlocks.Block> listBlocks = MarkdownBlocks.parse(listWithFence, false);
+        assertEquals(1, listBlocks.size());
+        assertTrue(listBlocks.get(0) instanceof MarkdownBlocks.Prose);
     }
 }

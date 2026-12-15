@@ -32,7 +32,7 @@ final class MarkdownBlocks {
         while (i < lines.length) {
             String line = lines[i];
 
-            // 1. Fenced code block (``` or ~~~)
+            // 1. Fenced code block (``` or ~~~); leave list-indented fences inside prose to preserve list continuity.
             Matcher fence = FENCE_OPEN.matcher(line);
             if (fence.matches()) {
                 int fenceIndent = 0;
@@ -46,6 +46,15 @@ final class MarkdownBlocks {
                 int closeIdx = -1;
                 for (int j = i + 1; j < lines.length; j++) {
                     if (isFenceClose(lines[j], ch, len)) { closeIdx = j; break; }
+                }
+                if (fenceIndent > 0 && inActiveList(prose)) {
+                    int end = closeIdx >= 0 ? closeIdx : lines.length - 1;
+                    for (int k = i; k <= end; k++) {
+                        if (prose.length() > 0) prose.append('\n');
+                        prose.append(lines[k]);
+                    }
+                    i = end + 1;
+                    continue;
                 }
                 if (closeIdx >= 0 || streaming) {
                     flushProse(out, prose);
@@ -87,7 +96,7 @@ final class MarkdownBlocks {
                     List<List<String>> rows = new ArrayList<>();
                     i += 2;
                     while (i < lines.length && !lines[i].trim().isEmpty() && lines[i].contains("|")) {
-                        if (FENCE_OPEN.matcher(lines[i]).matches()) break;
+                        if (isTableInterrupt(lines[i])) break;
                         List<String> cells = splitTableRow(lines[i]);
                         while (cells.size() < headers.size()) cells.add("");
                         if (cells.size() > headers.size()) cells = new ArrayList<>(cells.subList(0, headers.size()));
@@ -120,6 +129,21 @@ final class MarkdownBlocks {
                 || text.contains("`") || text.contains("](")
                 || text.contains("http://") || text.contains("https://")
                 || text.matches("(?s).*(?m)^ {0,3}(#{1,6}\\s|>\\s|[-*+]\\s|\\d+[.)]\\s|(?:===+|---+)[ \\t]*$).*");
+    }
+
+    private static boolean isTableInterrupt(String line) {
+        if (FENCE_OPEN.matcher(line).matches()) return true;
+        return line.matches("^ {0,3}(?:#{1,6}(?:\\s|$)|>|(?:[-*+]|\\d+[.)])\\s+|(?:\\*{3,}|-{3,}|_{3,})\\s*$).*");
+    }
+
+    private static boolean inActiveList(StringBuilder prose) {
+        if (prose.length() == 0) return false;
+        String[] prev = prose.toString().split("\n", -1);
+        for (int k = prev.length - 1; k >= 0; k--) {
+            if (prev[k].trim().isEmpty()) continue;
+            return prev[k].matches("^ {0,3}(?:[-*+]|\\d+[.)])\\s+.*");
+        }
+        return false;
     }
 
     private static String stripIndent(String line, int maxSpaces) {

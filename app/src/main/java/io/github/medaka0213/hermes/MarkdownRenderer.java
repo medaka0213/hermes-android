@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.text.TextUtils;
 import android.text.method.ArrowKeyMovementMethod;
 import android.text.method.LinkMovementMethod;
+import android.text.util.Linkify;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -43,7 +44,7 @@ final class MarkdownRenderer {
                         context.getColor(R.color.led_green),
                         context.getColor(R.color.panel_border),
                         0xFFFFFFFF))
-                .usePlugin(LinkifyPlugin.create())
+                .usePlugin(LinkifyPlugin.create(Linkify.WEB_URLS))
                 .usePlugin(new AbstractMarkwonPlugin() {
                     @Override public void configureTheme(MarkwonTheme.Builder builder) {
                         builder.codeBackgroundColor(context.getColor(R.color.panel_header))
@@ -91,6 +92,9 @@ final class MarkdownRenderer {
                 blocksContainer.setVisibility(View.GONE);
             }
             contentView.setVisibility(View.VISIBLE);
+            String plainKey = "PLAIN:" + (raw == null ? "" : raw);
+            if (plainKey.equals(contentView.getTag(R.id.content))) return;
+            contentView.setTag(R.id.content, plainKey);
             contentView.setMovementMethod(ArrowKeyMovementMethod.getInstance());
             contentView.setText(raw == null ? "" : raw);
             return;
@@ -110,6 +114,7 @@ final class MarkdownRenderer {
                 blocksContainer.setVisibility(View.GONE);
             }
             contentView.setVisibility(View.VISIBLE);
+            contentView.setTag(R.id.content, null);
             contentView.setMovementMethod(ArrowKeyMovementMethod.getInstance());
             contentView.setText(raw);
             return;
@@ -121,6 +126,8 @@ final class MarkdownRenderer {
                 blocksContainer.setVisibility(View.GONE);
             }
             contentView.setVisibility(View.VISIBLE);
+            if (bindKey.equals(contentView.getTag(R.id.content))) return;
+            contentView.setTag(R.id.content, bindKey);
             if (!MarkdownBlocks.looksLikeMarkdown(raw)) {
                 // Plain text (including leading-indented text and streaming deltas) stays verbatim.
                 contentView.setMovementMethod(ArrowKeyMovementMethod.getInstance());
@@ -133,6 +140,7 @@ final class MarkdownRenderer {
         }
         blocksContainer.setTag(bindKey);
         contentView.setVisibility(View.GONE);
+        contentView.setTag(R.id.content, null);
         contentView.setText(raw);
         blocksContainer.setVisibility(View.VISIBLE);
         float d = ctx.getResources().getDisplayMetrics().density;
@@ -190,7 +198,7 @@ final class MarkdownRenderer {
     private static String blockKey(MarkdownBlocks.Block block) {
         if (block instanceof MarkdownBlocks.Prose p) return "P:" + p.markdown();
         if (block instanceof MarkdownBlocks.Code c) return "C:" + c.language() + ":" + c.code();
-        if (block instanceof MarkdownBlocks.Table t) return "T:" + t.headers() + ":" + t.rows();
+        if (block instanceof MarkdownBlocks.Table t) return "T:" + t.headers() + ":" + t.alignments() + ":" + t.rows();
         MarkdownBlocks.Callout c = (MarkdownBlocks.Callout) block;
         return "A:" + c.kind() + ":" + c.body();
     }
