@@ -1048,11 +1048,19 @@ final class Room {
         });
     }
 
-    /** Leaves an unsent reason in the composer, after anything already typed there. */
+    /**
+     * Leaves an unsent reason with the message draft, after anything already typed there. While a question
+     * is open the composer holds its answer, so the reason waits with the draft that returns afterwards.
+     */
     private void keepDenyReason(String reason) {
-        String unsent = draft.getText().toString();
-        draft.setText(unsent.trim().isEmpty() ? reason : unsent + "\n" + reason);
-        draft.setSelection(draft.length());
+        String unsent = currentDraft();
+        String kept = unsent.trim().isEmpty() ? reason : unsent + "\n" + reason;
+        if (prompt.isEmpty()) {
+            draft.setText(kept);
+            draft.setSelection(draft.length());
+        } else {
+            messageDraft = kept;
+        }
     }
 
     private void sendDenyReason(JSONObject denied, String reason) {

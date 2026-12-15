@@ -124,7 +124,7 @@ public class ClarifyApprovalTest {
             ChatActivity a = screen.get();
             JSONObject p = fields("kind", "approval", "prompt_id", "D1", "execution_generation", 6,
                     "command", "rm -rf build", "choices", new JSONArray().put("once").put("deny"));
-            new Room(a, recorder, () -> {}, baseSnap().put("prompts", new JSONArray().put(p)), "Chat");
+            Room room = new Room(a, recorder, () -> {}, baseSnap().put("prompts", new JSONArray().put(p)), "Chat");
 
             a.findViewById(R.id.approval_more).performClick();
             org.robolectric.Shadows.shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog())
@@ -146,6 +146,13 @@ public class ClarifyApprovalTest {
             draft.setText("unrelated note");
             calls.get(1).done().accept(null);
             assertEquals("unrelated note\nkeep the build dir", draft.getText().toString());
+            // With a question open the composer holds its answer, and the reason returns with the draft
+            draft.setText("");
+            room.apply(baseSnap().put("prompts", new JSONArray().put(fields("kind", "clarify", "prompt_id", "Q9",
+                    "execution_generation", 6, "question", "Which?"))));
+            calls.get(1).done().accept(null);
+            assertEquals("", draft.getText().toString());
+            assertEquals("keep the build dir", room.currentDraft());
             assertEquals(6, calls.get(1).params().getInt("execution_generation"));
         }
     }
