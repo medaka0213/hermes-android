@@ -141,6 +141,11 @@ public class ClarifyApprovalTest {
             calls.get(0).done().accept(fields("status", "resolved"));
             assertEquals("session.steer", calls.get(1).method());
             assertEquals("keep the build dir", calls.get(1).params().getString("text"));
+            // Rejected: the words stay after whatever was being typed
+            android.widget.EditText draft = a.findViewById(R.id.draft);
+            draft.setText("unrelated note");
+            calls.get(1).done().accept(null);
+            assertEquals("unrelated note\nkeep the build dir", draft.getText().toString());
             assertEquals(6, calls.get(1).params().getInt("execution_generation"));
         }
     }

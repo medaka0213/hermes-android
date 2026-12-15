@@ -1038,9 +1038,21 @@ final class Room {
             submitting = false;
             uncertain = result == null;
             approval = null;
-            if (result != null && reason != null && !reason.isEmpty()) sendDenyReason(current, reason);
-            else sync();
+            boolean explained = reason != null && !reason.isEmpty();
+            if (explained && result != null) {
+                sendDenyReason(current, reason);
+            } else {
+                if (explained) keepDenyReason(reason);
+                sync();
+            }
         });
+    }
+
+    /** Leaves an unsent reason in the composer, after anything already typed there. */
+    private void keepDenyReason(String reason) {
+        String unsent = draft.getText().toString();
+        draft.setText(unsent.trim().isEmpty() ? reason : unsent + "\n" + reason);
+        draft.setSelection(draft.length());
     }
 
     private void sendDenyReason(JSONObject denied, String reason) {
@@ -1050,8 +1062,7 @@ final class Room {
             steering = false;
             if (left) return;
             if (result == null || "rejected".equals(text(result, "status"))) {
-                // Keep the words for the user to send themselves.
-                if (draft.getText().toString().trim().isEmpty()) draft.setText(reason);
+                keepDenyReason(reason);
                 android.widget.Toast.makeText(activity, activity.withReason(R.string.steer_failed),
                         android.widget.Toast.LENGTH_LONG).show();
             }
