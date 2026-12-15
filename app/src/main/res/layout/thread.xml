@@ -143,6 +143,23 @@
             android:paddingVertical="6dp" />
     </HorizontalScrollView>
 
+    <!-- Busy-Turn Secondary Controls Row (keeps composer input full width at 150% font scale) -->
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="end|center_vertical"
+        android:background="@color/panel_header" android:paddingHorizontal="10dp">
+        <Button style="@style/KeycapSecondary" android:id="@+id/queue_btn"
+            android:text="@string/queue_send" android:minHeight="48dp"
+            android:fontFamily="monospace" android:textSize="11sp"
+            android:paddingHorizontal="12dp" android:layout_marginVertical="4dp"
+            android:visibility="gone" />
+        <Button style="@style/SubmitSignal" android:id="@+id/stop_compact"
+            android:text="@string/stop_symbol" android:contentDescription="@string/stop"
+            android:minWidth="48dp" android:minHeight="48dp"
+            android:fontFamily="monospace" android:textSize="11sp"
+            android:paddingHorizontal="12dp" android:layout_marginStart="6dp"
+            android:layout_marginVertical="4dp" android:visibility="gone" />
+    </LinearLayout>
+
     <!-- Matte Hardware Composer Deck -->
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:background="@drawable/composer_deck" android:gravity="bottom"
@@ -156,16 +173,6 @@
             android:hint="@string/message_hint" android:maxLines="4" android:maxLength="16000"
             android:inputType="textMultiLine|textCapSentences"
             android:imeOptions="flagNoPersonalizedLearning|flagNoExtractUi" />
-        <Button style="@style/KeycapSecondary" android:id="@+id/queue_btn"
-            android:text="@string/queue_send" android:minHeight="50dp"
-            android:fontFamily="monospace" android:textSize="11sp"
-            android:paddingHorizontal="10dp" android:layout_marginStart="6dp"
-            android:visibility="gone" />
-        <Button style="@style/SubmitSignal" android:id="@+id/stop_compact"
-            android:text="■" android:contentDescription="@string/stop"
-            android:minWidth="48dp" android:minHeight="50dp"
-            android:paddingHorizontal="12dp" android:layout_marginStart="6dp"
-            android:visibility="gone" />
         <Button style="@style/Submit" android:id="@+id/send" android:text="@string/send"
             android:minHeight="50dp" android:layout_marginStart="6dp" />
     </LinearLayout>

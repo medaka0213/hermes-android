@@ -1066,11 +1066,11 @@ final class Room {
             sync();
             return;
         }
-        long evGen = event.optLong("execution_generation", -1);
-        if (evGen >= 0) turnGeneration = evGen;
         long seq = event.optLong("seq", -1);
         if (seq >= 0 && epoch.equals(text(event, "replay_epoch")) && seq <= sequence) return;
         if (seq >= 0) sequence = seq;
+        long evGen = event.optLong("execution_generation", -1);
+        if (evGen >= 0) turnGeneration = evGen;
         JSONObject payload = event.optJSONObject("payload");
         switch (type) {
             case "message.start" -> {
@@ -1080,7 +1080,7 @@ final class Room {
                 errorEpoch = "";
                 closeErrorDialog();
                 // While loading, running still describes the previous turn, not the pending snapshot.
-                if (loading || (!running && !submitting)) sync();
+                if (loading || queuedCount > 0 || (!running && !submitting)) sync();
             }
             case "message.delta" -> {
                 String part = text(payload, "text");

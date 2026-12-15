@@ -169,6 +169,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             signedIn = false;
             if (reason == R.string.expired && !binding.isEmpty() && binding.equals(app.access.binding())) {
                 targetUser = username;
+                sessionDrafts.clear();
                 app.signOut();
                 binding = "";
             }
@@ -554,7 +555,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             String sid = text(snapshot, "session_id");
             room = new Room(this, gateway::rpc, () -> gateway.connect(null, null), sid, title(row));
             room.apply(snapshot);
-            String initialDraft = sessionDrafts.get(sid);
+            String initialDraft = sessionDrafts.remove(sid);
             if (!pendingShare.isEmpty()) {
                 initialDraft = (initialDraft == null || initialDraft.isEmpty())
                         ? pendingShare

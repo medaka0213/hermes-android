@@ -85,7 +85,13 @@ public final class MainActivity extends Activity {
             else visible(R.id.adb_hint, true);
         });
         show(saved.isEmpty());
+        if (state != null) pendingShare = state.getString("pendingShare", "");
         captureShare(getIntent());
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("pendingShare", pendingShare);
     }
 
     @Override protected void onNewIntent(Intent intent) {
