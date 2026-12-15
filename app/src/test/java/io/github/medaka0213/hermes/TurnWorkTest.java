@@ -4,6 +4,7 @@ import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -49,6 +50,24 @@ public class TurnWorkTest {
             row = list.getAdapter().getView(0, null, list);
             assertTrue(visibleText(row.findViewById(R.id.work_fold)).contains("Run tests"));
         }
+    }
+
+    @Test public void mergedPagesKeepCallArgumentsAndSubagentsStayWithTheirCall() {
+        TurnWork older = new TurnWork(), newer = new TurnWork();
+        older.addToolCalls(fields("tool_calls", new JSONArray().put(fields("id", "e1", "function",
+                fields("name", "write_file", "arguments", "{\"path\": \"notes.md\"}")))));
+        newer.addHistoricalToolRow(fields("role", "tool", "name", "write_file", "tool_call_id", "e1"));
+        older.absorb(newer);
+        assertEquals("notes.md", older.tools.get(0).argsSummary);
+        assertTrue(older.changedFiles.contains("notes.md"));
+
+        TurnWork live = new TurnWork();
+        live.onToolStart(fields("tool_id", "t1", "name", "terminal"));
+        live.onToolStart(fields("tool_id", "t2", "name", "delegate_task"));
+        live.onSubagentEvent("subagent.start", fields("subagent_id", "s", "goal", "Run tests"));
+        var kept = new java.util.HashMap<String, List<TurnWork.SubagentStep>>();
+        live.keepSubagents(kept);
+        assertEquals(java.util.Set.of("t2"), kept.keySet());
     }
 
     @Test public void onlyHappenedChangesAreListedAndImageRepliesKeepTheirWork() throws Exception {

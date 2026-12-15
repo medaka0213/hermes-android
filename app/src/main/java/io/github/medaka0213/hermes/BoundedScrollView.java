@@ -10,6 +10,7 @@ final class BoundedScrollView extends ScrollView {
     @Override protected void onMeasure(int width, int height) {
         var screen = getResources().getDisplayMetrics();
         int max = Math.min(Math.round(200 * screen.density), Math.round(screen.heightPixels * 0.28f));
+        if (MeasureSpec.getMode(height) != MeasureSpec.UNSPECIFIED) max = Math.min(max, MeasureSpec.getSize(height));
         super.onMeasure(width, MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST));
     }
 }

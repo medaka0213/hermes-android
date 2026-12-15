@@ -43,6 +43,7 @@ final class TurnWork {
         final String id;
         String label;
         String detail = "";
+        String callId = "";
         StepState state = StepState.RUNNING;
 
         SubagentStep(String id, String label) {
@@ -73,11 +74,26 @@ final class TurnWork {
     void absorb(TurnWork later) {
         appendThinking(later.thinking.toString());
         for (ToolStep step : later.tools) {
-            if (!step.id.isEmpty()) tools.removeIf(old -> old.id.equals(step.id));
-            tools.add(step);
+            int at = indexOfCall(step.id);
+            if (at < 0) {
+                tools.add(step);
+                continue;
+            }
+            ToolStep call = tools.set(at, step);
+            if (step.args == null) step.args = call.args;
+            if (step.argsSummary.isEmpty()) step.argsSummary = call.argsSummary;
+            if (step.durationS < 0) step.durationS = call.durationS;
+            addChanged(step.name, step.state == StepState.ERROR, step.args, null);
         }
         subagents.addAll(later.subagents);
         changedFiles.addAll(later.changedFiles);
+    }
+
+    private int indexOfCall(String id) {
+        for (int i = 0; i < tools.size(); i++) {
+            if (!id.isEmpty() && id.equals(tools.get(i).id)) return i;
+        }
+        return -1;
     }
 
     boolean isEmpty() {
@@ -180,6 +196,7 @@ final class TurnWork {
         }
         if (step == null) {
             step = new SubagentStep(id, label.isEmpty() ? "Subagent" : clip(label, 60));
+            step.callId = spawningCall();
             subagents.add(step);
         } else if (!label.isEmpty()) {
             step.label = clip(label, 60);
@@ -206,6 +223,18 @@ final class TurnWork {
             }
             default -> step.state = StepState.RUNNING;
         }
+    }
+
+    /** Subagent events name no call: take the newest delegation, else the newest call still running. */
+    private String spawningCall() {
+        String running = "";
+        for (int i = tools.size() - 1; i >= 0; i--) {
+            ToolStep step = tools.get(i);
+            if (step.id.isEmpty()) continue;
+            if (step.name.contains("delegate")) return step.id;
+            if (running.isEmpty() && step.state == StepState.RUNNING) running = step.id;
+        }
+        return running;
     }
 
     void addHistoricalToolRow(JSONObject row) {
@@ -250,16 +279,20 @@ final class TurnWork {
             Double seconds = durations.get(step.id);
             if (step.durationS < 0 && seconds != null) step.durationS = seconds;
             List<SubagentStep> agents = delegated.get(step.id);
-            if (agents != null && !subagents.containsAll(agents)) subagents.addAll(agents);
+            if (agents != null) {
+                for (SubagentStep agent : agents) {
+                    if (!subagents.contains(agent)) subagents.add(agent);
+                }
+            }
         }
     }
 
-    /** Files the subagents of a finished turn under its calls, so its reply in the history can find them. */
+    /** Files each subagent of a finished turn under its call, so the reply in the history can find it. */
     void keepSubagents(java.util.Map<String, List<SubagentStep>> delegated) {
-        if (subagents.isEmpty()) return;
-        List<SubagentStep> agents = new ArrayList<>(subagents);
-        for (ToolStep step : tools) {
-            if (!step.id.isEmpty()) delegated.put(step.id, agents);
+        for (SubagentStep agent : subagents) {
+            String call = agent.callId;
+            for (int i = tools.size() - 1; call.isEmpty() && i >= 0; i--) call = tools.get(i).id;
+            if (!call.isEmpty()) delegated.computeIfAbsent(call, key -> new ArrayList<>()).add(agent);
         }
     }
 

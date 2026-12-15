@@ -329,6 +329,7 @@ final class Room {
                 earlier.absorb(m.work);
                 if (expandedWork.remove(m.work)) expandedWork.add(earlier);
             }
+            earlier.restoreLive(toolDurations, turnSubagents);
             transcript.rows.set(k, m.withWork(earlier));
             return;
         }
