@@ -57,6 +57,8 @@ public class ChatTest {
         final Gateway gateway;
         final ArrayDeque<JSONObject> requests = new ArrayDeque<>();
         boolean rejectTranscript;
+        // The status poll is answered on demand, so it does not disturb the ordered requests.
+        JSONObject statusPoll;
 
         ChatSocket(ChatActivity activity) throws Exception {
             gateway = ReflectionHelpers.getField(activity, "gateway");
@@ -70,7 +72,8 @@ public class ChatTest {
             try {
                 JSONObject request = new JSONObject(frame);
                 if (rejectTranscript && "session.transcript".equals(request.optString("method"))) return false;
-                requests.add(request);
+                if ("session.active_list".equals(request.optString("method"))) statusPoll = request;
+                else requests.add(request);
                 return true;
             } catch (org.json.JSONException e) { throw new AssertionError(e); }
         }
@@ -79,6 +82,13 @@ public class ChatTest {
         @Override public long queueSize() { return 0; }
         @Override public void cancel() {}
         @Override public boolean close(int code, String reason) { return true; }
+
+        void statuses(JSONArray sessions) {
+            assertNotNull("Expected session.active_list", statusPoll);
+            var packet = fields("id", statusPoll.optString("id"), "result", fields("sessions", sessions));
+            statusPoll = null;
+            ReflectionHelpers.callInstanceMethod(gateway, "receive", ReflectionHelpers.ClassParameter.from(JSONObject.class, packet));
+        }
 
         JSONObject reply(String method, JSONObject result) throws Exception {
             JSONObject call = requests.poll();
@@ -93,10 +103,10 @@ public class ChatTest {
         void list() throws Exception {
             JSONObject live = reply("session.list", fields("sessions", new JSONArray().put(fields("session_id", "A", "title", "First"))
                     .put(fields("session_id", "B", "title", "Second"))));
-            assertFalse(live.optBoolean("picker"));
+            assertTrue(live.optBoolean("picker"));
             assertTrue(live.optInt("limit") <= 80);
             JSONObject stored = reply("session.list", fields("sessions", new JSONArray()));
-            assertFalse(stored.optBoolean("picker"));
+            assertTrue(stored.optBoolean("picker"));
         }
 
         void lookup(String scope, JSONArray sessions) throws Exception {
@@ -305,7 +315,7 @@ public class ChatTest {
             var socket = new ChatSocket(a);
             JSONArray live = new JSONArray().put(fields("session_id", "A", "message_count", 3))
                     .put(fields("session_id", "B", "title", "Second"));
-            assertFalse(socket.reply("session.list", fields("sessions", live)).optBoolean("picker"));
+            assertTrue(socket.reply("session.list", fields("sessions", live)).optBoolean("picker"));
             socket.reply("session.list", fields("sessions", new JSONArray()));
             var list = (android.widget.ListView)a.findViewById(R.id.history);
             assertTrue(list.isEnabled());
@@ -647,7 +657,7 @@ public class ChatTest {
                     var page = socket.reply("session.list", fields("sessions", scope.equals(source) ? compact : new JSONArray()));
                     assertEquals(source, page.getString("scope"));
                     assertEquals(80, page.getInt("limit"));
-                    assertFalse(page.optBoolean("picker"));
+                    assertTrue(page.optBoolean("picker"));
                 }
                 if (scope.equals("stored")) socket.lookup("live", new JSONArray());
                 var list = (android.widget.ListView)a.findViewById(R.id.history);
@@ -961,6 +971,102 @@ public class ChatTest {
             socket.reply("session.detach", fields());
             socket.list();
             assertTrue(a.findViewById(R.id.share_banner).isShown());
+        }
+    }
+
+    @Test public void inboxLiveSyncSearchFiltersBadgesAndRelativeTime() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            ChatActivity a = screen.get();
+            var socket = new ChatSocket(a);
+            long twoHoursAgo = (System.currentTimeMillis() / 1000L) - 7200L;
+            socket.reply("session.list", fields("sessions", new JSONArray()
+                    .put(fields("session_id", "A", "title", "Deploy Pipeline", "running", false,
+                            "last_active_at", twoHoursAgo))
+                    .put(fields("session_id", "B", "title", "Notes", "running", false,
+                            "last_reply", "All done", "updated_at", System.currentTimeMillis() / 1000L))));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+
+            android.widget.ListView list = a.findViewById(R.id.history);
+            assertEquals(2, list.getCount());
+            android.view.View rowA = list.getAdapter().getView(0, null, list);
+            assertEquals(android.view.View.GONE, rowA.findViewById(R.id.state_badge).getVisibility());
+            assertEquals("2h", ((TextView)rowA.findViewById(R.id.updated_at)).getText().toString());
+
+            // Nothing needs attention yet
+            a.findViewById(R.id.filter_attention).performClick();
+            assertEquals(0, list.getCount());
+
+            // Back to All, search for "Notes"
+            a.findViewById(R.id.filter_all).performClick();
+            ((EditText)a.findViewById(R.id.search_chats)).setText("notes");
+            assertEquals(1, list.getCount());
+            assertEquals("B", ((JSONObject)list.getItemAtPosition(0)).getString("session_id"));
+            a.findViewById(R.id.search_clear).performClick();
+            assertEquals(2, list.getCount());
+
+            // A waiting chat is badged from the status poll
+            socket.statuses(new JSONArray().put(fields("id", "B", "status", "waiting")));
+            a.findViewById(R.id.filter_attention).performClick();
+            assertEquals(1, list.getCount());
+            assertEquals("B", ((JSONObject)list.getItemAtPosition(0)).getString("session_id"));
+            assertEquals("WAITING", ((TextView)list.getAdapter().getView(0, null, list)
+                    .findViewById(R.id.state_badge)).getText().toString());
+            // And the poll repeats while the list is on screen
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(11));
+            assertNotNull(socket.statusPoll);
+        }
+    }
+
+    @Test public void inboxSessionActionsRenamePinArchiveAndDelete() throws Exception {
+        savedLogin();
+        try (var screen = open(ORIGIN)) {
+            ChatActivity a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.reply("session.list", fields("sessions", new JSONArray()
+                    .put(fields("session_id", "A", "title", "First"))
+                    .put(fields("session_id", "B", "title", "Second"))));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+
+            android.widget.ListView list = a.findViewById(R.id.history);
+            // Pin B via row_more -> B moves to index 0
+            list.getAdapter().getView(1, null, list).findViewById(R.id.row_more).performClick();
+            var actionsDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            shadowOf(actionsDlg).clickOnItem(1); // Pin
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            JSONObject pinParams = socket.reply("session.mutate", fields("revision", 1));
+            assertEquals("sidebar", pinParams.getString("operation"));
+            assertTrue(pinParams.getJSONObject("payload").getBoolean("pinned"));
+            assertEquals("B", ((JSONObject)list.getItemAtPosition(0)).getString("session_id"));
+
+            // Pinned filter shows only B
+            a.findViewById(R.id.filter_pinned).performClick();
+            assertEquals(1, list.getCount());
+            a.findViewById(R.id.filter_all).performClick();
+
+            // Archive B -> session.archive removes it from visible list
+            list.getAdapter().getView(0, null, list).findViewById(R.id.row_more).performClick();
+            shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(2);
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            JSONObject archParams = socket.reply("session.mutate", fields("revision", 2));
+            assertEquals("B", archParams.getString("session_id"));
+            assertEquals("archive", archParams.getString("operation"));
+            assertTrue(archParams.getJSONObject("payload").getBoolean("archived"));
+            assertEquals(1, list.getCount());
+
+            // Delete A -> confirm -> session.delete removes it
+            list.getAdapter().getView(0, null, list).findViewById(R.id.row_more).performClick();
+            shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(3);
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            JSONObject delParams = socket.reply("session.mutate", fields("revision", 3));
+            assertEquals("A", delParams.getString("session_id"));
+            assertEquals("delete", delParams.getString("operation"));
+            assertTrue(delParams.has("expected_generation"));
+            assertEquals(0, list.getCount());
+
         }
     }
 }

@@ -48,6 +48,15 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     private BaseAdapter listAdapter;
     private final java.util.Map<String, String> sessionDrafts = new java.util.HashMap<>();
     private String pendingShare = "";
+    private static final int FILTER_ALL = 0;
+    private static final int FILTER_ATTENTION = 1;
+    private static final int FILTER_PINNED = 2;
+    private int activeFilter = FILTER_ALL;
+    private String searchQuery = "";
+    private final android.os.Handler listUi = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable pendingListRefresh;
+    private java.util.Set<String> seenUnlisted = new java.util.HashSet<>();
+    private android.app.AlertDialog inboxDialog;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -156,6 +165,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     @Override public void disconnected(int reason) {
         if (isFinishing() || isDestroyed()) return;
         closeImage();
+        closeInboxDialog();
+        cancelScheduledListRefresh();
         connected = busy = pickingProject = false;
         openingId = null;
         openingEvents.clear();
@@ -170,6 +181,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             if (reason == R.string.expired && !binding.isEmpty() && binding.equals(app.access.binding())) {
                 targetUser = username;
                 sessionDrafts.clear();
+                searchQuery = "";
+                activeFilter = FILTER_ALL;
                 app.signOut();
                 binding = "";
             }
@@ -203,10 +216,61 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             updateProjectButton();
             projectPick.setOnClickListener(v -> pickProject());
         }
+        setupSearchAndFilters();
         findViewById(R.id.create).setOnClickListener(v -> openChat(null));
         history.setOnItemClickListener((parent, view, position, id) -> openChat((JSONObject)parent.getItemAtPosition(position)));
+        history.setOnItemLongClickListener((parent, view, position, id) -> {
+            JSONObject row = (JSONObject)parent.getItemAtPosition(position);
+            if (row != null) showSessionActions(row);
+            return true;
+        });
         updateShareBanner();
         if (connected) loadList(); else setBusy(false, R.string.socket_failed);
+    }
+
+    private void setupSearchAndFilters() {
+        EditText search = findViewById(R.id.search_chats);
+        View clear = findViewById(R.id.search_clear);
+        if (search != null) {
+            if (!searchQuery.isEmpty()) search.setText(searchQuery);
+            if (clear != null) {
+                clear.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                clear.setOnClickListener(v -> {
+                    search.setText("");
+                    searchQuery = "";
+                    clear.setVisibility(View.GONE);
+                    applyFilters();
+                });
+            }
+            search.addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                public void afterTextChanged(android.text.Editable s) {
+                    searchQuery = s == null ? "" : s.toString().trim();
+                    if (clear != null) clear.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                    applyFilters();
+                }
+            });
+        }
+        View fAll = findViewById(R.id.filter_all);
+        View fAtt = findViewById(R.id.filter_attention);
+        View fPin = findViewById(R.id.filter_pinned);
+        if (fAll != null) fAll.setOnClickListener(v -> { activeFilter = FILTER_ALL; updateFilterButtons(); applyFilters(); });
+        if (fAtt != null) fAtt.setOnClickListener(v -> { activeFilter = FILTER_ATTENTION; updateFilterButtons(); applyFilters(); });
+        if (fPin != null) fPin.setOnClickListener(v -> { activeFilter = FILTER_PINNED; updateFilterButtons(); applyFilters(); });
+        updateFilterButtons();
+    }
+
+    private void updateFilterButtons() {
+        styleFilterButton(findViewById(R.id.filter_all), activeFilter == FILTER_ALL);
+        styleFilterButton(findViewById(R.id.filter_attention), activeFilter == FILTER_ATTENTION);
+        styleFilterButton(findViewById(R.id.filter_pinned), activeFilter == FILTER_PINNED);
+    }
+
+    private void styleFilterButton(View v, boolean active) {
+        if (!(v instanceof TextView tv)) return;
+        tv.setBackgroundResource(active ? R.drawable.primary : R.drawable.keycap_secondary);
+        tv.setTextColor(getColor(active ? R.color.bezel_ink : R.color.ink_primary));
     }
 
     private void updateShareBanner() {
@@ -305,7 +369,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                             activeProjectPath = nextPath;
                             activeProjectFolders = nextFolders;
                             updateProjectButton();
-                            applyProjectFilter();
+                            applyFilters();
                             Toast.makeText(this, getString(R.string.project_changed,
                                     activeProjectId.isEmpty() ? getString(R.string.all_projects) : activeProjectName),
                                     Toast.LENGTH_SHORT).show();
@@ -346,17 +410,263 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         return false;
     }
 
-    private void applyProjectFilter() {
+    private boolean needsAttention(JSONObject row) {
+        return row != null && (row.optBoolean("running") || "waiting".equals(text(row, "status")));
+    }
+
+    private boolean matchesSearch(JSONObject row) {
+        if (searchQuery.isEmpty()) return true;
+        String q = searchQuery.toLowerCase(java.util.Locale.ROOT);
+        return title(row).toLowerCase(java.util.Locale.ROOT).contains(q)
+                || text(row, "last_reply").toLowerCase(java.util.Locale.ROOT).contains(q)
+                || text(row, "cwd").toLowerCase(java.util.Locale.ROOT).contains(q)
+                || text(row, "model").toLowerCase(java.util.Locale.ROOT).contains(q)
+                || text(row, "source").toLowerCase(java.util.Locale.ROOT).contains(q);
+    }
+
+    private void applyFilters() {
         visibleRows.clear();
+        List<JSONObject> pinned = new ArrayList<>();
+        List<JSONObject> normal = new ArrayList<>();
         for (JSONObject row : allRows) {
-            if (matchesProject(row)) visibleRows.add(row);
+            if (!matchesProject(row)) continue;
+            String sid = text(row, "session_id");
+            boolean isPin = row.optBoolean("pinned");
+            if (activeFilter == FILTER_ATTENTION && !needsAttention(row)) continue;
+            if (activeFilter == FILTER_PINNED && !isPin) continue;
+            if (!matchesSearch(row)) continue;
+            if (isPin) pinned.add(row);
+            else normal.add(row);
         }
+        visibleRows.addAll(pinned);
+        visibleRows.addAll(normal);
         if (listAdapter != null) listAdapter.notifyDataSetChanged();
         if (status != null && !busy) {
-            int msg = visibleRows.isEmpty() ? R.string.empty_list : 0;
+            boolean filtered = !searchQuery.isEmpty() || activeFilter != FILTER_ALL || !activeProjectId.isEmpty();
+            int msg = visibleRows.isEmpty() ? (filtered && !allRows.isEmpty() ? R.string.empty_filtered : R.string.empty_list) : 0;
             status.setText(msg == 0 ? "" : getString(msg));
             status.setVisibility(msg == 0 ? View.GONE : View.VISIBLE);
         }
+    }
+
+    private void closeInboxDialog() {
+        if (inboxDialog != null) { inboxDialog.dismiss(); inboxDialog = null; }
+    }
+
+    private void cancelScheduledListRefresh() {
+        if (pendingListRefresh != null) {
+            listUi.removeCallbacks(pendingListRefresh);
+            pendingListRefresh = null;
+        }
+    }
+
+    /** Refreshes the badges of the listed chats; a chat not yet listed reloads the list once. */
+    private void scheduleListRefresh() {
+        cancelScheduledListRefresh();
+        pendingListRefresh = () -> {
+            pendingListRefresh = null;
+            if (room != null || history == null || !connected || !resumed || isFinishing() || isDestroyed()) return;
+            if (!busy) gateway.rpc("session.active_list", fields(), this::applyStatuses);
+            scheduleListRefresh();
+        };
+        listUi.postDelayed(pendingListRefresh, 10_000L);
+    }
+
+    private void applyStatuses(JSONObject result) {
+        JSONArray active = result == null ? null : result.optJSONArray("sessions");
+        if (active == null || room != null || history == null || busy) return;
+        java.util.Map<String, String> statuses = new java.util.HashMap<>();
+        for (int i = 0; i < active.length(); i++) {
+            JSONObject entry = active.optJSONObject(i);
+            if (!text(entry, "id").isEmpty()) statuses.put(text(entry, "id"), text(entry, "status"));
+        }
+        java.util.Set<String> unlisted = new java.util.HashSet<>(statuses.keySet());
+        for (JSONObject row : allRows) {
+            String sid = text(row, "session_id");
+            unlisted.remove(sid);
+            String now = statuses.getOrDefault(sid, "idle");
+            try {
+                row.put("status", now);
+                row.put("running", "working".equals(now) || "waiting".equals(now) || "starting".equals(now));
+            } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+        }
+        applyFilters();
+        // Reload only for a chat that was not in the last answer either, so an unlisted one cannot loop.
+        if (!unlisted.isEmpty() && !unlisted.equals(seenUnlisted)) {
+            seenUnlisted = unlisted;
+            loadList();
+        }
+    }
+
+    static String formatRelativeTime(android.content.Context ctx, JSONObject row) {
+        long ms = parseRowTimestampMs(row);
+        if (ms <= 0) return "";
+        long diffSec = (System.currentTimeMillis() - ms) / 1000L;
+        if (diffSec < 0) diffSec = 0;
+        if (diffSec < 60) return ctx.getString(R.string.time_just_now);
+        if (diffSec < 3600) return (diffSec / 60) + "m";
+        if (diffSec < 86400) return (diffSec / 3600) + "h";
+        if (diffSec < 86400L * 7) return (diffSec / 86400) + "d";
+        return java.time.format.DateTimeFormatter.ofPattern("MM/dd")
+                .format(java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()));
+    }
+
+    private static long parseRowTimestampMs(JSONObject row) {
+        if (row == null) return 0;
+        for (String key : new String[]{"updated_at", "last_active_at", "last_message_at", "created_at", "started_at"}) {
+            if (!row.has(key) || row.isNull(key)) continue;
+            double num = row.optDouble(key, Double.NaN);
+            if (!Double.isNaN(num) && num > 0) {
+                return num > 1_000_000_000_000d ? (long)num : (long)(num * 1000d);
+            }
+            String iso = text(row, key);
+            if (!iso.isEmpty()) {
+                try { return java.time.Instant.parse(iso).toEpochMilli(); }
+                catch (RuntimeException ignored) {
+                    try { return java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli(); }
+                    catch (RuntimeException ignored2) {}
+                }
+            }
+        }
+        return 0;
+    }
+
+    private int badgeLabel(JSONObject row) {
+        if (row == null) return 0;
+        if ("waiting".equals(text(row, "status"))) return R.string.badge_waiting;
+        return row.optBoolean("running") ? R.string.badge_running : 0;
+    }
+
+    private void showSessionActions(JSONObject row) {
+        if (!connected || busy || gateway == null || row == null) return;
+        String sid = text(row, "session_id");
+        if (sid.isEmpty()) return;
+        boolean isPin = row.optBoolean("pinned");
+        String[] items = new String[] {
+                getString(R.string.action_rename),
+                getString(isPin ? R.string.action_unpin : R.string.action_pin),
+                getString(R.string.action_archive),
+                getString(R.string.action_delete)
+        };
+        closeInboxDialog();
+        inboxDialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(title(row))
+                .setItems(items, (d, which) -> {
+                    switch (which) {
+                        case 0 -> promptRenameSession(row);
+                        case 1 -> {
+                            pinSession(row, !isPin);
+                        }
+                        case 2 -> archiveSession(row);
+                        case 3 -> confirmDeleteSession(row);
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null).create();
+        inboxDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        inboxDialog.show();
+    }
+
+    /** A listed row carries no revision, so the first send learns it from the refusal. */
+    private void mutate(String sid, String operation, JSONObject payload, long generation, int failure,
+            Runnable applied) {
+        long started = android.os.SystemClock.uptimeMillis();
+        SessionMutation.run(gateway::rpc, this::lastGatewayErrorData, sid, operation, payload, 0, generation, result -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (result != null) {
+                applied.run();
+                return;
+            }
+            // A silent expiry leaves the change running on the gateway: reload rather than call it failed.
+            if (android.os.SystemClock.uptimeMillis() - started >= 29000 && lastGatewayError().isEmpty()) {
+                Toast.makeText(this, R.string.list_unconfirmed, Toast.LENGTH_LONG).show();
+                if (connected && room == null && history != null) loadList();
+                return;
+            }
+            Toast.makeText(this, withReason(failure), Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private void promptRenameSession(JSONObject row) {
+        String sid = text(row, "session_id");
+        if (sid.isEmpty() || !connected || gateway == null) return;
+        EditText input = new EditText(this);
+        input.setHint(R.string.rename_hint);
+        input.setSingleLine(true);
+        input.setText(text(row, "title").isEmpty() ? title(row) : text(row, "title"));
+        input.setSelection(input.length());
+        int pad = Math.round(16 * getResources().getDisplayMetrics().density);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(input);
+        closeInboxDialog();
+        inboxDialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.rename_title)
+                .setView(box)
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    String next = input.getText().toString().trim();
+                    if (next.isEmpty() || !connected || gateway == null) return;
+                    mutate(sid, "rename", fields("title", next), -1, R.string.rename_failed, () -> {
+                        updateListed(sid, "title", next);
+                        applyFilters(); // The new title may no longer match the search.
+                        Toast.makeText(this, R.string.rename_done, Toast.LENGTH_SHORT).show();
+                    });
+                })
+                .setNegativeButton(android.R.string.cancel, null).create();
+        inboxDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        inboxDialog.show();
+    }
+
+    private void updateListed(String sid, String key, Object value) {
+        for (JSONObject listed : allRows) {
+            if (!sid.equals(text(listed, "session_id"))) continue;
+            try { listed.put(key, value); }
+            catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+        }
+    }
+
+    private void removeListed(String sid) {
+        allRows.removeIf(listed -> sid.equals(text(listed, "session_id")));
+    }
+
+    private void pinSession(JSONObject row, boolean pinned) {
+        String sid = text(row, "session_id");
+        if (sid.isEmpty() || !connected || gateway == null) return;
+        mutate(sid, "sidebar", fields("pinned", pinned), -1, R.string.pin_failed, () -> {
+            updateListed(sid, "pinned", pinned);
+            applyFilters();
+        });
+    }
+
+    private void archiveSession(JSONObject row) {
+        String sid = text(row, "session_id");
+        if (sid.isEmpty() || !connected || gateway == null) return;
+        mutate(sid, "archive", fields("archived", true), -1, R.string.archive_failed, () -> {
+            removeListed(sid);
+            applyFilters();
+            Toast.makeText(this, R.string.archive_done, Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void confirmDeleteSession(JSONObject row) {
+        String sid = text(row, "session_id");
+        if (sid.isEmpty() || !connected || gateway == null) return;
+        closeInboxDialog();
+        inboxDialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.delete_confirm_title)
+                .setMessage(getString(R.string.delete_confirm_body, title(row)))
+                .setPositiveButton(R.string.action_delete, (d, w) -> {
+                    if (!connected || gateway == null) return;
+                    // Delete is also fenced on the generation; the first refusal carries both fences.
+                    mutate(sid, "delete", fields(), 0, R.string.delete_failed, () -> {
+                        removeListed(sid);
+                        sessionDrafts.remove(sid);
+                        applyFilters();
+                        Toast.makeText(this, R.string.delete_done, Toast.LENGTH_SHORT).show();
+                    });
+                })
+                .setNegativeButton(android.R.string.cancel, null).create();
+        inboxDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        inboxDialog.show();
     }
 
     private void setBusy(boolean active, int message) {
@@ -374,15 +684,23 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         history.setEnabled(!active && connected);
     }
 
+    /** The list stays on screen after a failure, so its badges keep polling and may ask for it again. */
+    private void listFailed() {
+        seenUnlisted = new java.util.HashSet<>();
+        setBusy(false, R.string.rpc_failed);
+        scheduleListRefresh();
+    }
+
     private void loadList() {
+        cancelScheduledListRefresh();
         setBusy(true, R.string.loading_list);
         // Don't keep a failed first read busy for a second RPC deadline.
-        gateway.rpc("session.list", fields("scope", "live", "limit", 80), live -> {
+        gateway.rpc("session.list", fields("scope", "live", "limit", 80, "picker", true), live -> {
             if (live == null || live.optJSONArray("sessions") == null) {
-                setBusy(false, R.string.rpc_failed);
+                listFailed();
                 return;
             }
-            gateway.rpc("session.list", fields("scope", "stored", "limit", 80), stored -> listed(live, stored));
+            gateway.rpc("session.list", fields("scope", "stored", "limit", 80, "picker", true), stored -> listed(live, stored));
         });
     }
 
@@ -400,17 +718,15 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     private void listed(JSONObject live, JSONObject stored) {
         if (live == null || stored == null || live.optJSONArray("sessions") == null || stored.optJSONArray("sessions") == null) {
-            setBusy(false, R.string.rpc_failed);
+            listFailed();
             return;
         }
         allRows = merge(live.optJSONArray("sessions"), stored.optJSONArray("sessions"));
-        visibleRows.clear();
         for (JSONObject row : allRows) {
             String sid = text(row, "session_id");
             String t = text(row, "title");
             if (!t.isEmpty()) app.rememberTitle(sid, t, false);
             else app.rememberTitle(sid, text(row, "preview"), true);
-            if (matchesProject(row)) visibleRows.add(row);
         }
         listAdapter = new BaseAdapter() {
             public int getCount() { return visibleRows.size(); }
@@ -419,21 +735,43 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             public View getView(int i, View recycled, ViewGroup parent) {
                 View v = recycled == null ? getLayoutInflater().inflate(R.layout.conversation, parent, false) : recycled;
                 JSONObject row = getItem(i);
+                String sid = text(row, "session_id");
                 boolean running = row.optBoolean("running");
+                boolean pinned = row.optBoolean("pinned");
+                int badgeRes = badgeLabel(row);
+                boolean urgent = badgeRes == R.string.badge_waiting;
                 TextView num = v.findViewById(R.id.slot_num);
                 View rail = v.findViewById(R.id.slot_rail);
                 View dot = v.findViewById(R.id.slot_dot);
                 if (num != null) {
                     num.setText(String.format(java.util.Locale.US, "%02d", i + 1));
-                    num.setTextColor(getColor(running ? R.color.bezel_ink : R.color.ink_secondary));
+                    num.setTextColor(getColor((running || urgent) ? R.color.bezel_ink : R.color.ink_secondary));
                 }
-                if (rail != null) rail.setBackgroundColor(getColor(running ? R.color.signal_vermilion : R.color.panel_header));
-                if (dot != null) dot.setBackgroundResource(running ? R.drawable.led_green : R.drawable.led_muted);
-                ((TextView)v.findViewById(R.id.name)).setText(title(row));
+                if (rail != null) rail.setBackgroundColor(getColor((running || urgent) ? R.color.signal_vermilion : R.color.panel_header));
+                if (dot != null) dot.setBackgroundResource(urgent ? R.drawable.led_signal : running ? R.drawable.led_green : R.drawable.led_muted);
+                ((TextView)v.findViewById(R.id.name)).setText((pinned ? "★ " : "") + title(row));
+                TextView updatedAt = v.findViewById(R.id.updated_at);
+                if (updatedAt != null) {
+                    String rel = formatRelativeTime(ChatActivity.this, row);
+                    updatedAt.setText(rel);
+                    updatedAt.setVisibility(rel.isEmpty() ? View.GONE : View.VISIBLE);
+                }
+                TextView badge = v.findViewById(R.id.state_badge);
+                if (badge != null) {
+                    if (badgeRes != 0) {
+                        badge.setText(badgeRes);
+                        badge.setVisibility(View.VISIBLE);
+                        badge.setTextColor(getColor(badgeRes == R.string.badge_running ? R.color.led_green : R.color.signal_vermilion_dark));
+                    } else {
+                        badge.setVisibility(View.GONE);
+                    }
+                }
+                View more = v.findViewById(R.id.row_more);
+                if (more != null) more.setOnClickListener(btn -> showSessionActions(row));
                 String subtitle = text(row, "last_reply");
                 if (subtitle.isEmpty()) subtitle = text(row, "source");
                 TextView preview = v.findViewById(R.id.preview);
-                preview.setText(running ? getString(R.string.active) : subtitle);
+                preview.setText(running ? getString(R.string.active) : ChatAlerts.cleanPreview(subtitle, 160));
                 preview.setTextColor(getColor(running ? R.color.signal_vermilion : R.color.ink_secondary));
                 TextView meta = v.findViewById(R.id.meta);
                 if (meta != null) {
@@ -452,7 +790,10 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             }
         };
         history.setAdapter(listAdapter);
-        setBusy(false, visibleRows.isEmpty() ? R.string.empty_list : 0);
+        setBusy(false, 0);
+        applyFilters();
+        if (target.isEmpty()) gateway.rpc("session.active_list", fields(), this::applyStatuses);
+        scheduleListRefresh();
         if (!target.isEmpty()) {
             for (JSONObject row : allRows) {
                 if (target.equals(text(row, "session_id"))) { openChat(row); return; }
@@ -528,6 +869,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     private void openChat(JSONObject row) {
         if (busy || !connected || room != null) return;
+        cancelScheduledListRefresh();
+        closeInboxDialog();
         setBusy(true, R.string.opening_chat);
         String id = text(row, "session_id");
         openingId = id;
@@ -546,7 +889,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 if (connected) loadList();
                 return;
             }
-            if (!Room.valid(snapshot, id)) { setBusy(false, R.string.rpc_failed); return; }
+            if (!Room.valid(snapshot, id)) { listFailed(); return; }
             busy = false;
             // Fanout can retire the subscription before the first reply creates a Room.
             if (gap) {
@@ -789,7 +1132,11 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     private void logout() {
+        cancelScheduledListRefresh();
+        closeInboxDialog();
         sessionDrafts.clear();
+        searchQuery = "";
+        activeFilter = FILTER_ALL;
         pendingShare = "";
         app.signOut();
         if (gateway != null) gateway.close();
@@ -815,6 +1162,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         app.receiverChanged = this::updateAlerts;
         if (signedIn) {
             if (!binding.equals(app.access.binding())) { finish(); return; }
+            if (room == null && history != null) scheduleListRefresh();
             notifications();
             if (room != null && room.attached()) viewing(room.id());
         }
@@ -822,6 +1170,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     @Override protected void onPause() {
         resumed = false;
+        cancelScheduledListRefresh();
         if (app != null) {
             app.visibleChat = null;
             app.receiverChanged = null;
@@ -903,6 +1252,8 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     @Override protected void onDestroy() {
+        cancelScheduledListRefresh();
+        closeInboxDialog();
         closeImage();
         if (gateway != null) gateway.close();
         super.onDestroy();
