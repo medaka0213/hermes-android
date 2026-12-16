@@ -70,3 +70,46 @@ jobs:
         run: cargo test --locked
       - name: Build release binary
         run: cargo build --release --locked
+
+  android:
+    # The same UI as an Android library (desktop/android). Building it catches code that compiles
+    # on the desktop only. The APK itself is packaged by hand (desktop/android/build-apk.sh).
+    name: Android library build (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install stable Rust for Android
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update --target aarch64-linux-android
+          rustup default stable
+          rustc -V
+      # Downloaded crates only: compiled Android dependencies would add another large entry to the
+      # 10 GB cache the other jobs share.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: cargo-registry-${{ runner.os }}-
+      # The runner image ships an NDK. API 28 is the app's minSdk.
+      - name: Build the Android library
+        run: |
+          bin="${ANDROID_NDK_LATEST_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android28-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo build --locked --target aarch64-linux-android -p hermes-android
+          ls -l target/aarch64-linux-android/debug/libhermes_android.so
