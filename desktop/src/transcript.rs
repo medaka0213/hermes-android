@@ -26,6 +26,9 @@ pub enum Role {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolCall {
+    /// The call id that pairs the invocation (in the assistant row's `tool_calls`) with its result
+    /// (the tool row's `tool_call_id`). Empty when the rows carry none.
+    pub id: String,
     pub name: String,
     pub args: String,
     pub output: String,
@@ -44,10 +47,29 @@ impl Work {
         self.calls.is_empty()
     }
 
-    /// Puts `earlier` (from an older page) in front of this work.
-    pub fn prepend(&mut self, mut earlier: Work) {
-        earlier.calls.append(&mut self.calls);
-        self.calls = earlier.calls;
+    /// Puts `earlier` (from an older page) in front of this work. A call whose invocation ended the
+    /// older page and whose result began this one becomes one call.
+    pub fn prepend(&mut self, earlier: Work) {
+        let mut calls = Vec::with_capacity(earlier.calls.len() + self.calls.len());
+        for call in earlier.calls {
+            match self.calls.iter_mut().find(|later| !call.id.is_empty() && later.id == call.id) {
+                Some(later) => later.complete(call),
+                None => calls.push(call),
+            }
+        }
+        calls.append(&mut self.calls);
+        self.calls = calls;
+    }
+
+    /// Adds a tool row's result to the call it answers, or as a call of its own.
+    fn add_result(&mut self, result: ToolCall) {
+        match self.calls.iter_mut().find(|call| !result.id.is_empty() && call.id == result.id) {
+            Some(call) => {
+                let invocation = std::mem::replace(call, result);
+                call.complete(invocation);
+            }
+            None => self.calls.push(result),
+        }
     }
 
     fn bytes(&self) -> usize {
@@ -131,20 +153,69 @@ fn body(row: &Value) -> String {
     }
 }
 
-fn tool_call(row: &Value) -> ToolCall {
-    let output = body(row);
-    let args = match row.get("args") {
+impl ToolCall {
+    /// Fills in from `other`, the same call seen from its other row, what this one lacks.
+    fn complete(&mut self, other: ToolCall) {
+        if self.name.is_empty() || self.name == "tool" {
+            self.name = other.name;
+        }
+        if self.args.is_empty() {
+            self.args = other.args;
+        }
+        if self.output.is_empty() && self.output_bytes == 0 {
+            self.output = other.output;
+            self.output_bytes = other.output_bytes;
+        }
+    }
+}
+
+/// Arguments as one line: an object as compact JSON, anything else as written.
+fn args_text(value: Option<&Value>) -> String {
+    let text = match value {
         Some(Value::Object(map)) if !map.is_empty() => Value::Object(map.clone()).to_string(),
+        // `function.arguments` is JSON in a string.
+        Some(Value::String(raw)) => match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Object(map)) if map.is_empty() => String::new(),
+            Ok(parsed @ Value::Object(_)) => parsed.to_string(),
+            _ => raw.trim().to_string(),
+        },
         _ => String::new(),
     };
+    truncate(&text, ARGS_KEEP_BYTES).to_string()
+}
+
+/// A tool row: the result of one call.
+fn tool_call(row: &Value) -> ToolCall {
+    let output = body(row);
+    let args = [args_text(row.get("args")), args_text(row.get("arguments"))].into_iter().find(|a| !a.is_empty());
     // Stored rows name the tool in `name`; imported and older rows in `tool_name` (as Android reads them).
     let name = [text(row, "name"), text(row, "tool_name")].into_iter().find(|n| !n.is_empty());
     ToolCall {
+        id: text(row, "tool_call_id"),
         name: name.unwrap_or_else(|| "tool".into()),
-        args: truncate(&args, ARGS_KEEP_BYTES).to_string(),
+        args: args.unwrap_or_default(),
         output_bytes: output.len(),
         output: truncate(&output, OUTPUT_KEEP_BYTES).to_string(),
     }
+}
+
+/// The calls a row made (`tool_calls`, as Android's `TurnWork.addToolCalls` reads them): names and
+/// arguments, whose results come in the tool rows after it.
+fn invocations(row: &Value) -> Vec<ToolCall> {
+    let Some(calls) = row.get("tool_calls").and_then(Value::as_array) else { return Vec::new() };
+    calls
+        .iter()
+        .filter_map(|call| {
+            let function = call.get("function");
+            let name = function.map_or_else(|| text(call, "name"), |f| text(f, "name"));
+            (!name.is_empty()).then(|| ToolCall {
+                id: text(call, "id"),
+                name,
+                args: args_text(function.and_then(|f| f.get("arguments")).or_else(|| call.get("arguments"))),
+                ..ToolCall::default()
+            })
+        })
+        .collect()
 }
 
 /// A key for a row with no `row_id` (not expected from a stored read, but never collide with one).
@@ -172,9 +243,11 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
             continue;
         }
         if role == "tool" {
-            pending.calls.push(tool_call(row));
+            pending.add_result(tool_call(row));
             continue;
         }
+        // Calls run after the row that made them: their work belongs to the next reply.
+        let made = invocations(row);
         let key = row.get("row_id").and_then(Value::as_i64);
         if text(row, "row_kind") == "compaction" {
             let n = row.get("compacted_messages").and_then(Value::as_u64);
@@ -190,6 +263,7 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
         }
         let body = body(row);
         if body.trim().is_empty() {
+            pending.calls.extend(made);
             continue;
         }
         let alert = if role == "error" || kind == "error" {
@@ -216,6 +290,7 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
         };
         let key = key.unwrap_or_else(|| fallback_key(&role, &body, index));
         out.push(Entry { key, role: role_kind, text: body, work });
+        pending.calls.extend(made);
     }
     (out, pending)
 }
@@ -361,6 +436,60 @@ mod tests {
     fn sessions_without_an_id_are_dropped() {
         let rows = sessions(&json!({"sessions": [{"id": "a", "title": "t", "message_count": 3}, {"title": "no id"}]}));
         assert_eq!(rows, Some(vec![SessionRow { id: "a".into(), title: "t".into(), preview: String::new(), messages: 3 }]));
+    }
+
+    fn invocation(id: &str, name: &str, args: &str) -> Value {
+        json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})
+    }
+
+    #[test]
+    fn arguments_come_from_the_call_that_made_them() {
+        let rows = vec![
+            json!({"role": "user", "content": "go", "row_id": 1}),
+            json!({"role": "assistant", "content": "", "row_id": 2, "tool_calls": [
+                invocation("c1", "terminal", r#"{"command": "cargo test"}"#),
+                invocation("c2", "read_file", r#"{"path": "src/a.rs"}"#),
+            ]}),
+            json!({"role": "tool", "tool_call_id": "c1", "tool_name": "terminal", "content": "ok", "row_id": 3}),
+            json!({"role": "tool", "tool_call_id": "c2", "tool_name": "read_file", "content": "fn a() {}", "row_id": 4}),
+            json!({"role": "assistant", "content": "done", "row_id": 5}),
+        ];
+        let (entries, trailing) = entries(&rows);
+        assert!(trailing.is_empty());
+        let calls = &entries[1].work.as_ref().unwrap().calls;
+        assert_eq!(calls.len(), 2, "one call per invocation, not one per row");
+        assert_eq!((calls[0].name.as_str(), calls[0].args.as_str(), calls[0].output.as_str()), ("terminal", r#"{"command":"cargo test"}"#, "ok"));
+        assert_eq!((calls[1].name.as_str(), calls[1].args.as_str(), calls[1].output.as_str()), ("read_file", r#"{"path":"src/a.rs"}"#, "fn a() {}"));
+    }
+
+    #[test]
+    fn a_call_split_across_pages_becomes_one() {
+        // The older page ends with the invocation; the newer one begins with its result.
+        let (_, older_trailing) = entries(&[
+            json!({"role": "user", "content": "go", "row_id": 1}),
+            json!({"role": "assistant", "content": "", "row_id": 2, "tool_calls": [invocation("c1", "patch", "not json")]}),
+        ]);
+        let (newer, _) = entries(&[
+            json!({"role": "tool", "tool_call_id": "c1", "content": "applied", "row_id": 3}),
+            json!({"role": "assistant", "content": "done", "row_id": 4}),
+        ]);
+        let mut work = newer[0].work.clone().unwrap();
+        work.prepend(older_trailing);
+        assert_eq!(work.calls.len(), 1);
+        assert_eq!((work.calls[0].name.as_str(), work.calls[0].args.as_str(), work.calls[0].output.as_str()), ("patch", "not json", "applied"));
+    }
+
+    #[test]
+    fn a_reply_with_calls_keeps_its_text_and_passes_the_calls_on() {
+        let rows = vec![
+            json!({"role": "assistant", "content": "Let me look.", "row_id": 1, "tool_calls": [invocation("c1", "terminal", "{}")]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "out", "row_id": 2}),
+        ];
+        let (entries, trailing) = entries(&rows);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].work, None);
+        assert_eq!(trailing.calls.len(), 1);
+        assert_eq!((trailing.calls[0].name.as_str(), trailing.calls[0].args.as_str()), ("terminal", ""));
     }
 
     #[test]

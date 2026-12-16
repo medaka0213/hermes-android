@@ -138,6 +138,7 @@ pub enum Msg {
     SignIn,
     Reconnect,
     Select(String),
+    ReloadList,
     LoadOlder,
     Scrolled(scrollable::Viewport),
     Measured(i64, Size),
@@ -294,6 +295,16 @@ impl App {
         self.call("session.transcript", params, Decode::Transcript, purpose)
     }
 
+    fn read_list(&mut self) {
+        // One list read at a time: a click while one is on its way adds nothing.
+        if self.calls.values().any(|c| matches!(c, Call::Sessions)) {
+            return;
+        }
+        self.list_error = None;
+        // `scope` defaults to the conversations running now; the saved ones are what a reader opens.
+        self.call("session.list", json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::Sessions);
+    }
+
     /// Reads the newest page of `session` for the current selection.
     fn read_latest(&mut self, session: &str, fetch: Fetch) -> bool {
         let call = Call::Latest {
@@ -338,6 +349,7 @@ impl App {
             }
             Msg::Gateway(event) => return self.on_gateway(event),
             Msg::Select(id) => return self.select(id),
+            Msg::ReloadList => self.read_list(),
             Msg::LoadOlder => self.load_older(transcript::MANUAL_TOOL_SKIPS),
             Msg::Scrolled(viewport) => {
                 // Anchored to the bottom, the scrollable's own offset counts from the bottom edge.
@@ -387,9 +399,7 @@ impl App {
                 ));
                 self.gateway = Some(handle);
                 self.phase = Phase::Online;
-                self.list_error = None;
-                // `scope` defaults to the conversations running now; the saved ones are what a reader opens.
-                self.call("session.list", json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::Sessions);
+                self.read_list();
                 if let Some(id) = self.selected.clone() {
                     // Back after a drop: read the newest page again. A conversation whose first read
                     // never arrived is opened afresh, so the error left from the drop goes.
@@ -448,10 +458,9 @@ impl App {
                 }
                 // A page of tool traces is not an empty conversation: read on, a bounded number of times.
                 if page.entries.is_empty() && skips > 0 && page.next_cursor.is_some() {
-                    let mut earlier = page.trailing.clone();
-                    earlier.calls.append(&mut carry.calls);
+                    carry.prepend(page.trailing.clone());
                     let cursor = page.next_cursor.clone();
-                    let call = Call::Latest { session: session.clone(), visit, skips: skips - 1, carry: earlier, fetch };
+                    let call = Call::Latest { session: session.clone(), visit, skips: skips - 1, carry, fetch };
                     self.read_page(&session, cursor.as_deref(), call);
                     return Task::none();
                 }
@@ -469,16 +478,17 @@ impl App {
             (Call::Latest { fetch, .. }, Reply::Failed(reason)) => return self.open_failed(fetch, reason),
             (Call::Older { session, skips, mut carry, .. }, Reply::Transcript(page)) => {
                 if page.reset {
-                    // The rows under the cursor changed shape; start again from the newest page.
-                    self.older_pending = false;
+                    // The rows under the cursor changed shape; start again from the newest page. Until
+                    // that read lands, asking for earlier messages tries it again.
                     if let Some(t) = &mut self.thread {
                         t.cursor = None;
+                        t.cursor_lost = true;
                     }
-                    self.read_latest(&session, Fetch::Reset);
+                    self.older_pending = self.read_latest(&session, Fetch::Reset);
                     return Task::none();
                 }
-                let mut earlier = page.trailing.clone();
-                earlier.calls.append(&mut carry.calls);
+                carry.prepend(page.trailing.clone());
+                let earlier = carry;
                 if page.entries.is_empty() && skips > 0 && page.next_cursor.is_some() {
                     let cursor = page.next_cursor.clone();
                     let call = Call::Older { session: session.clone(), epoch: self.thread_epoch, skips: skips - 1, carry: earlier };
@@ -495,7 +505,11 @@ impl App {
     }
 
     /// A newest-page read failed. Only a first read shows it: rows already shown stay as they are.
+    /// A failed reset leaves the cursor lost, so the earlier-messages control tries it again.
     fn open_failed(&mut self, fetch: Fetch, reason: String) -> Task<Msg> {
+        if fetch == Fetch::Reset {
+            self.older_pending = false;
+        }
         if fetch != Fetch::Open {
             return Task::none();
         }
@@ -588,7 +602,7 @@ impl App {
         }
         if !merged {
             let (title, heights) = self.thread.take().map(|t| (t.title, t.heights)).unwrap_or_default();
-            self.thread = Some(Thread { session_id: session, title, entries, cursor, heights, loaded: true });
+            self.thread = Some(Thread { session_id: session, title, entries, cursor, heights, loaded: true, cursor_lost: false });
             self.thread_epoch += 1;
             self.older_pending = false;
         }
@@ -658,6 +672,11 @@ impl App {
             return;
         }
         let Some(thread) = &self.thread else { return };
+        if thread.cursor_lost {
+            let session = thread.session_id.clone();
+            self.older_pending = self.read_latest(&session, Fetch::Reset);
+            return;
+        }
         let Some(cursor) = thread.cursor.clone() else { return };
         let session = thread.session_id.clone();
         let call = Call::Older { session: session.clone(), epoch: self.thread_epoch, skips, carry: Work::default() };
@@ -831,6 +850,10 @@ impl App {
         }
         if let Some(error) = &self.list_error {
             list = list.push(text(error.as_str()).size(12).style(text::danger));
+            // Connected, so the reconnect button is not there: ask for the list again here.
+            if self.gateway.is_some() {
+                list = list.push(button(text("一覧を読み直す").size(12)).on_press(Msg::ReloadList).padding([4, 10]));
+            }
         }
         let footer: Element<'_, Msg> = match (&self.recorder.csv_error, &self.last_record) {
             (Some(error), _) => text(error.as_str()).size(11).style(text::danger).into(),
@@ -863,7 +886,7 @@ impl App {
             // Only tool traces so far: what was said is further back, behind the cursor.
             let body: Element<'_, Msg> = if self.opening || self.older_pending {
                 text("読み込み中…").style(text::secondary).into()
-            } else if thread.cursor.is_some() {
+            } else if thread.has_older() {
                 column![
                     text("最近の記録はツールの実行だけです").style(text::secondary),
                     button(text("以前のメッセージを表示").size(13)).style(button::text).on_press(Msg::LoadOlder),
@@ -878,7 +901,7 @@ impl App {
         }
         let (first, end, above, below) = visible_range(thread, &self.window);
         let mut items = Column::new().width(Fill);
-        if thread.cursor.is_some() {
+        if thread.has_older() {
             let label = if self.older_pending { "読み込み中…" } else { "以前のメッセージを表示" };
             items = items.push(
                 container(button(text(label).size(13)).style(button::text).on_press_maybe((!self.older_pending).then_some(Msg::LoadOlder)))
@@ -967,8 +990,9 @@ impl App {
 
 /// The newest page's rows, with tools that ran after the last reply (a turn with no answer yet) as a
 /// row of their own at the end. `carry` is work from newer tool-only pages read past.
-fn with_trailing(mut entries: Vec<Entry>, mut trailing: Work, carry: Work) -> Vec<Entry> {
-    trailing.calls.extend(carry.calls);
+fn with_trailing(mut entries: Vec<Entry>, trailing: Work, mut carry: Work) -> Vec<Entry> {
+    carry.prepend(trailing);
+    let trailing = carry;
     if !trailing.is_empty() {
         // Always last, so one key serves; it is never a stored row's (see `transcript::synthetic`).
         entries.push(Entry { key: i64::MIN, role: Role::Assistant, text: String::new(), work: Some(trailing) });
@@ -1257,6 +1281,47 @@ mod tests {
         assert_eq!(app.recorder.records.len(), 1);
         assert!(!app.recorder.records[0].ok);
         assert_eq!(app.bench.as_ref().unwrap().done, 1);
+    }
+
+    #[test]
+    fn earlier_messages_stay_reachable_when_the_read_after_a_reset_fails() {
+        let mut app = showing(1..=10, Some("older"));
+        let (handle, _sent) = Handle::detached();
+        app.gateway = Some(handle);
+        app.calls.insert(100, Call::Older { session: "s".into(), epoch: app.thread_epoch, skips: 0, carry: Work::default() });
+        let mut reset = page("s", Vec::new(), None);
+        reset.reset = true;
+        reply(&mut app, 100, Reply::Transcript(reset));
+        assert!(app.older_pending, "the newest page is being read again");
+        let id = *app.calls.keys().next().unwrap();
+        reply(&mut app, id, Reply::Failed("Gateway が時間内に応答しませんでした".into()));
+        assert!(!app.older_pending);
+        assert!(app.thread.as_ref().unwrap().has_older(), "the earlier-messages control stays");
+        // Asking for earlier messages tries the reset read again, and its page puts a cursor back.
+        let _ = app.update(Msg::LoadOlder);
+        let (&id, call) = app.calls.iter().next().unwrap();
+        assert!(matches!(call, Call::Latest { fetch: Fetch::Reset, .. }));
+        reply(&mut app, id, Reply::Transcript(page("s", rows(5..=10), Some("fresh"))));
+        let t = app.thread.as_ref().unwrap();
+        assert!(!t.cursor_lost);
+        assert_eq!(t.cursor.as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn a_list_that_failed_can_be_read_again_while_connected() {
+        let (mut app, _) = App::new(Options::default(), Instant::now());
+        let (handle, _sent) = Handle::detached();
+        let _ = app.on_gateway(Event::Connected(handle));
+        let (&id, _) = app.calls.iter().next().unwrap();
+        reply(&mut app, id, Reply::Failed("Gateway が時間内に応答しませんでした".into()));
+        assert!(app.list_error.is_some() && app.calls.is_empty());
+        let _ = app.update(Msg::ReloadList);
+        let _ = app.update(Msg::ReloadList);
+        assert_eq!(app.calls.len(), 1, "one list read at a time");
+        assert!(app.list_error.is_none());
+        let id = *app.calls.keys().next().unwrap();
+        reply(&mut app, id, Reply::Sessions(vec![SessionRow { id: "s".into(), title: "t".into(), preview: String::new(), messages: 1 }]));
+        assert_eq!(app.sessions.len(), 1);
     }
 
     #[test]

@@ -18,6 +18,16 @@ pub struct Thread {
     /// A page has been applied. A thread that is still a placeholder for its first read is not
     /// an empty conversation, and is never kept.
     pub loaded: bool,
+    /// The server dropped the older-page cursor: earlier messages are reached again by reading
+    /// from the newest page, until that read succeeds.
+    pub cursor_lost: bool,
+}
+
+impl Thread {
+    /// Earlier messages can still be read.
+    pub fn has_older(&self) -> bool {
+        self.cursor.is_some() || self.cursor_lost
+    }
 }
 
 impl Thread {
