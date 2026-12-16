@@ -25,6 +25,18 @@ use winit::monitor::MonitorHandle;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// PATCH (hermes-android): the surface of a window, if it has one now. Always on other
+/// platforms; on Android only while the app is resumed.
+#[cfg(not(target_os = "android"))]
+pub fn surface_mut<S>(surface: &mut S) -> Option<&mut S> {
+    Some(surface)
+}
+
+#[cfg(target_os = "android")]
+pub fn surface_mut<S>(surface: &mut Option<S>) -> Option<&mut S> {
+    surface.as_mut()
+}
+
 pub struct WindowManager<P, C>
 where
     P: Program,
@@ -65,6 +77,9 @@ where
             surface_size.width,
             surface_size.height,
         );
+        // PATCH (hermes-android): windows are made while resumed, so there is a surface.
+        #[cfg(target_os = "android")]
+        let surface = Some(surface);
         let renderer = compositor.create_renderer();
 
         let _ = self.aliases.insert(window.id(), id);
@@ -167,7 +182,12 @@ where
     pub state: State<P>,
     pub exit_on_close_request: bool,
     pub mouse_interaction: mouse::Interaction,
+    #[cfg(not(target_os = "android"))]
     pub surface: C::Surface,
+    // PATCH (hermes-android): none while the app is in the background. winit asks for every
+    // surface to be dropped before `suspended` returns, as the native window goes with it.
+    #[cfg(target_os = "android")]
+    pub surface: Option<C::Surface>,
     pub surface_version: u64,
     pub renderer: P::Renderer,
     pub redraw_at: Option<Instant>,

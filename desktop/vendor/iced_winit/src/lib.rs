@@ -835,11 +835,18 @@ async fn run_instance<P>(
                         );
                         actions += 1;
                     }
+                    // PATCH (hermes-android): the native window goes once `suspended` returns, and
+                    // this runs before it does: the surfaces drawing to it are dropped here.
                     #[cfg(target_os = "android")]
                     event::Event::Suspended => {
                         suspended = true;
+
+                        for (_id, window) in window_manager.iter_mut() {
+                            window.surface = None;
+                        }
                     }
-                    // PATCH (hermes-android): the surfaces drew to a native window that is gone.
+                    // PATCH (hermes-android): back with a new native window, each window gets a
+                    // surface for it.
                     #[cfg(target_os = "android")]
                     event::Event::Resumed => {
                         if suspended {
@@ -849,11 +856,11 @@ async fn run_instance<P>(
                                 for (_id, window) in window_manager.iter_mut() {
                                     let size = window.state.physical_size();
 
-                                    window.surface = compositor.create_surface(
+                                    window.surface = Some(compositor.create_surface(
                                         window.raw.clone(),
                                         size.width,
                                         size.height,
-                                    );
+                                    ));
                                     window.raw.request_redraw();
                                 }
                             }
@@ -903,11 +910,16 @@ async fn run_instance<P>(
                             );
                             layout_span.finish();
 
-                            current_compositor.configure_surface(
-                                &mut window.surface,
-                                physical_size.width,
-                                physical_size.height,
-                            );
+                            // PATCH (hermes-android): through `surface_mut`.
+                            if let Some(surface) =
+                                window::surface_mut(&mut window.surface)
+                            {
+                                current_compositor.configure_surface(
+                                    surface,
+                                    physical_size.width,
+                                    physical_size.height,
+                                );
+                            }
 
                             window.surface_version =
                                 window.state.surface_version();
@@ -1079,10 +1091,17 @@ async fn run_instance<P>(
 
                         window.draw_preedit();
 
+                        // PATCH (hermes-android): through `surface_mut`.
+                        let Some(surface) =
+                            window::surface_mut(&mut window.surface)
+                        else {
+                            continue;
+                        };
+
                         let present_span = debug::present(id);
                         match current_compositor.present(
                             &mut window.renderer,
-                            &mut window.surface,
+                            surface,
                             window.state.viewport(),
                             window.state.background_color(),
                             || window.raw.pre_present_notify(),
@@ -1104,15 +1123,21 @@ async fn run_instance<P>(
                                         window.state.physical_size();
 
                                     if error == compositor::SurfaceError::Lost {
-                                        window.surface = current_compositor
+                                        let surface = current_compositor
                                             .create_surface(
                                                 window.raw.clone(),
                                                 physical_size.width,
                                                 physical_size.height,
                                             );
-                                    } else {
+                                        // PATCH (hermes-android): an `Option` there.
+                                        #[cfg(target_os = "android")]
+                                        let surface = Some(surface);
+                                        window.surface = surface;
+                                    } else if let Some(surface) =
+                                        window::surface_mut(&mut window.surface)
+                                    {
                                         current_compositor.configure_surface(
-                                            &mut window.surface,
+                                            surface,
                                             physical_size.width,
                                             physical_size.height,
                                         );
@@ -1206,11 +1231,30 @@ async fn run_instance<P>(
                                 &mut system_theme,
                             );
                         } else {
+                            #[cfg(target_os = "android")]
+                            let modifiers = window.state.modifiers();
+
                             window.state.update(
                                 &program,
                                 &window.raw,
                                 &window_event,
                             );
+
+                            // PATCH (hermes-android): a modifier key changed the modifiers
+                            // (see `State::update`); say so before the key itself.
+                            #[cfg(target_os = "android")]
+                            if window.state.modifiers() != modifiers {
+                                events.push((
+                                    id,
+                                    core::Event::Keyboard(
+                                        core::keyboard::Event::ModifiersChanged(
+                                            conversion::modifiers(
+                                                window.state.modifiers(),
+                                            ),
+                                        ),
+                                    ),
+                                ));
+                            }
 
                             if let Some(event) = conversion::window_event(
                                 window_event,

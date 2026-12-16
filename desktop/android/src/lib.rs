@@ -8,10 +8,11 @@
 
 #![cfg(target_os = "android")]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use hermes_desktop::cli::{self, Cli};
@@ -38,7 +39,7 @@ fn android_main(app: AndroidApp) {
             .with_filter(android_logger::FilterBuilder::new().parse("warn,hermes_android=info").build()),
     );
     std::panic::set_hook(Box::new(|info| log::error!("{info}")));
-    forward_output();
+    let output = forward_output();
     load_fonts();
     let files = app.internal_data_path();
     let opts = options(files.as_deref());
@@ -46,6 +47,10 @@ fn android_main(app: AndroidApp) {
     iced_winit::android::set_app(app);
     if let Err(error) = hermes_desktop::run(opts, started, (412.0, 892.0)) {
         log::error!("{error}");
+    }
+    // The last lines (a benchmark's summary) may still be in the pipe.
+    if let Some(output) = output {
+        finish_output(output);
     }
     // winit makes one event loop per process: a later start of the activity needs a fresh one.
     std::process::exit(0);
@@ -113,23 +118,46 @@ fn load_fonts() {
     db.set_monospace_family("Droid Sans Mono");
 }
 
-/// Sends what the client prints (stdout and stderr) to logcat, a line at a time.
-fn forward_output() {
+/// Sends what the client prints (stdout and stderr) to logcat, a line at a time, on a thread that
+/// ends when the pipe's write ends are all closed (see [`finish_output`]).
+fn forward_output() -> Option<JoinHandle<()>> {
     let mut fds = [0; 2];
     // SAFETY: `pipe` fills `fds` with two new descriptors or fails without touching anything.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return;
+        return None;
     }
-    // SAFETY: both targets are open descriptors of this process; afterwards they write to the pipe.
+    // SAFETY: both targets are open descriptors of this process; afterwards they write to the
+    // pipe, and the write end's own descriptor is no longer needed.
     unsafe {
         libc::dup2(fds[1], libc::STDOUT_FILENO);
         libc::dup2(fds[1], libc::STDERR_FILENO);
+        libc::close(fds[1]);
     }
     // SAFETY: the read end was just made and nothing else owns it.
     let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-    let _ = std::thread::Builder::new().name("stdout".into()).spawn(move || {
-        for line in BufReader::new(reader).lines().map_while(Result::ok) {
-            log::info!("{line}");
+    std::thread::Builder::new()
+        .name("stdout".into())
+        .spawn(move || {
+            for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                log::info!("{line}");
+            }
+        })
+        .ok()
+}
+
+/// Lets the forwarding thread read the pipe to its end: points stdout and stderr elsewhere, which
+/// closes the pipe's last write ends, and waits for the thread.
+fn finish_output(output: JoinHandle<()>) {
+    let _ = std::io::stdout().flush();
+    // SAFETY: opens a descriptor of this process's own and points 1 and 2 at it.
+    unsafe {
+        let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+        if null < 0 {
+            return;
         }
-    });
+        libc::dup2(null, libc::STDOUT_FILENO);
+        libc::dup2(null, libc::STDERR_FILENO);
+        libc::close(null);
+    }
+    let _ = output.join();
 }

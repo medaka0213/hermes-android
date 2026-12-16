@@ -213,16 +213,29 @@ pub struct App {
     insets_until: Option<Instant>,
     /// How far the list is scrolled, to put it back after a narrow window showed a conversation.
     list_offset: f32,
+    /// The list's viewport and content sizes when it last reported, to tell a move by the reader
+    /// from one that only follows a new size.
+    list_sizes: Option<(Size, Size)>,
+}
+
+/// Where the list's scroller is, and the sizes that bound it.
+#[derive(Debug, Clone, Copy)]
+pub struct ListView {
+    offset: f32,
+    bounds: Size,
+    content: Size,
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
     Resized(Size),
+    /// The window's scale changed; its logical size is asked for again.
+    Rescaled(window::Id),
     Back,
     Touch(touch::Event),
     FlingFrame(Instant),
     Insets(Instant),
-    ListScrolled(f32),
+    ListScrolled(ListView),
     /// A release on a touch row: acted on only if the touch did not drag.
     Tap(Box<Msg>),
     Gateway(Event),
@@ -252,10 +265,12 @@ fn list_id() -> iced::widget::Id {
 }
 
 /// Window sizes, Back, and touches, whoever else handled them.
-fn platform_event(event: iced::Event, status: iced::event::Status, _window: window::Id) -> Option<Msg> {
+fn platform_event(event: iced::Event, status: iced::event::Status, window: window::Id) -> Option<Msg> {
     use keyboard::key::Named;
     match event {
         iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => Some(Msg::Resized(size)),
+        // A new scale with the same pixels is a new logical size, and no `Resized` may follow.
+        iced::Event::Window(window::Event::Rescaled(_)) => Some(Msg::Rescaled(window)),
         iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), .. })
             if status == iced::event::Status::Ignored && matches!(named, Named::Escape | Named::BrowserBack | Named::GoBack) =>
         {
@@ -307,6 +322,7 @@ impl App {
             insets: Insets::default(),
             insets_until: None,
             list_offset: 0.0,
+            list_sizes: None,
             opts,
         };
         app.watch_insets();
@@ -495,7 +511,8 @@ impl App {
                     return;
                 }
                 let Some(g) = self.gesture.take() else { return };
-                self.dragged = g.moved >= TOUCH_SLOP;
+                // Where it lifted counts too: the moves in between may come in one batch with it.
+                self.dragged = g.moved.max(position.distance(g.start)) >= TOUCH_SLOP;
                 // Sideways (a code block or a table scrolled across) does not flick up or down.
                 let travel = position - g.start;
                 if !self.dragged || travel.x.abs() > travel.y.abs() {
@@ -599,6 +616,7 @@ impl App {
                 self.watch_insets();
                 return self.restore(self.reappearing(was_narrow));
             }
+            Msg::Rescaled(id) => return window::size(id).map(Msg::Resized),
             Msg::Back => return self.back(),
             Msg::Touch(event) => {
                 if matches!(event, touch::Event::FingerPressed { .. }) {
@@ -607,7 +625,16 @@ impl App {
                 self.on_touch(event);
             }
             Msg::FlingFrame(now) => return self.fling_frame(now),
-            Msg::ListScrolled(offset) => self.list_offset = offset,
+            Msg::ListScrolled(view) => {
+                // A new size (the window turning, before the narrow layout hides the list, or a
+                // new list) can only clamp the offset: where the reader left it stays the place
+                // to return to.
+                let sizes = (view.bounds, view.content);
+                if self.list_sizes.is_none_or(|known| known == sizes) {
+                    self.list_offset = view.offset;
+                }
+                self.list_sizes = Some(sizes);
+            }
             Msg::Insets(now) => {
                 let was_narrow = self.narrow();
                 self.read_insets();
@@ -1124,6 +1151,27 @@ impl App {
         Padding::from([v, h])
     }
 
+    /// A command button. By touch it is finger sized and, like [`Self::tappable`], acts only on a
+    /// tap: a finger that lands beside it and slides onto it does not press it.
+    fn action<'a>(&self, label: impl Into<Element<'a, Msg>>, msg: Msg, desktop: [u16; 2]) -> Element<'a, Msg> {
+        if self.opts.touch {
+            let filled = |theme: &iced::Theme| {
+                let pair = theme.extended_palette().primary.base;
+                container::Style {
+                    background: Some(pair.color.into()),
+                    text_color: Some(pair.text),
+                    border: iced::border::rounded(2),
+                    ..container::Style::default()
+                }
+            };
+            mouse_area(container(label).padding(self.target(desktop, [12, 20])).style(filled))
+                .on_release(Msg::Tap(Box::new(msg)))
+                .into()
+        } else {
+            button(label).on_press(msg).padding(self.target(desktop, desktop)).into()
+        }
+    }
+
     /// A row or toggle the reader taps. On desktop a button; by touch an area that lets a drag
     /// that starts on it scroll the list it is in, and acts only on a tap.
     fn tappable<'a>(&self, content: impl Into<Element<'a, Msg>>, msg: Msg, selected: bool, width: Length, padding: Padding) -> Element<'a, Msg> {
@@ -1147,7 +1195,7 @@ impl App {
             text_input("https://hermes.example.com", &self.url_input).on_input(Msg::UrlChanged).padding(8),
             text_input("ユーザー名", &self.user_input).on_input(Msg::UserChanged).padding(8),
             text_input("パスワード", &self.password_input).on_input(Msg::PasswordChanged).on_submit(Msg::SignIn).secure(true).padding(8),
-            button(text("サインイン")).on_press(Msg::SignIn).padding([8, 16]),
+            self.action(text("サインイン"), Msg::SignIn, [8, 16]),
         ]
         .spacing(12)
         .max_width(420);
@@ -1168,7 +1216,7 @@ impl App {
             Phase::Connecting => text("接続しています…").size(12).style(text::secondary).into(),
             Phase::Offline(reason) => column![
                 text(reason.as_str()).size(12).style(text::danger),
-                button(text("再接続").size(12)).on_press(Msg::Reconnect).padding([4, 10]),
+                self.action(text("再接続").size(12), Msg::Reconnect, [4, 10]),
             ]
             .spacing(6)
             .into(),
@@ -1190,7 +1238,7 @@ impl App {
             list = list.push(text(error.as_str()).size(12).style(text::danger));
             // Connected, so the reconnect button is not there: ask for the list again here.
             if self.gateway.is_some() {
-                list = list.push(button(text("一覧を読み直す").size(12)).on_press(Msg::ReloadList).padding([4, 10]));
+                list = list.push(self.action(text("一覧を読み直す").size(12), Msg::ReloadList, [4, 10]));
             }
         }
         let footer: Element<'_, Msg> = match (&self.recorder.csv_error, &self.last_record) {
@@ -1207,7 +1255,9 @@ impl App {
             (None, None) => space::horizontal().into(),
         };
         let width = if self.narrow() { Length::Fill } else { Length::Fixed(SIDEBAR_WIDTH) };
-        let list = scrollable(list).id(list_id()).height(Fill).on_scroll(|v| Msg::ListScrolled(v.absolute_offset().y));
+        let list = scrollable(list).id(list_id()).height(Fill).on_scroll(|v| {
+            Msg::ListScrolled(ListView { offset: v.absolute_offset().y, bounds: v.bounds().size(), content: v.content_bounds().size() })
+        });
         container(column![status, list, footer].spacing(8).padding(10))
             .width(width)
             .height(Fill)
@@ -1822,6 +1872,21 @@ mod tests {
     }
 
     #[test]
+    fn the_list_keeps_the_readers_offset_when_a_new_size_clamps_it() {
+        let mut app = showing(1..=3, None);
+        let view = |offset, height| ListView { offset, bounds: Size::new(300.0, height), content: Size::new(300.0, 2000.0) };
+        let _ = app.update(Msg::ListScrolled(view(0.0, 400.0)));
+        let _ = app.update(Msg::ListScrolled(view(1500.0, 400.0)));
+        assert_eq!(app.list_offset, 1500.0);
+        // Laid out taller for a moment (turned upright): the offset it reports is clamped.
+        let _ = app.update(Msg::ListScrolled(view(1100.0, 900.0)));
+        assert_eq!(app.list_offset, 1500.0);
+        // The reader scrolling at that size counts again.
+        let _ = app.update(Msg::ListScrolled(view(1000.0, 900.0)));
+        assert_eq!(app.list_offset, 1000.0);
+    }
+
+    #[test]
     fn signing_out_puts_the_list_in_front() {
         let mut app = showing(1..=3, None);
         app.pane = Pane::Thread;
@@ -1854,6 +1919,13 @@ mod tests {
         finger(&mut app, lifted, 100.0, 300.0);
         let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
         assert_eq!(app.pane, Pane::List);
+
+        // Landing beside a control and lifting on it, with no move in between, is not a tap.
+        app.pane = Pane::Thread;
+        finger(&mut app, pressed, 100.0, 300.0);
+        finger(&mut app, lifted, 100.0, 380.0);
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        assert_eq!(app.pane, Pane::Thread);
     }
 
     #[test]

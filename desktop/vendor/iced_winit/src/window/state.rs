@@ -20,10 +20,37 @@ where
     surface_version: u64,
     cursor_position: Option<winit::dpi::PhysicalPosition<f64>>,
     modifiers: winit::keyboard::ModifiersState,
+    // PATCH (hermes-android): the modifier keys held, one bit each (see `modifier_bit`).
+    #[cfg(target_os = "android")]
+    modifier_keys: u8,
     theme: Option<P::Theme>,
     theme_mode: theme::Mode,
     default_theme: P::Theme,
     style: theme::Style,
+}
+
+/// PATCH (hermes-android): the bit of a modifier key in `State::modifier_keys`.
+#[cfg(target_os = "android")]
+fn modifier_bit(key: winit::keyboard::PhysicalKey) -> Option<u8> {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    let PhysicalKey::Code(code) = key else {
+        return None;
+    };
+
+    let bit = match code {
+        KeyCode::ControlLeft => 0,
+        KeyCode::ControlRight => 1,
+        KeyCode::ShiftLeft => 2,
+        KeyCode::ShiftRight => 3,
+        KeyCode::AltLeft => 4,
+        KeyCode::AltRight => 5,
+        KeyCode::SuperLeft => 6,
+        KeyCode::SuperRight => 7,
+        _ => return None,
+    };
+
+    Some(1 << bit)
 }
 
 impl<P: Program> Debug for State<P>
@@ -76,6 +103,8 @@ where
             surface_version: 0,
             cursor_position: None,
             modifiers: winit::keyboard::ModifiersState::default(),
+            #[cfg(target_os = "android")]
+            modifier_keys: 0,
             theme,
             theme_mode,
             default_theme,
@@ -174,6 +203,30 @@ where
             }
             WindowEvent::ModifiersChanged(new_modifiers) => {
                 self.modifiers = new_modifiers.state();
+            }
+            // PATCH (hermes-android): winit sends no `ModifiersChanged` on Android, so the
+            // modifier keys' own presses and releases set the modifiers.
+            #[cfg(target_os = "android")]
+            WindowEvent::KeyboardInput { event, .. } => {
+                use winit::keyboard::ModifiersState;
+
+                let Some(bit) = modifier_bit(event.physical_key) else {
+                    return;
+                };
+
+                if event.state.is_pressed() {
+                    self.modifier_keys |= bit;
+                } else {
+                    self.modifier_keys &= !bit;
+                }
+
+                let held = |mask: u8| self.modifier_keys & mask != 0;
+                let mut modifiers = ModifiersState::empty();
+                modifiers.set(ModifiersState::CONTROL, held(0b0000_0011));
+                modifiers.set(ModifiersState::SHIFT, held(0b0000_1100));
+                modifiers.set(ModifiersState::ALT, held(0b0011_0000));
+                modifiers.set(ModifiersState::SUPER, held(0b1100_0000));
+                self.modifiers = modifiers;
             }
             WindowEvent::ThemeChanged(theme) => {
                 self.default_theme = <P::Theme as theme::Base>::default(
