@@ -1,0 +1,72 @@
+name: Desktop CI
+
+# Builds and tests the Rust desktop client in desktop/ only. The path filter keeps Android-only
+# changes from waiting on it, so this check does not report on every PR: do not make it required.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+  # No branch filter: PRs stacked on a desktop feature branch are checked too.
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Desktop tests and release build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    # No incremental data or debug info for the test build: the cached target/ is about half the
+    # size (Linux: 1.5 GB to 0.8 GB for the tests) and shares the 10 GB limit with Android's cache.
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner images ship rustup. Cargo.toml's rust-version (1.88) is the floor; build with
+      # the current stable so the cache key below can name the compiler that filled it.
+      - name: Install stable Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -V
+          echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      # Downloaded crates. The fallback key keeps them across a Cargo.lock change.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: cargo-registry-${{ runner.os }}-
+      # Compiled dependencies. Another compiler cannot reuse them, so the fallback stays within
+      # one Rust version instead of carrying old artifacts forward.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: desktop/target
+          key: cargo-target-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: cargo-target-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+      - name: Run unit tests
+        run: cargo test --locked
+      - name: Build release binary
+        run: cargo build --release --locked
