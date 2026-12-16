@@ -656,7 +656,9 @@ impl App {
             }
             // A control's release comes before the finger's own last moves and release: the
             // control's message is handled with the widgets' events, the finger's come later from
-            // the subscription. So whether it was a tap is known only at that release.
+            // the subscription. So whether it was a tap is known only at that release. Touch
+            // controls are used on Android only, where winit 0.30 reports a mouse button as a
+            // touch pointer going down and up, so a mouse click ends in that release too.
             Msg::Tap(msg) => self.pending_tap = Some(msg),
             Msg::UrlChanged(v) => self.url_input = v,
             Msg::UserChanged(v) => self.user_input = v,
