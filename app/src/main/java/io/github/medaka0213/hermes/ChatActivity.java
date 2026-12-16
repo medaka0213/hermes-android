@@ -684,13 +684,20 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         history.setEnabled(!active && connected);
     }
 
+    /** The list stays on screen after a failure, so its badges keep polling and may ask for it again. */
+    private void listFailed() {
+        seenUnlisted = new java.util.HashSet<>();
+        setBusy(false, R.string.rpc_failed);
+        scheduleListRefresh();
+    }
+
     private void loadList() {
         cancelScheduledListRefresh();
         setBusy(true, R.string.loading_list);
         // Don't keep a failed first read busy for a second RPC deadline.
         gateway.rpc("session.list", fields("scope", "live", "limit", 80, "picker", true), live -> {
             if (live == null || live.optJSONArray("sessions") == null) {
-                setBusy(false, R.string.rpc_failed);
+                listFailed();
                 return;
             }
             gateway.rpc("session.list", fields("scope", "stored", "limit", 80, "picker", true), stored -> listed(live, stored));
@@ -711,7 +718,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
 
     private void listed(JSONObject live, JSONObject stored) {
         if (live == null || stored == null || live.optJSONArray("sessions") == null || stored.optJSONArray("sessions") == null) {
-            setBusy(false, R.string.rpc_failed);
+            listFailed();
             return;
         }
         allRows = merge(live.optJSONArray("sessions"), stored.optJSONArray("sessions"));
@@ -882,7 +889,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 if (connected) loadList();
                 return;
             }
-            if (!Room.valid(snapshot, id)) { setBusy(false, R.string.rpc_failed); return; }
+            if (!Room.valid(snapshot, id)) { listFailed(); return; }
             busy = false;
             // Fanout can retire the subscription before the first reply creates a Room.
             if (gap) {
