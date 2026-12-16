@@ -15,15 +15,14 @@ pub struct Thread {
     pub entries: Vec<Entry>,
     pub cursor: Option<String>,
     pub heights: HashMap<i64, f32>,
+    /// A page has been applied. A thread that is still a placeholder for its first read is not
+    /// an empty conversation, and is never kept.
+    pub loaded: bool,
 }
 
 impl Thread {
     pub fn bytes(&self) -> usize {
         self.entries.iter().map(Entry::bytes).sum::<usize>() + self.heights.len() * 16 + 128
-    }
-
-    pub fn newest_key(&self) -> Option<i64> {
-        self.entries.last().map(|e| e.key)
     }
 }
 
@@ -48,13 +47,13 @@ impl HistoryCache {
         Some(thread)
     }
 
-    /// Keeps `thread` unless it alone is over the budget.
+    /// Keeps `thread` unless it was never loaded or alone is over the budget.
     pub fn put(&mut self, thread: Thread) {
         if let Some(old) = self.take(&thread.session_id) {
             drop(old);
         }
         let size = thread.bytes();
-        if size > self.budget || self.max_threads == 0 {
+        if !thread.loaded || size > self.budget || self.max_threads == 0 {
             return;
         }
         self.bytes += size;
@@ -157,8 +156,17 @@ mod tests {
         Thread {
             session_id: id.into(),
             entries: vec![Entry { key: 1, role: Role::User, text: "x".repeat(text_bytes), work: None }],
+            loaded: true,
             ..Thread::default()
         }
+    }
+
+    #[test]
+    fn a_placeholder_that_never_loaded_is_not_kept() {
+        let mut cache = HistoryCache::new(10_000, 4);
+        cache.put(Thread { session_id: "p".into(), ..Thread::default() });
+        assert_eq!(cache.len(), 0);
+        assert!(cache.take("p").is_none());
     }
 
     #[test]

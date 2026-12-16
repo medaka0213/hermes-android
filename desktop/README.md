@@ -27,7 +27,7 @@ cargo test
 # サインイン画面から（Webapp のユーザー名とパスワード。パスワードは保存しません）
 target/release/hermes-desktop --url https://hermes.example.com --user NAME
 
-# 同じ PC の Gateway にトークンでつなぐ（127.0.0.1 などループバックのみ http 可）
+# 同じ PC の Gateway にトークンでつなぐ（トークンは URL に載るので、127.0.0.1 などループバックの Gateway にだけ送る）
 target/release/hermes-desktop --url http://127.0.0.1:9120 --token-file "$HERMES_HOME/webapp/session-token"
 ```
 

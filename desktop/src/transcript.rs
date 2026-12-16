@@ -137,9 +137,10 @@ fn tool_call(row: &Value) -> ToolCall {
         Some(Value::Object(map)) if !map.is_empty() => Value::Object(map.clone()).to_string(),
         _ => String::new(),
     };
-    let name = text(row, "name");
+    // Stored rows name the tool in `name`; imported and older rows in `tool_name` (as Android reads them).
+    let name = [text(row, "name"), text(row, "tool_name")].into_iter().find(|n| !n.is_empty());
     ToolCall {
-        name: if name.is_empty() { "tool".into() } else { name },
+        name: name.unwrap_or_else(|| "tool".into()),
         args: truncate(&args, ARGS_KEEP_BYTES).to_string(),
         output_bytes: output.len(),
         output: truncate(&output, OUTPUT_KEEP_BYTES).to_string(),
@@ -147,11 +148,17 @@ fn tool_call(row: &Value) -> ToolCall {
 }
 
 /// A key for a row with no `row_id` (not expected from a stored read, but never collide with one).
+/// Always in `-2^61..=-1`: below that are the keys of rows the client makes up (see [`synthetic`]).
 fn fallback_key(role: &str, body: &str, index: usize) -> i64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (role, body, index).hash(&mut h);
-    -((h.finish() >> 2) as i64) - 1
+    -((h.finish() >> 3) as i64) - 1
+}
+
+/// A row the client made up to hold tool work with no reply of its own; no stored row has its key.
+pub fn synthetic(key: i64) -> bool {
+    key < -(1i64 << 61)
 }
 
 /// Turns one page of rows (oldest first) into entries.
@@ -239,12 +246,11 @@ pub fn page(result: &Value, frame_bytes: usize) -> Option<Page> {
     })
 }
 
-/// Decodes a `session.list` result.
-pub fn sessions(result: &Value) -> Vec<SessionRow> {
-    let Some(rows) = result.get("sessions").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    rows.iter()
+/// Decodes a `session.list` result. `None` when it is not one: an empty list is `{"sessions": []}`.
+pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
+    let rows = result.get("sessions")?.as_array()?;
+    let rows = rows
+        .iter()
         .filter_map(|row| {
             let id = text(row, "id");
             (!id.is_empty()).then(|| SessionRow {
@@ -254,7 +260,8 @@ pub fn sessions(result: &Value) -> Vec<SessionRow> {
                 id,
             })
         })
-        .collect()
+        .collect();
+    Some(rows)
 }
 
 #[cfg(test)]
@@ -351,6 +358,37 @@ mod tests {
     #[test]
     fn sessions_without_an_id_are_dropped() {
         let rows = sessions(&json!({"sessions": [{"id": "a", "title": "t", "message_count": 3}, {"title": "no id"}]}));
-        assert_eq!(rows, vec![SessionRow { id: "a".into(), title: "t".into(), preview: String::new(), messages: 3 }]);
+        assert_eq!(rows, Some(vec![SessionRow { id: "a".into(), title: "t".into(), preview: String::new(), messages: 3 }]));
+    }
+
+    #[test]
+    fn a_malformed_list_is_not_an_empty_one() {
+        assert_eq!(sessions(&json!({"sessions": []})), Some(Vec::new()));
+        assert_eq!(sessions(&json!(null)), None);
+        assert_eq!(sessions(&json!({"sessions": null})), None);
+        assert_eq!(sessions(&json!({"sessions": {"id": "a"}})), None);
+    }
+
+    #[test]
+    fn tool_name_names_a_call_when_name_is_missing() {
+        let rows = vec![
+            json!({"role": "tool", "tool_name": "read_file", "content": "x", "row_id": 1}),
+            json!({"role": "tool", "name": "patch", "tool_name": "other", "content": "y", "row_id": 2}),
+            json!({"role": "tool", "content": "z", "row_id": 3}),
+        ];
+        let (_, trailing) = entries(&rows);
+        let names: Vec<_> = trailing.calls.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["read_file", "patch", "tool"]);
+    }
+
+    #[test]
+    fn made_up_keys_never_meet_stored_or_fallback_keys() {
+        assert!(synthetic(i64::MIN));
+        assert!(synthetic(i64::MIN / 2 - 5));
+        assert!(!synthetic(1));
+        for i in 0..200 {
+            let key = fallback_key("assistant", &"x".repeat(i), i);
+            assert!(key < 0 && !synthetic(key), "{key}");
+        }
     }
 }

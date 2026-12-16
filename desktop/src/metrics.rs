@@ -1,9 +1,11 @@
 //! Timings from selecting a conversation to its first drawn frame.
 
 use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+const CSV_HEADER: &str = "session,cache,ok,fetch_ms,decode_ms,apply_ms,first_draw_ms,pages,rows,bytes";
 
 /// One conversation switch in progress.
 #[derive(Debug, Clone)]
@@ -98,40 +100,52 @@ pub fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[rank.min(sorted.len()) - 1]
 }
 
+/// Appends one row, with the header first when the file is new or empty.
+fn append_csv(path: &Path, r: &Record) -> io::Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    if file.metadata()?.len() == 0 {
+        writeln!(file, "{CSV_HEADER}")?;
+    }
+    writeln!(
+        file,
+        "{},{},{},{:.2},{:.2},{:.2},{:.2},{},{},{}",
+        r.session,
+        if r.cached { "hit" } else { "miss" },
+        r.ok,
+        r.fetch_ms,
+        r.decode_ms,
+        r.apply_ms,
+        r.draw_ms,
+        r.pages,
+        r.rows,
+        r.frame_bytes
+    )
+}
+
 #[derive(Default)]
 pub struct Recorder {
     path: Option<PathBuf>,
     pub records: Vec<Record>,
+    /// Why the last row could not be written to the `--metrics` file; timing goes on without it.
+    pub csv_error: Option<String>,
 }
 
 impl Recorder {
     pub fn new(path: Option<PathBuf>) -> Self {
-        Self { path, records: Vec::new() }
+        Self { path, records: Vec::new(), csv_error: None }
     }
 
     pub fn push(&mut self, record: Record) {
         eprintln!("{}", record.line());
         if let Some(path) = &self.path {
-            let fresh = !path.exists();
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-                if fresh {
-                    let _ = writeln!(file, "session,cache,ok,fetch_ms,decode_ms,apply_ms,first_draw_ms,pages,rows,bytes");
+            match append_csv(path, &record) {
+                Ok(()) => self.csv_error = None,
+                Err(e) => {
+                    if self.csv_error.is_none() {
+                        eprintln!("metrics: could not write {}: {e}", path.display());
+                    }
+                    self.csv_error = Some(format!("計測ファイルに書き込めませんでした（{e}）"));
                 }
-                let r = &record;
-                let _ = writeln!(
-                    file,
-                    "{},{},{},{:.2},{:.2},{:.2},{:.2},{},{},{}",
-                    r.session,
-                    if r.cached { "hit" } else { "miss" },
-                    r.ok,
-                    r.fetch_ms,
-                    r.decode_ms,
-                    r.apply_ms,
-                    r.draw_ms,
-                    r.pages,
-                    r.rows,
-                    r.frame_bytes
-                );
             }
         }
         self.records.push(record);
@@ -198,5 +212,35 @@ mod tests {
         assert!(s.contains("session=a cache=miss n=2"), "{s}");
         assert!(s.contains("failures=1"), "{s}");
         assert!(s.contains("session=a cache=hit n=1"), "{s}");
+    }
+
+    fn record() -> Record {
+        let open = Open::new("a", false);
+        Record::finish(&open, Some(open.selected))
+    }
+
+    #[test]
+    fn an_empty_metrics_file_gets_the_header_once() {
+        let path = std::env::temp_dir().join(format!("hermes-desktop-metrics-{}.csv", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let mut rec = Recorder::new(Some(path.clone()));
+        rec.push(record());
+        rec.push(record());
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert_eq!(lines[0], CSV_HEADER);
+        assert!(lines[1].starts_with("a,miss,true,"));
+        assert!(rec.csv_error.is_none());
+    }
+
+    #[test]
+    fn a_metrics_file_that_cannot_be_written_is_reported_and_timing_goes_on() {
+        let path = std::env::temp_dir().join("hermes-desktop-no-such-dir").join("m.csv");
+        let mut rec = Recorder::new(Some(path));
+        rec.push(record());
+        assert!(rec.csv_error.is_some());
+        assert_eq!(rec.records.len(), 1);
     }
 }

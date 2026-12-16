@@ -4,8 +4,8 @@
 //! * Webapp password sign-in (as the Android client): `/auth/password-login`, then a single-use
 //!   `/api/webapp/socket-ticket`, then `/api/ws` with the ticket in `Sec-WebSocket-Protocol`.
 //!   The password is sent once and never kept; a reconnect signs in again.
-//! * A session token read from a file (the Desktop's "Session token" connection, or the loopback
-//!   Webapp's `webapp/session-token`): `/api/ws?token=`.
+//! * A session token read from a file (the loopback Webapp's `webapp/session-token`): `/api/ws?token=`.
+//!   Only to a Gateway on this computer: a token in a URL can end up in a proxy's access log.
 
 use std::io;
 use std::sync::{Arc, OnceLock};
@@ -25,6 +25,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(18);
 const HTTP_BODY_LIMIT: u64 = 1 << 20;
 /// Transcript pages are at most 2 MiB of JSON; leave room, as the Android client does.
 const FRAME_LIMIT: usize = 16 << 20;
+pub const TOKEN_LOOPBACK_ONLY: &str = "トークンでの接続は、この PC の Gateway（127.0.0.1 など）にだけ使えます";
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -78,6 +79,10 @@ impl Endpoint {
 
     fn authority(&self) -> String {
         if self.port == self.default_port() { self.host.clone() } else { format!("{}:{}", self.host, self.port) }
+    }
+
+    pub fn is_loopback(&self) -> bool {
+        is_loopback(&self.host)
     }
 
     pub fn origin(&self) -> String {
@@ -146,17 +151,29 @@ impl Response {
     }
 }
 
+fn crlf(data: &[u8]) -> Option<usize> {
+    data.windows(2).position(|w| w == b"\r\n")
+}
+
+/// The body of a chunked message, or `None` until the last chunk, any trailer fields and the closing
+/// empty line have all arrived.
 fn decode_chunked(mut data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
-        let line_end = data.windows(2).position(|w| w == b"\r\n")?;
+        let line_end = crlf(data)?;
         let size_text = std::str::from_utf8(&data[..line_end]).ok()?;
         let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
         data = &data[line_end + 2..];
         if size == 0 {
-            return Some(out);
+            loop {
+                let end = crlf(data)?;
+                if end == 0 {
+                    return Some(out);
+                }
+                data = &data[end + 2..];
+            }
         }
-        if data.len() < size + 2 {
+        if data.len() < size + 2 || &data[size..size + 2] != b"\r\n" {
             return None;
         }
         out.extend_from_slice(&data[..size]);
@@ -164,7 +181,9 @@ fn decode_chunked(mut data: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-pub fn parse_response(raw: &[u8]) -> Option<Response> {
+/// Parses a whole response. `closed` says the server ended the connection cleanly, which is the end of
+/// a body sent with neither `Content-Length` nor chunking. `None` for a malformed or cut-off response.
+pub fn parse_response(raw: &[u8], closed: bool) -> Option<Response> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&raw[..split]).ok()?;
     let mut lines = head.split("\r\n");
@@ -174,10 +193,17 @@ pub fn parse_response(raw: &[u8]) -> Option<Response> {
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect();
     let rest = &raw[split + 4..];
-    let chunked = headers
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked"));
-    let body = if chunked { decode_chunked(rest)? } else { rest.to_vec() };
+    let value = |name: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
+    let body = if value("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+        decode_chunked(rest)?
+    } else if let Some(length) = value("content-length") {
+        let length: usize = length.parse().ok()?;
+        rest.get(..length)?.to_vec()
+    } else if closed {
+        rest.to_vec()
+    } else {
+        return None;
+    };
     Some(Response { status, headers, body })
 }
 
@@ -199,13 +225,15 @@ async fn request(ep: &Endpoint, path: &str, headers: &[(&str, &str)], body: &[u8
         conn.write_all(body).await?;
         conn.flush().await?;
         let mut raw = Vec::new();
-        match (&mut conn).take(HTTP_BODY_LIMIT).read_to_end(&mut raw).await {
-            Ok(_) => {}
-            // A server that closes without TLS close_notify still sent the whole reply.
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
+        let closed = match (&mut conn).take(HTTP_BODY_LIMIT + 1).read_to_end(&mut raw).await {
+            // Past the limit the reply is cut off, not ended.
+            Ok(_) => raw.len() as u64 <= HTTP_BODY_LIMIT,
+            // A server may close without TLS close_notify: whether the reply is whole is then up to
+            // its Content-Length or chunking, never the end of the stream.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => false,
             Err(e) => return Err(e),
-        }
-        parse_response(&raw).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "http"))
+        };
+        parse_response(&raw, closed).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "http"))
     };
     tokio::time::timeout(HTTP_TIMEOUT, exchange)
         .await
@@ -246,6 +274,9 @@ fn percent_encode(value: &str) -> String {
 pub async fn open(ep: &Endpoint, auth: Auth) -> Result<Socket, String> {
     match auth {
         Auth::Token(token) => {
+            if !ep.is_loopback() {
+                return Err(TOKEN_LOOPBACK_ONLY.into());
+            }
             // The loopback `?token=` path predates the subprotocols: it answers without choosing one.
             let url = format!("{}/api/ws?token={}", ep.socket_base(), percent_encode(&token));
             socket(ep, url, None).await
@@ -351,13 +382,39 @@ mod tests {
 
     #[test]
     fn responses_are_parsed_with_and_without_chunking() {
-        let r = parse_response(b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2\r\n\r\n{\"ok\":true}").unwrap();
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2\r\n\r\n{\"ok\":true}", true).unwrap();
         assert_eq!(r.status, 200);
         assert_eq!(r.header_values("set-cookie").count(), 2);
         assert_eq!(r.body, b"{\"ok\":true}");
-        let r = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n2\r\nef\r\n0\r\n\r\n").unwrap();
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n2\r\nef\r\n0\r\n\r\n", false).unwrap();
         assert_eq!(r.body, b"abcdef");
-        assert!(parse_response(b"garbage").is_none());
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-Trace: 1\r\n\r\n", false).unwrap();
+        assert_eq!(r.body, b"ok", "trailer fields before the end");
+        assert!(parse_response(b"garbage", true).is_none());
+    }
+
+    #[test]
+    fn cut_off_responses_are_refused() {
+        // Shorter than Content-Length, even when the stream ended.
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"ok\":true}", true).is_none());
+        // A whole Content-Length body needs no clean close (TLS without close_notify).
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}", false).unwrap();
+        assert_eq!(r.body, b"{\"ok\":true}");
+        // A body with no length ends only with a clean close.
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}", false).is_none());
+        // Chunked: no closing empty line, or a chunk not followed by CRLF.
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n", true).is_none());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nokXX0\r\n\r\n", true).is_none());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n", true).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_token_is_never_sent_beyond_this_computer() {
+        let ep = Endpoint::parse("https://hermes.example.com").unwrap();
+        assert!(!ep.is_loopback());
+        let refused = open(&ep, Auth::Token("t".into())).await.err();
+        assert_eq!(refused.as_deref(), Some(TOKEN_LOOPBACK_ONLY));
+        assert!(Endpoint::parse("http://localhost:9120").unwrap().is_loopback());
     }
 
     #[test]
