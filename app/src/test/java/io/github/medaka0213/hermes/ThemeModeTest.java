@@ -34,6 +34,28 @@ public class ThemeModeTest {
         assertEquals(0xFF0E0F10, lightCtx.getColor(R.color.ink_primary));
     }
 
+    @Test public void retainedScreenRecreatesAfterTheThemeChangesElsewhere() {
+        try (var screen = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity first = screen.get();
+            screen.pause().stop();
+            ThemeMode.set(first, ThemeMode.DARK);
+            screen.restart().start().resume();
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertNotSame(first, screen.get());
+        }
+    }
+
+    @Test public void unsentDraftsSurviveARecreatedChatScreen() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            java.util.Map<String, String> drafts =
+                    org.robolectric.util.ReflectionHelpers.getField(screen.get(), "sessionDrafts");
+            drafts.put("A", "unsent");
+            screen.recreate();
+            drafts = org.robolectric.util.ReflectionHelpers.getField(screen.get(), "sessionDrafts");
+            assertEquals("unsent", drafts.get("A"));
+        }
+    }
+
     @Test public void mainActivityThemePickerSavesSelectedMode() {
         try (var screen = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity a = screen.get();

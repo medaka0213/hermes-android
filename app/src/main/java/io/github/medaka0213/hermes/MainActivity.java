@@ -32,11 +32,13 @@ public final class MainActivity extends Activity {
     private boolean editing;
     private String saved;
     private String pendingShare = "";
+    private String theme;
     Function<String, Webapp.Result> discovery = Webapp::check;
     private Future<?> request;
     private int generation;
 
     @Override protected void attachBaseContext(android.content.Context newBase) {
+        theme = ThemeMode.get(newBase);
         super.attachBaseContext(ThemeMode.wrap(newBase));
     }
 
@@ -136,6 +138,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (!ThemeMode.get(this).equals(theme)) {
+            recreate();
+            return;
+        }
         refreshTrialLink();
     }
 

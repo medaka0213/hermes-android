@@ -67,6 +67,9 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         app = (TrialApp)getApplication();
         prefs = getSharedPreferences("webapp", MODE_PRIVATE);
+        if (getLastNonConfigurationInstance() instanceof java.util.Map<?, ?> kept) {
+            kept.forEach((chat, draft) -> sessionDrafts.put((String)chat, (String)draft));
+        }
         String saved = prefs.getString("origin", "");
         boolean notification = validTap(getIntent());
         if (saved.isEmpty() || (!notification && !saved.equals(getIntent().getStringExtra("origin")))) {
@@ -1129,6 +1132,11 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             if (connected) loadList();
             else { setBusy(true, R.string.loading); gateway.connect(null, null); }
         }
+    }
+
+    // Drafts are never written to storage. This hands them to the Activity that replaces this one.
+    @Override public Object onRetainNonConfigurationInstance() {
+        return new java.util.HashMap<>(sessionDrafts);
     }
 
     @Override protected void onSaveInstanceState(android.os.Bundle out) {
