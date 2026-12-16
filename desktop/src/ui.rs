@@ -431,12 +431,34 @@ impl App {
         }
     }
 
+    /// The pane a narrow layout hid and the current, wider one shows again. Hidden, its scroller
+    /// was dropped, so the one shown now starts at its default position.
+    fn reappearing(&self, was_narrow: bool) -> Option<Scroller> {
+        if !was_narrow || self.narrow() {
+            None
+        } else if self.thread_in_front() {
+            Some(Scroller::List)
+        } else {
+            self.thread.as_ref().map(|_| Scroller::Thread)
+        }
+    }
+
+    /// Puts a scroller made anew where the reader left that pane.
+    fn restore(&self, scroller: Option<Scroller>) -> Task<Msg> {
+        match scroller {
+            Some(Scroller::List) => operation::scroll_to(list_id(), scrollable::AbsoluteOffset { x: 0.0, y: self.list_offset }),
+            Some(Scroller::Thread) => {
+                operation::scroll_to(scroller_id(), scrollable::AbsoluteOffset { x: 0.0, y: self.window.from_bottom })
+            }
+            None => Task::none(),
+        }
+    }
+
     fn back(&mut self) -> Task<Msg> {
         if self.narrow() && self.thread_in_front() {
             self.pane = Pane::List;
             self.fling = None;
-            // The list's scroller is a new one: put it where it was.
-            return operation::scroll_to(list_id(), scrollable::AbsoluteOffset { x: 0.0, y: self.list_offset });
+            return self.restore(Some(Scroller::List));
         }
         // Back from the top of a phone app leaves it; a desktop window stays open.
         if self.opts.touch { iced::exit() } else { Task::none() }
@@ -572,8 +594,10 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Resized(size) => {
+                let was_narrow = self.narrow();
                 self.width = size.width;
                 self.watch_insets();
+                return self.restore(self.reappearing(was_narrow));
             }
             Msg::Back => return self.back(),
             Msg::Touch(event) => {
@@ -585,10 +609,12 @@ impl App {
             Msg::FlingFrame(now) => return self.fling_frame(now),
             Msg::ListScrolled(offset) => self.list_offset = offset,
             Msg::Insets(now) => {
+                let was_narrow = self.narrow();
                 self.read_insets();
                 if self.insets_until.is_some_and(|until| now >= until) {
                     self.insets_until = None;
                 }
+                return self.restore(self.reappearing(was_narrow));
             }
             Msg::Tap(msg) => {
                 if !self.was_drag() {
@@ -801,11 +827,7 @@ impl App {
         let settled = self.thread.as_ref().is_some_and(|t| t.loaded) || self.opening;
         if self.selected.as_deref() == Some(&id) && self.thread.is_some() && settled {
             // Back in front of a narrow window, its scroller is a new one: put it where it was.
-            return if returning {
-                operation::scroll_to(scroller_id(), scrollable::AbsoluteOffset { x: 0.0, y: self.window.from_bottom })
-            } else {
-                Task::none()
-            };
+            return self.restore(returning.then_some(Scroller::Thread));
         }
         if let Some(previous) = self.thread.take() {
             self.history.put(previous);
@@ -1778,6 +1800,25 @@ mod tests {
         assert!(!app.narrow());
         resize(&mut app, 400.0);
         assert!(app.thread_in_front());
+    }
+
+    #[test]
+    fn widening_puts_back_the_pane_a_narrow_window_hid() {
+        let mut app = showing(1..=3, None);
+        resize(&mut app, 400.0);
+        let _ = app.update(Msg::Select("s".into()));
+        // The conversation was in front: widened, the list comes back.
+        resize(&mut app, 1000.0);
+        assert_eq!(app.reappearing(true), Some(Scroller::List));
+        // The list was in front: widened, the conversation comes back.
+        resize(&mut app, 400.0);
+        let _ = app.update(Msg::Back);
+        resize(&mut app, 1000.0);
+        assert_eq!(app.reappearing(true), Some(Scroller::Thread));
+        // Nothing was hidden, or the window stays narrow.
+        assert_eq!(app.reappearing(false), None);
+        resize(&mut app, 400.0);
+        assert_eq!(app.reappearing(true), None);
     }
 
     #[test]
