@@ -250,4 +250,12 @@
     <string name="usage_output">Output: %1$d</string>
     <string name="usage_reasoning">Reasoning: %1$d</string>
     <string name="usage_total">Total: %1$d</string>
+    <string name="command_needs_idle">Commands run when nothing is running and no image is attached.</string>
+    <string name="rollback_no_diff">No differences from this checkpoint.</string>
+    <string name="branch_unknown">No answer yet. Check the chat list before branching again.</string>
+    <string name="branch_ready">The branch is ready. Open it after sending finishes.</string>
+    <string name="branch_open">Open branch</string>
+    <string name="branch_busy">Still sending. Try again in a moment.</string>
+    <string name="retry_needs_history">Show earlier messages first, then retry.</string>
+    <string name="edit_after_answer">Answer the question first.</string>
 </resources>

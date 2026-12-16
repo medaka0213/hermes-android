@@ -90,6 +90,30 @@ public class MessageActionsCommandsTest {
         }
     }
 
+    @Test public void commandsThatCannotRunAreKeptAndNeverSentAsText() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            new Room(a, recorder, () -> {}, fields("session_id", "A", "subscription_id", "sub",
+                    "prompts", new JSONArray(), "running", true, "display_messages", new JSONArray()), "Chat");
+            EditText draft = a.findViewById(R.id.draft);
+            draft.setText("/compact");
+            a.findViewById(R.id.send).performClick();
+            assertTrue(calls.isEmpty());
+            assertEquals("/compact", draft.getText().toString());
+            assertEquals(a.getString(R.string.command_needs_idle), org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            draft.setText("/usage");
+            a.findViewById(R.id.send).performClick();
+            assertEquals("session.stats", calls.get(0).method());
+        }
+    }
+
+    @Test public void retriedMutationCarriesTheGenerationFromTheRefusal() throws Exception {
+        SessionMutation.run(recorder, () -> fields("revision", 7, "execution_generation", 3),
+                "A", "delete", fields(), 0, 1, result -> {});
+        calls.get(0).done().accept(null);
+        assertEquals(3, calls.get(1).params().getLong("expected_generation"));
+    }
+
     @Test public void staleMutationIsSentOnceMoreWithTheFencesFromTheRefusal() throws Exception {
         List<JSONObject> data = new ArrayList<>();
         data.add(fields("reason", "revision_conflict", "revision", 7, "execution_generation", 3));
@@ -191,6 +215,11 @@ public class MessageActionsCommandsTest {
             var usageDlg = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             assertTrue(usageDlg.isShowing());
             assertEquals("CTX 50%", ((TextView)a.findViewById(R.id.usage_btn)).getText().toString());
+            usageDlg.dismiss();
+            a.findViewById(R.id.usage_btn).performClick();
+            calls.remove(calls.size() - 1).done().accept(fields("context_used", 0, "context_max", 1000));
+            assertEquals("CTX 0%", ((TextView)a.findViewById(R.id.usage_btn)).getText().toString());
+            org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().dismiss();
             usageDlg.dismiss();
 
             // Rollback button -> rollback.list -> confirm -> rollback.restore

@@ -208,4 +208,12 @@
     <string name="usage_output">出力: %1$d</string>
     <string name="usage_reasoning">推論: %1$d</string>
     <string name="usage_total">合計: %1$d</string>
+    <string name="command_needs_idle">コマンドは、実行中でなく添付画像がないときに使えます。</string>
+    <string name="rollback_no_diff">このチェックポイントとの差分はありません。</string>
+    <string name="branch_unknown">分岐の完了を確認できません。もう一度分岐する前に会話一覧を確認してください。</string>
+    <string name="branch_ready">分岐しました。送信が終わったら開けます。</string>
+    <string name="branch_open">分岐先を開く</string>
+    <string name="branch_busy">送信中です。少し待ってからもう一度押してください。</string>
+    <string name="retry_needs_history">「以前のメッセージを表示」してから再生成してください。</string>
+    <string name="edit_after_answer">先に質問へ回答してください。</string>
 </resources>

@@ -1399,6 +1399,7 @@ final class Room {
     }
 
     private void steer() {
+        if (handleCommand()) return;
         String body = draft.getText().toString().trim();
         if (left || !online || !attached || !running || stopping || steering || submitting || body.isEmpty()) return;
         steering = true;
@@ -1425,6 +1426,36 @@ final class Room {
     /** "/name args". A path such as "/etc/hosts" is ordinary text. */
     private static final java.util.regex.Pattern SLASH_COMMAND =
             java.util.regex.Pattern.compile("/[A-Za-z0-9_:-]+(\\s[\\s\\S]*)?");
+
+    /**
+     * Runs a slash command typed in the composer, or says why it cannot run now, so it never reaches the
+     * model as text. An answer to a question, or a path such as "/etc/hosts", is not a command.
+     */
+    private boolean handleCommand() {
+        String command = draft.getText().toString().trim();
+        if (!prompt.isEmpty() || !SLASH_COMMAND.matcher(command).matches()) return false;
+        if (left || !online || !attached || loading || submitting || steering) return true;
+        hideCompletions();
+        if ("/usage".equals(command)) {
+            draft.setText("");
+            showUsage();
+        } else if (running || !attachments.isEmpty()) {
+            notice(R.string.command_needs_idle);
+        } else if ("/compact".equals(command)) {
+            draft.setText("");
+            compactSession();
+        } else if ("/rollback".equals(command)) {
+            draft.setText("");
+            showRollback();
+        } else {
+            runSlashCommand(command, true);
+        }
+        return true;
+    }
+
+    private void notice(int message) {
+        android.widget.Toast.makeText(activity, message, android.widget.Toast.LENGTH_LONG).show();
+    }
 
     private void runSlashCommand(String command, boolean followAlias) {
         submitting = true;
@@ -1476,8 +1507,8 @@ final class Room {
     }
 
     /** The gateway client gives up on auxiliary requests after 30 seconds. */
-    private static boolean timedOut(long started) {
-        return android.os.SystemClock.uptimeMillis() - started >= 29000;
+    private boolean timedOut(long started) {
+        return android.os.SystemClock.uptimeMillis() - started >= 29000 && activity.lastGatewayError().isEmpty();
     }
 
     private void reportUnfinished() {
@@ -1497,6 +1528,7 @@ final class Room {
     }
 
     private void submit(boolean queued) {
+        if (handleCommand()) return;
         submitText(draft.getText().toString(), queued, true);
     }
 
@@ -1505,13 +1537,6 @@ final class Room {
         boolean buttonAllowed = queued ? (queueBtn != null && queueBtn.isEnabled() || send.isEnabled()) : send.isEnabled();
         if (left || !buttonAllowed || (body.trim().isEmpty() && (answer || attachments.isEmpty()))) return;
         hideCompletions();
-        if (clearDraft && !answer && !queued && attachments.isEmpty()) {
-            String cmd = body.trim();
-            if ("/usage".equals(cmd)) { draft.setText(""); showUsage(); return; }
-            if ("/compact".equals(cmd)) { draft.setText(""); compactSession(); return; }
-            if ("/rollback".equals(cmd)) { draft.setText(""); showRollback(); return; }
-            if (!running && SLASH_COMMAND.matcher(cmd).matches()) { runSlashCommand(cmd, true); return; }
-        }
         JSONObject params = answer
                 ? fields("session_id", id, "prompt_id", prompt, "execution_generation", generation, "answer", body)
                 : fields("session_id", id, "input_id", UUID.randomUUID().toString(), "text", body);
@@ -1890,11 +1915,10 @@ final class Room {
     }
 
     private void scheduleCompletion(String textValue) {
+        hideCompletions(); // Chips for the previous text no longer apply.
         if (completionBar == null || completionList == null || !online || !attached || !prompt.isEmpty()) {
-            hideCompletions();
             return;
         }
-        if (pendingCompletion != null) { streamUi.removeCallbacks(pendingCompletion); pendingCompletion = null; }
         if (textValue.startsWith("/") && !textValue.contains("\n") && !textValue.contains(" ")) {
             int req = ++completionGeneration;
             pendingCompletion = () -> querySlashCompletions(req, textValue);
@@ -1907,11 +1931,9 @@ final class Room {
         if (at >= 0) {
             String word = textValue.substring(at, cursorPos);
             int req = ++completionGeneration;
-            pendingCompletion = () -> queryPathCompletions(req, word);
+            pendingCompletion = () -> queryPathCompletions(req, at, word);
             streamUi.postDelayed(pendingCompletion, 150L);
-            return;
         }
-        hideCompletions();
     }
 
     static int findAtTokenStart(String text, int cursorPos) {
@@ -1954,7 +1976,7 @@ final class Room {
         });
     }
 
-    private void queryPathCompletions(int req, String word) {
+    private void queryPathCompletions(int req, int at, String word) {
         JSONObject params = fields("session_id", id, "word", word);
         if (!location.isEmpty()) {
             try { params.put("cwd", location); } catch (org.json.JSONException ignored) {}
@@ -1972,16 +1994,19 @@ final class Room {
             }
             renderCompletionChips(items, chosen -> {
                 String cur = draft.getText().toString();
-                int safeEnd = Math.max(0, Math.min(draft.getSelectionStart(), cur.length()));
-                int safeStart = findAtTokenStart(cur, safeEnd);
-                if (safeStart < 0) { hideCompletions(); return; }
+                int cursor = Math.max(0, Math.min(draft.getSelectionStart(), cur.length()));
+                // The cursor may have moved to another word since the chips were asked for.
+                if (findAtTokenStart(cur, cursor) != at) { hideCompletions(); return; }
+                int end = cursor;
+                while (end < cur.length() && !Character.isWhitespace(cur.charAt(end))) end++;
                 String reference = chosen.startsWith("@") ? chosen : "@" + chosen;
                 // A folder or a kind such as "@file:" goes on completing.
                 String replacement = reference.endsWith("/") || reference.endsWith(":") ? reference : reference + " ";
-                String next = cur.substring(0, safeStart) + replacement + cur.substring(safeEnd);
+                if (replacement.endsWith(" ") && end < cur.length() && cur.charAt(end) == ' ') end++;
+                String next = cur.substring(0, at) + replacement + cur.substring(end);
                 hideCompletions();
                 draft.setText(next);
-                draft.setSelection(Math.min(next.length(), safeStart + replacement.length()));
+                draft.setSelection(Math.min(next.length(), at + replacement.length()));
                 // The text watcher ran before the cursor moved, so ask again from here.
                 if (!replacement.endsWith(" ")) scheduleCompletion(draft.getText().toString());
             });
@@ -2021,8 +2046,9 @@ final class Room {
         if (usage == null) return;
         double percent = usage.optDouble("context_percent", -1);
         long max = usage.optLong("context_max", usage.optLong("context_length", 0));
+        boolean counted = usage.has("context_used") || usage.has("last_prompt_tokens");
         long used = usage.optLong("context_used", usage.optLong("last_prompt_tokens", 0));
-        if (percent < 0 && max > 0 && used > 0) percent = used * 100.0 / max;
+        if (percent < 0 && max > 0 && counted) percent = used * 100.0 / max;
         if (percent >= 0) contextPercent = (int)Math.min(100, Math.round(percent));
     }
 
@@ -2134,6 +2160,7 @@ final class Room {
                 .setTitle(R.string.rollback_confirm)
                 .setMessage(label)
                 .setPositiveButton(R.string.rollback_restore, (d, w) -> {
+                        if (running || submitting || !online || !attached) { notice(R.string.command_needs_idle); return; }
                         long started = android.os.SystemClock.uptimeMillis();
                         rpc.call("rollback.restore", fields("session_id", id, "hash", ref), res -> {
                             if (left || activity.isFinishing() || activity.isDestroyed()) return;
@@ -2151,37 +2178,67 @@ final class Room {
                             }
                         });
                 })
-                .setNeutralButton(R.string.rollback_diff, (d, w) ->
-                        rpc.call("rollback.diff", fields("session_id", id, "hash", ref), res -> {
-                            if (left || activity.isFinishing() || activity.isDestroyed()) return;
-                            String diff = text(res, "diff");
-                            if (diff.isEmpty()) diff = text(res, "text");
-                            if (diff.isEmpty()) diff = activity.getString(R.string.rollback_empty);
-                            closeAuxDialog();
-                            auxDialog = new android.app.AlertDialog.Builder(activity)
-                                    .setTitle(label).setMessage(diff)
-                                    .setPositiveButton(android.R.string.ok, null).create();
-                            auxDialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-                            auxDialog.show();
-                        }))
+                .setNeutralButton(R.string.rollback_diff, null)
                 .setNegativeButton(android.R.string.cancel, null).create();
         auxDialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         auxDialog.show();
+        android.app.AlertDialog confirm = auxDialog;
+        confirm.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v ->
+                rpc.call("rollback.diff", fields("session_id", id, "hash", ref), res -> {
+                    if (left || activity.isFinishing() || activity.isDestroyed() || auxDialog != confirm) return;
+                    if (res == null) {
+                        android.widget.Toast.makeText(activity, activity.withReason(R.string.rollback_failed),
+                                android.widget.Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    String diff = text(res, "diff");
+                    if (diff.isEmpty()) diff = text(res, "text");
+                    if (diff.isEmpty()) diff = activity.getString(R.string.rollback_no_diff);
+                    closeAuxDialog();
+                    auxDialog = new android.app.AlertDialog.Builder(activity)
+                            .setTitle(label).setMessage(diff)
+                            .setPositiveButton(android.R.string.ok, null).create();
+                    auxDialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                    auxDialog.show();
+                }));
     }
 
-    /** Copies the conversation through the reply; without a row id the gateway copies all of it. */
     private void branchConversation(long throughRow) {
         if (left || !online || !attached || submitting) return;
+        long started = android.os.SystemClock.uptimeMillis();
         mutate("branch", throughRow > 0 ? fields("through_message_id", throughRow) : new JSONObject(), result -> {
             if (left || activity.isFinishing() || activity.isDestroyed()) return;
             String newId = text(result, "branched_session_id");
             if (newId.isEmpty()) {
-                android.widget.Toast.makeText(activity, activity.withReason(R.string.branch_failed),
+                if (result == null && timedOut(started)) notice(R.string.branch_unknown);
+                else android.widget.Toast.makeText(activity, activity.withReason(R.string.branch_failed),
                         android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (submitting || steering) {
+                offerBranch(newId);
                 return;
             }
             android.widget.Toast.makeText(activity, R.string.branch_created, android.widget.Toast.LENGTH_SHORT).show();
             activity.openBranchedSession(newId);
+        });
+    }
+
+    /** This chat cannot be left while something is being sent, so the branch is offered instead. */
+    private void offerBranch(String branch) {
+        closeAuxDialog();
+        auxDialog = new android.app.AlertDialog.Builder(activity)
+                .setMessage(R.string.branch_ready)
+                .setPositiveButton(R.string.branch_open, null)
+                .setNegativeButton(android.R.string.cancel, null).create();
+        auxDialog.show();
+        auxDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (submitting || steering) {
+                notice(R.string.branch_busy);
+                return;
+            }
+            closeAuxDialog();
+            activity.openBranchedSession(branch);
         });
     }
 
@@ -2192,7 +2249,10 @@ final class Room {
             Message m = transcript.rows.get(i);
             if (m.mine && !m.body.trim().isEmpty()) { userPrompt = m.body; break; }
         }
-        if (userPrompt.isEmpty()) return;
+        if (userPrompt.isEmpty()) {
+            notice(R.string.retry_needs_history);
+            return;
+        }
         if (!attachments.isEmpty()) {
             android.widget.Toast.makeText(activity, R.string.retry_attachments, android.widget.Toast.LENGTH_LONG).show();
             return;
@@ -2550,6 +2610,7 @@ final class Room {
                         editBtn.setVisibility(message.mine ? View.VISIBLE : View.GONE);
                         editBtn.setOnClickListener(x -> {
                             if (!draft.isEnabled()) return;
+                            if (!prompt.isEmpty()) { notice(R.string.edit_after_answer); return; }
                             String unsent = draft.getText().toString();
                             draft.setText(unsent.trim().isEmpty() || unsent.equals(message.body)
                                     ? message.body : unsent + "\n" + message.body);
