@@ -538,7 +538,12 @@ impl App {
                 None
             }
             touch::Event::FingerLifted { id, position } => {
-                let g = self.gesture.take_if(|g| g.finger == id)?;
+                let Some(g) = self.gesture.take_if(|g| g.finger == id) else {
+                    // Another finger (a second one, not followed): what its control asked for
+                    // goes with it, so a later release of the followed finger does not act on it.
+                    self.pending_tap = None;
+                    return None;
+                };
                 // Where it lifted counts too: the moves in between may come in one batch with it.
                 let dragged = g.moved.max(position.distance(g.start)) >= TOUCH_SLOP;
                 if dragged {
@@ -1942,6 +1947,15 @@ mod tests {
         finger(&mut app, pressed, 100.0, 300.0);
         finger(&mut app, lifted, 100.0, 300.0);
         assert_eq!(app.pane, Pane::List);
+
+        // A second finger's tap goes with its own release, not the first finger's later one.
+        app.pane = Pane::Thread;
+        finger(&mut app, pressed, 100.0, 300.0);
+        let _ = app.update(Msg::Touch(pressed(touch::Finger(2), Point::new(200.0, 500.0))));
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        let _ = app.update(Msg::Touch(lifted(touch::Finger(2), Point::new(200.0, 500.0))));
+        finger(&mut app, lifted, 100.0, 300.0);
+        assert_eq!(app.pane, Pane::Thread);
     }
 
     #[test]
