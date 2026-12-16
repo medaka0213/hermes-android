@@ -173,6 +173,24 @@
     <string name="approval_confirm_scope">広い許可範囲を付与しますか？</string>
     <string name="deny_with_reason">理由を添えて拒否</string>
     <string name="deny_reason_hint">拒否する理由（任意）</string>
+    <string name="msg_copy">コピー</string>
+    <string name="msg_regen">再生成</string>
+    <string name="msg_branch">分岐</string>
+    <string name="msg_edit">編集</string>
+    <string name="branch_created">新しい会話へ分岐しました</string>
+    <string name="branch_failed">会話を分岐できませんでした。</string>
+    <string name="usage_title">コンテキスト・トークン使用量</string>
+    <string name="usage_failed">使用量を取得できませんでした。</string>
+    <string name="compact_action">コンテキスト圧縮 (/compact)</string>
+    <string name="compact_done">コンテキストを圧縮しました</string>
+    <string name="compact_failed">コンテキストを圧縮できませんでした。</string>
+    <string name="rollback_title">チェックポイント (/rollback)</string>
+    <string name="rollback_empty">この会話には復元可能なチェックポイントがありません。</string>
+    <string name="rollback_failed">チェックポイントを取得できませんでした。</string>
+    <string name="rollback_confirm">このチェックポイントへ復元しますか？</string>
+    <string name="rollback_restore">復元する</string>
+    <string name="rollback_done">チェックポイントを復元しました</string>
+    <string name="rollback_diff">差分を見る</string>
     <plurals name="work_tools_count">
         <item quantity="other">ツール %1$d件</item>
     </plurals>
@@ -182,4 +200,20 @@
     <plurals name="work_subagents_count">
         <item quantity="other">サブエージェント %1$d件</item>
     </plurals>
+    <string name="command_failed">コマンドを実行できませんでした。</string>
+    <string name="retry_attachments">再生成する前に添付画像を外してください。</string>
+    <string name="still_running">完了を確認できません。処理は続いている場合があります。少し待って更新してください。</string>
+    <string name="usage_model">モデル: %1$s</string>
+    <string name="usage_input">入力: %1$d</string>
+    <string name="usage_output">出力: %1$d</string>
+    <string name="usage_reasoning">推論: %1$d</string>
+    <string name="usage_total">合計: %1$d</string>
+    <string name="command_needs_idle">コマンドは、実行中でなく添付画像がないときに使えます。</string>
+    <string name="rollback_no_diff">このチェックポイントとの差分はありません。</string>
+    <string name="branch_unknown">分岐の完了を確認できません。もう一度分岐する前に会話一覧を確認してください。</string>
+    <string name="branch_ready">分岐しました。送信が終わったら開けます。</string>
+    <string name="branch_open">分岐先を開く</string>
+    <string name="branch_busy">送信中です。少し待ってからもう一度押してください。</string>
+    <string name="retry_needs_history">「以前のメッセージを表示」してから再生成してください。</string>
+    <string name="edit_after_answer">先に質問へ回答してください。</string>
 </resources>

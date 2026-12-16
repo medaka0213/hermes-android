@@ -10,12 +10,18 @@
 
         <!-- Technical Header Cap (dark #1C1E20 for user, matte #EFEFED for Hermes) -->
         <LinearLayout android:id="@+id/speaker_bar" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:paddingHorizontal="10dp"
+            android:layout_height="wrap_content" android:orientation="horizontal"
+            android:gravity="center_vertical" android:paddingHorizontal="10dp"
             android:paddingVertical="5dp" android:background="@color/panel_header">
             <TextView style="@style/Body" android:id="@+id/speaker"
+                android:layout_width="0dp" android:layout_weight="1"
                 android:fontFamily="monospace" android:textSize="11sp"
                 android:textStyle="bold" android:letterSpacing="0.06"
                 android:textColor="@color/ink_secondary" />
+            <TextView android:id="@+id/msg_time" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:fontFamily="monospace"
+                android:textSize="10sp" android:textColor="@color/ink_hint"
+                android:visibility="gone" />
         </LinearLayout>
 
         <View android:layout_width="match_parent" android:layout_height="1dp"
@@ -38,5 +44,28 @@
             android:layout_height="wrap_content" android:orientation="vertical"
             android:paddingHorizontal="12dp" android:paddingVertical="10dp"
             android:visibility="gone" />
+
+        <!-- Per-Message Compact Action Bar -->
+        <LinearLayout android:id="@+id/msg_actions" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:orientation="horizontal"
+            android:gravity="end|center_vertical" android:background="@color/panel_header"
+            android:paddingHorizontal="6dp" android:visibility="gone">
+            <Button style="@style/Action" android:id="@+id/msg_copy"
+                android:text="@string/msg_copy" android:fontFamily="monospace"
+                android:textSize="11sp" android:textColor="@color/ink_secondary"
+                android:minHeight="40dp" android:paddingHorizontal="8dp" />
+            <Button style="@style/Action" android:id="@+id/msg_edit"
+                android:text="@string/msg_edit" android:fontFamily="monospace"
+                android:textSize="11sp" android:textColor="@color/ink_secondary"
+                android:minHeight="40dp" android:paddingHorizontal="8dp" android:visibility="gone" />
+            <Button style="@style/Action" android:id="@+id/msg_regen"
+                android:text="@string/msg_regen" android:fontFamily="monospace"
+                android:textSize="11sp" android:textColor="@color/ink_secondary"
+                android:minHeight="40dp" android:paddingHorizontal="8dp" android:visibility="gone" />
+            <Button style="@style/Action" android:id="@+id/msg_branch"
+                android:text="@string/msg_branch" android:fontFamily="monospace"
+                android:textSize="11sp" android:textColor="@color/ink_secondary"
+                android:minHeight="40dp" android:paddingHorizontal="8dp" android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

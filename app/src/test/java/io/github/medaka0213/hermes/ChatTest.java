@@ -107,6 +107,28 @@ public class ChatTest {
         }
     }
 
+    @Test public void branchingOpensTheNewChatOnceTheListHasLoaded() throws Exception {
+        var app = savedLogin();
+        try (var screen = open(ORIGIN)) {
+            ChatActivity a = screen.get();
+            var socket = new ChatSocket(a);
+            socket.list();
+            ((android.widget.ListView)a.findViewById(R.id.history)).performItemClick(null, 0, 0);
+            socket.reply("session.resume", snapshot("A").put("messages_omitted", true));
+            socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()));
+
+            ((EditText)a.findViewById(R.id.draft)).setText("unsent in A");
+            a.openBranchedSession("B");
+            java.util.Map<String, String> drafts = ReflectionHelpers.getField(a, "sessionDrafts");
+            assertEquals("unsent in A", drafts.get("A"));
+            socket.reply("session.detach", fields());
+            socket.reply("session.list", fields("sessions", new JSONArray().put(fields("session_id", "B", "title", "Branch"))));
+            socket.reply("session.list", fields("sessions", new JSONArray()));
+            var resumed = socket.reply("session.resume", snapshot("B"));
+            assertEquals("B", resumed.getString("session_id"));
+        }
+    }
+
     @Test public void selectingAnExistingChatAttachesWithoutFullHistoryAndPagesLatestFirst() throws Exception {
         var app = savedLogin();
         try (var screen = open(ORIGIN)) {

@@ -210,6 +210,26 @@
     <string name="deny_with_reason">Deny with reason</string>
     <string name="deny_reason_hint">Optional reason for Hermes</string>
     <string name="edit_preview_label" translatable="false">EDIT // %1$s</string>
+    <string name="msg_copy">Copy</string>
+    <string name="msg_regen">Retry</string>
+    <string name="msg_branch">Branch</string>
+    <string name="msg_edit">Edit</string>
+    <string name="branch_created">Branched to new chat</string>
+    <string name="branch_failed">Could not branch conversation.</string>
+    <string name="tel_usage" translatable="false">USAGE</string>
+    <string name="tel_rollback" translatable="false">ROLLBACK</string>
+    <string name="usage_title">Context &amp; Token Usage</string>
+    <string name="usage_failed">Could not load usage details.</string>
+    <string name="compact_action">Compact (/compact)</string>
+    <string name="compact_done">Context compacted</string>
+    <string name="compact_failed">Could not compact context.</string>
+    <string name="rollback_title">Checkpoints (/rollback)</string>
+    <string name="rollback_empty">No checkpoints available for this session.</string>
+    <string name="rollback_failed">Could not load checkpoints.</string>
+    <string name="rollback_confirm">Restore checkpoint?</string>
+    <string name="rollback_restore">Restore</string>
+    <string name="rollback_done">Restored checkpoint</string>
+    <string name="rollback_diff">View diff</string>
     <plurals name="work_tools_count">
         <item quantity="one">%1$d tool</item>
         <item quantity="other">%1$d tools</item>
@@ -222,4 +242,20 @@
         <item quantity="one">%1$d subagent</item>
         <item quantity="other">%1$d subagents</item>
     </plurals>
+    <string name="command_failed">Could not run the command.</string>
+    <string name="retry_attachments">Remove the attached images before retrying.</string>
+    <string name="still_running">No answer yet. It may still be running; refresh in a moment.</string>
+    <string name="usage_model">Model: %1$s</string>
+    <string name="usage_input">Input: %1$d</string>
+    <string name="usage_output">Output: %1$d</string>
+    <string name="usage_reasoning">Reasoning: %1$d</string>
+    <string name="usage_total">Total: %1$d</string>
+    <string name="command_needs_idle">Commands run when nothing is running and no image is attached.</string>
+    <string name="rollback_no_diff">No differences from this checkpoint.</string>
+    <string name="branch_unknown">No answer yet. Check the chat list before branching again.</string>
+    <string name="branch_ready">The branch is ready. Open it after sending finishes.</string>
+    <string name="branch_open">Open branch</string>
+    <string name="branch_busy">Still sending. Try again in a moment.</string>
+    <string name="retry_needs_history">Show earlier messages first, then retry.</string>
+    <string name="edit_after_answer">Answer the question first.</string>
 </resources>
