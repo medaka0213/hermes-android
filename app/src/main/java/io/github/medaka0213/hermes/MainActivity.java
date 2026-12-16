@@ -92,8 +92,11 @@ public final class MainActivity extends Activity {
             if (paired()) startActivity(new Intent(this, TrialActivity.class));
             else visible(R.id.adb_hint, true);
         });
-        // A recreated screen keeps the form open if it was open.
+        // A recreated screen keeps the form open if it was open, with what was typed. Fields do not
+        // save their own text (the Field style), so the address is carried here.
         show(state == null ? saved.isEmpty() : state.getBoolean("editing", saved.isEmpty()));
+        String typed = state == null ? null : state.getString("address");
+        if (typed != null) address.setText(typed);
         if (state != null) pendingShare = state.getString("pendingShare", "");
         captureShare(getIntent());
     }
@@ -102,6 +105,7 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putString("pendingShare", pendingShare);
         out.putBoolean("editing", editing);
+        if (editing) out.putString("address", address.getText().toString());
     }
 
     @Override protected void onNewIntent(Intent intent) {

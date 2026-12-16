@@ -66,8 +66,11 @@ public class ThemeModeTest {
                 .putString("origin", "https://home.example.org").commit();
         try (var screen = Robolectric.buildActivity(MainActivity.class).setup()) {
             screen.get().findViewById(R.id.change).performClick();
+            ((android.widget.EditText)screen.get().findViewById(R.id.address)).setText("https://new.example.org");
             screen.recreate();
             assertEquals(android.view.View.VISIBLE, screen.get().findViewById(R.id.form).getVisibility());
+            assertEquals("https://new.example.org",
+                    ((android.widget.EditText)screen.get().findViewById(R.id.address)).getText().toString());
         }
     }
 
