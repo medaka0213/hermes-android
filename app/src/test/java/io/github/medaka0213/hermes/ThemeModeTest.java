@@ -156,6 +156,13 @@ public class ThemeModeTest {
         }
     }
 
+    @Test @Config(qualifiers = "ja-rJP-w360dp-h760dp-port-night", fontScale = 1.3f)
+    public void trialScreenKeepsItsLightColoursOnADarkDevice() {
+        var configuration = Robolectric.buildActivity(TrialActivity.class).get().getResources().getConfiguration();
+        assertEquals(Configuration.UI_MODE_NIGHT_NO, configuration.uiMode & Configuration.UI_MODE_NIGHT_MASK);
+        assertEquals(1.3f, configuration.fontScale, 0.01f);
+    }
+
     @Test public void mainActivityThemePickerSavesSelectedMode() {
         try (var screen = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity a = screen.get();

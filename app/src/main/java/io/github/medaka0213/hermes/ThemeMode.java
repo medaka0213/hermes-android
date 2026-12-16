@@ -34,9 +34,14 @@ final class ThemeMode {
         if (base == null) return null;
         String mode = get(base);
         if (SYSTEM.equals(mode)) return base;
+        return night(base, DARK.equals(mode));
+    }
+
+    /** The same context with only day or night changed. */
+    static Context night(Context base, boolean dark) {
         Configuration override = new Configuration();
         override.fontScale = 0; // 0 leaves the system's size in place.
-        int nightFlag = DARK.equals(mode) ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
+        int nightFlag = dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
         override.uiMode = (base.getResources().getConfiguration().uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | nightFlag;
         return base.createConfigurationContext(override);
     }
