@@ -1,8 +1,8 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_enabled="false">
         <shape>
-            <solid android:color="#A7ABA5" />
-            <stroke android:width="1dp" android:color="#8F948D" />
+            <solid android:color="@color/primary_bg_disabled" />
+            <stroke android:width="1dp" android:color="@color/primary_border_disabled" />
             <corners android:radius="3dp" />
         </shape>
     </item>
@@ -10,8 +10,8 @@
         <layer-list>
             <item android:top="2dp">
                 <shape>
-                    <solid android:color="#222426" />
-                    <stroke android:width="1dp" android:color="#0E0F10" />
+                    <solid android:color="@color/primary_bg_pressed" />
+                    <stroke android:width="1dp" android:color="@color/primary_bg" />
                     <corners android:radius="3dp" />
                 </shape>
             </item>
@@ -21,14 +21,14 @@
         <layer-list>
             <item>
                 <shape>
-                    <solid android:color="#000000" />
+                    <solid android:color="@color/primary_shadow" />
                     <corners android:radius="3dp" />
                 </shape>
             </item>
             <item android:bottom="3dp">
                 <shape>
-                    <solid android:color="#0E0F10" />
-                    <stroke android:width="1dp" android:color="#26282B" />
+                    <solid android:color="@color/primary_bg" />
+                    <stroke android:width="1dp" android:color="@color/primary_border" />
                     <corners android:radius="3dp" />
                 </shape>
             </item>

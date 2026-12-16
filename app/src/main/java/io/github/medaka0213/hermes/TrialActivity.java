@@ -36,6 +36,8 @@ public final class TrialActivity extends Activity {
         t.setBackgroundResource(R.drawable.primary);t.setPadding(dp(18),0,dp(18),0);t.setMinHeight(dp(48));
         t.setFocusable(true);return t;
     }
+    // This screen's own colours are for a light background, so its drawables must not turn dark.
+    @Override protected void attachBaseContext(Context base){super.attachBaseContext(ThemeMode.night(base,false));}
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         app=(TrialApp)getApplication();

@@ -14,6 +14,9 @@
         <TextView style="@style/BezelTitle" android:text="@string/unit_code"
             android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="9dp"
             android:maxLines="1" android:ellipsize="end" />
+        <Button style="@style/BezelAction" android:id="@+id/theme_btn"
+            android:text="@string/theme_btn" android:textSize="11sp"
+            android:fontFamily="monospace" android:textColor="@color/bezel_muted" />
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:fontFamily="monospace" android:textSize="11sp"
             android:textColor="@color/bezel_muted" android:text="@string/unit_ver" />

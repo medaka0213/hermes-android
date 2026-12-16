@@ -1,0 +1,15 @@
+<resources>
+    <style name="Trial" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowBackground">@color/chassis_bg</item>
+        <item name="android:statusBarColor">@color/bezel_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">@color/chassis_bg</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorPrimary">@color/bezel_bg</item>
+        <item name="android:colorPrimaryDark">@color/bezel_bg</item>
+        <item name="android:colorAccent">@color/signal_vermilion</item>
+        <item name="android:textColorPrimary">@color/ink_primary</item>
+        <item name="android:textColorSecondary">@color/ink_secondary</item>
+    </style>
+</resources>

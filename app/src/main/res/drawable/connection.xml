@@ -2,18 +2,18 @@
     android:width="168dp" android:height="76dp" android:viewportWidth="168" android:viewportHeight="76">
     <group android:translateX="2" android:translateY="3">
         <!-- Desktop Host schematic -->
-        <path android:fillColor="#EFEFED" android:pathData="M4,14h54v36h-54z" />
-        <path android:strokeColor="#0E0F10" android:strokeWidth="1.75" android:strokeLineCap="square"
+        <path android:fillColor="@color/panel_header" android:pathData="M4,14h54v36h-54z" />
+        <path android:strokeColor="@color/ink_primary" android:strokeWidth="1.75" android:strokeLineCap="square"
             android:pathData="M4,50V14H58V50 M0,53H62 M11,22H42 M11,28H31 M11,34H37" />
         <!-- Handheld Field Unit schematic -->
-        <path android:fillColor="#EFEFED" android:pathData="M118,5h34v60h-34z" />
-        <path android:fillColor="#0E0F10" android:pathData="M118,5h34v10h-34z" />
-        <path android:strokeColor="#0E0F10" android:strokeWidth="1.75" android:strokeLineCap="square"
+        <path android:fillColor="@color/panel_header" android:pathData="M118,5h34v60h-34z" />
+        <path android:fillColor="@color/bezel_bg" android:pathData="M118,5h34v10h-34z" />
+        <path android:strokeColor="@color/ink_primary" android:strokeWidth="1.75" android:strokeLineCap="square"
             android:pathData="M118,5H152V65H118Z M125,22H145 M125,28H140 M125,56H145" />
         <!-- Dotted telemetry bus -->
-        <path android:strokeColor="#757A73" android:strokeWidth="1.5" android:strokeLineCap="square"
+        <path android:strokeColor="@color/ink_hint" android:strokeWidth="1.5" android:strokeLineCap="square"
             android:pathData="M64,35H68 M72,35H76 M103,35H107 M111,35H115" />
         <!-- Signal Vermilion Hermes Wing mark -->
-        <path android:fillColor="#E04318" android:pathData="M78,26H101L97,31H84L82,34H94L91,38H87L83,45H78L84,31H80Z" />
+        <path android:fillColor="@color/signal_vermilion" android:pathData="M78,26H101L97,31H84L82,34H94L91,38H87L83,45H78L84,31H80Z" />
     </group>
 </vector>

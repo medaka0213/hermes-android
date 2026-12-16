@@ -32,9 +32,15 @@ public final class MainActivity extends Activity {
     private boolean editing;
     private String saved;
     private String pendingShare = "";
+    private String theme;
     Function<String, Webapp.Result> discovery = Webapp::check;
     private Future<?> request;
     private int generation;
+
+    @Override protected void attachBaseContext(android.content.Context newBase) {
+        theme = ThemeMode.get(newBase);
+        super.attachBaseContext(ThemeMode.wrap(newBase));
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -62,6 +68,8 @@ public final class MainActivity extends Activity {
             return true;
         });
         findViewById(R.id.paste).setOnClickListener(v -> paste());
+        View themeBtn = findViewById(R.id.theme_btn);
+        if (themeBtn != null) themeBtn.setOnClickListener(v -> ThemeMode.showPicker(this, false));
         connect.setOnClickListener(v -> check());
         change.setOnClickListener(v -> show(!editing));
         findViewById(R.id.forget).setOnClickListener(v -> {
@@ -84,7 +92,11 @@ public final class MainActivity extends Activity {
             if (paired()) startActivity(new Intent(this, TrialActivity.class));
             else visible(R.id.adb_hint, true);
         });
-        show(saved.isEmpty());
+        // A recreated screen keeps the form open if it was open, with what was typed. Fields do not
+        // save their own text (the Field style), so the address is carried here.
+        show(state == null ? saved.isEmpty() : state.getBoolean("editing", saved.isEmpty()));
+        String typed = state == null ? null : state.getString("address");
+        if (typed != null) address.setText(typed);
         if (state != null) pendingShare = state.getString("pendingShare", "");
         captureShare(getIntent());
     }
@@ -92,6 +104,8 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("pendingShare", pendingShare);
+        out.putBoolean("editing", editing);
+        if (editing) out.putString("address", address.getText().toString());
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -130,6 +144,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (!ThemeMode.get(this).equals(theme)) {
+            recreate();
+            return;
+        }
         refreshTrialLink();
     }
 

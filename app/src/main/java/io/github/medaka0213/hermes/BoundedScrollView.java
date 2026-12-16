@@ -14,6 +14,8 @@ public final class BoundedScrollView extends ScrollView {
         super(context);
         maxDp = 200;
         maxFraction = 0.28f;
+        // Inside the scrolling panel area a drag moves this first, then the area around it.
+        setNestedScrollingEnabled(true);
     }
 
     /** A card in the layout that waits for the user's answer, so it may be taller. */
@@ -21,6 +23,7 @@ public final class BoundedScrollView extends ScrollView {
         super(context, attributes);
         maxDp = 320;
         maxFraction = 0.38f;
+        setNestedScrollingEnabled(true);
     }
 
     @Override protected void onMeasure(int width, int height) {

@@ -22,7 +22,7 @@
     <ImageView android:id="@+id/media_preview" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:maxHeight="220dp"
         android:adjustViewBounds="true" android:scaleType="fitCenter"
-        android:background="#FFFFFF" android:padding="6dp" android:visibility="gone"
+        android:background="@color/surface_elevated" android:padding="6dp" android:visibility="gone"
         android:contentDescription="@string/zoom" />
 
     <Button style="@style/KeycapSecondary" android:id="@+id/media_action"

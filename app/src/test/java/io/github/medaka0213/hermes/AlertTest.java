@@ -189,6 +189,11 @@ public class AlertTest {
         }
     }
 
+    @Test public void tablesReadAsPlainRowsInAPreview() {
+        assertEquals("結果\n項目 | 時間\nテスト | 48s\nrun a | b", ChatAlerts.cleanPreview(
+                "## 結果\n\n| 項目 | 時間 |\n|:-----|-----:|\n| テスト | 48s |\nrun a | b", 240).replace("\n\n", "\n"));
+    }
+
     @Test public void approvalCommandPreviewPreservesLiteralSymbols() {
         String preview = ChatAlerts.extractPreview("approval.request",
                 fields("description", "**Delete** old backup", "command", "rm -rf cache__backup `tmp`"));

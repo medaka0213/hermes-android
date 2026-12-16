@@ -1,0 +1,37 @@
+<resources>
+    <!-- Olympus Dark (Hermes v1.0.0 LENS_0 inspired dark instrument palette) -->
+    <color name="chassis_bg">#041414</color>
+    <color name="bezel_bg">#020B0B</color>
+    <color name="bezel_ink">#F6EBDC</color>
+    <color name="bezel_muted">#8DA6A4</color>
+    <color name="panel_bg">#081E1E</color>
+    <color name="panel_header">#0D2929</color>
+    <color name="surface_elevated">#0E2D2D</color>
+    <color name="telemetry_bg">#061919</color>
+    <color name="panel_border">#1F4242</color>
+    <color name="grid_hairline">#173535</color>
+    <color name="ink_primary">#F5EDE0</color>
+    <color name="ink_secondary">#B3C7C5</color>
+    <color name="ink_hint">#7C9694</color>
+    <color name="signal_vermilion">#F2643A</color>
+    <color name="signal_vermilion_dark">#FFB39B</color>
+    <color name="signal_vermilion_tint">#331710</color>
+    <color name="led_green">#34D399</color>
+    <color name="led_green_tint">#0E2E24</color>
+    <color name="terminal_bg">#030D0D</color>
+    <color name="terminal_ink">#EBF4F2</color>
+    <color name="user_header_bg">#133838</color>
+    <color name="keycap_bg">#0E2C2C</color>
+    <color name="keycap_bg_pressed">#163B3B</color>
+    <color name="keycap_bg_disabled">#071A1A</color>
+    <color name="keycap_border">#295454</color>
+    <color name="keycap_border_disabled">#173232</color>
+    <color name="keycap_shadow">#020B0B</color>
+    <color name="primary_bg">#155E54</color>
+    <color name="primary_bg_pressed">#1C766A</color>
+    <color name="primary_bg_disabled">#1A3535</color>
+    <color name="primary_border">#278578</color>
+    <color name="primary_border_disabled">#234242</color>
+    <color name="primary_shadow">#020B0B</color>
+    <color name="ripple_tint">#33F5EDE0</color>
+</resources>

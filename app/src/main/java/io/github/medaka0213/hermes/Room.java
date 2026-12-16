@@ -39,6 +39,9 @@ final class Room {
     private final TextView controlsToggle, queueBanner, queueBtn, stopCompact;
     private final View controlsStrip, attachmentsBar, completionBar, errorCard, clarifyCard, approvalCard, approvalCodeScroll;
     private final android.widget.LinearLayout attachmentsList, completionList, liveWorkHost, todoHost, clarifyChoices;
+    /** Scrolls the panels between the conversation and the composer. */
+    private final android.widget.ScrollView dock;
+    private String revealedClarify, revealedApproval;
     private final TextView clarifyQuestion, clarifyMultiSend;
     private final TextView approvalTitle, approvalDesc, approvalCwd, approvalCode;
     private final TextView approvalOnce, approvalDeny, approvalMore;
@@ -164,6 +167,7 @@ final class Room {
         clarifyQuestion = activity.findViewById(R.id.clarify_question);
         clarifyChoices = activity.findViewById(R.id.clarify_choices);
         clarifyMultiSend = activity.findViewById(R.id.clarify_multi_send);
+        dock = activity.findViewById(R.id.dock);
         approvalCard = activity.findViewById(R.id.approval_card);
         approvalTitle = activity.findViewById(R.id.approval_title);
         approvalDesc = activity.findViewById(R.id.approval_desc);
@@ -997,7 +1001,16 @@ final class Room {
         return path.isEmpty() ? "" : activity.getString(R.string.edit_preview_label, path);
     }
 
+    /** A new question starts at the top of the panel area, so it is read before it is answered. */
+    private void reveal(View card) {
+        if (dock != null) card.post(() -> dock.scrollTo(0, card.getTop()));
+    }
+
     private boolean approvalPreviewClipped() {
+        // Scrolled past the top of the card, part of what is being approved is off screen.
+        android.graphics.Rect seen = new android.graphics.Rect();
+        if (approvalCard != null && approvalCard.getHeight() > 0
+                && (!approvalCard.getLocalVisibleRect(seen) || seen.top > 0)) return true;
         if (approvalCode == null) return false;
         int shown = approvalCode.getMaxLines();
         return approvalCode.getText().toString().split("\n", -1).length > shown || approvalCode.getLineCount() > shown;
@@ -1143,6 +1156,10 @@ final class Room {
             return;
         }
         clarifyCard.setVisibility(View.VISIBLE);
+        if (!text(clarifyPrompt, "prompt_id").equals(revealedClarify)) {
+            revealedClarify = text(clarifyPrompt, "prompt_id");
+            reveal(clarifyCard);
+        }
         if (clarifyQuestion != null) clarifyQuestion.setText(text(clarifyPrompt, "question"));
         JSONArray choices = clarifyPrompt.optJSONArray("choices");
         boolean multi = clarifyPrompt.optBoolean("multi_select");
@@ -1204,6 +1221,10 @@ final class Room {
             return;
         }
         approvalCard.setVisibility(View.VISIBLE);
+        if (!text(approval, "prompt_id").equals(revealedApproval)) {
+            revealedApproval = text(approval, "prompt_id");
+            reveal(approvalCard);
+        }
         reviewButton.setVisibility(View.VISIBLE);
         reviewButton.setEnabled(canApprove);
         if (approvalTitle != null) {
@@ -2656,7 +2677,7 @@ final class Room {
                 if (bar != null) bar.setBackgroundColor(activity.getColor(message.mine ? R.color.user_header_bg : R.color.panel_header));
                 speaker.setText(message.mine ? R.string.me : R.string.app_title);
                 speaker.setTextColor(activity.getColor(message.mine ? R.color.bezel_ink : R.color.ink_secondary));
-                int bodyBg = message.mine ? 0xFFFFFFFF : activity.getColor(R.color.panel_bg);
+                int bodyBg = activity.getColor(message.mine ? R.color.surface_elevated : R.color.panel_bg);
                 content.setBackgroundColor(bodyBg);
                 if (blocks != null) blocks.setBackgroundColor(bodyBg);
             }
