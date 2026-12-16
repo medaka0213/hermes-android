@@ -117,7 +117,10 @@ public class ChatTest {
             socket.reply("session.resume", snapshot("A").put("messages_omitted", true));
             socket.reply("session.transcript", fields("session_id", "A", "rows", new JSONArray()));
 
+            ((EditText)a.findViewById(R.id.draft)).setText("unsent in A");
             a.openBranchedSession("B");
+            java.util.Map<String, String> drafts = ReflectionHelpers.getField(a, "sessionDrafts");
+            assertEquals("unsent in A", drafts.get("A"));
             socket.reply("session.detach", fields());
             socket.reply("session.list", fields("sessions", new JSONArray().put(fields("session_id", "B", "title", "Branch"))));
             socket.reply("session.list", fields("sessions", new JSONArray()));

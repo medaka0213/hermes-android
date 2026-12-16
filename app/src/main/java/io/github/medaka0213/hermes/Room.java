@@ -1979,9 +1979,11 @@ final class Room {
                 // A folder or a kind such as "@file:" goes on completing.
                 String replacement = reference.endsWith("/") || reference.endsWith(":") ? reference : reference + " ";
                 String next = cur.substring(0, safeStart) + replacement + cur.substring(safeEnd);
+                hideCompletions();
                 draft.setText(next);
                 draft.setSelection(Math.min(next.length(), safeStart + replacement.length()));
-                hideCompletions();
+                // The text watcher ran before the cursor moved, so ask again from here.
+                if (!replacement.endsWith(" ")) scheduleCompletion(draft.getText().toString());
             });
         });
     }
@@ -2547,6 +2549,7 @@ final class Room {
                     if (editBtn != null) {
                         editBtn.setVisibility(message.mine ? View.VISIBLE : View.GONE);
                         editBtn.setOnClickListener(x -> {
+                            if (!draft.isEnabled()) return;
                             String unsent = draft.getText().toString();
                             draft.setText(unsent.trim().isEmpty() || unsent.equals(message.body)
                                     ? message.body : unsent + "\n" + message.body);

@@ -706,20 +706,23 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     void leaveRoom() {
-        if (room == null) return;
+        if (room != null && closeRoom()) showList();
+    }
+
+    /** Leaves the open chat and keeps its unsent draft; false while it cannot be left. */
+    private boolean closeRoom() {
         String draftText = room.currentDraft();
         String roomId = room.id();
-        if (!room.leave()) return;
+        if (!room.leave()) return false;
         if (draftText != null && !draftText.isEmpty()) sessionDrafts.put(roomId, draftText);
         else sessionDrafts.remove(roomId);
         room = null;
-        showList();
+        return true;
     }
 
     void openBranchedSession(String sessionId) {
         if (sessionId == null || sessionId.isEmpty() || !connected || gateway == null) return;
-        if (room != null && !room.leave()) return;
-        room = null;
+        if (room != null && !closeRoom()) return;
         target = sessionId;
         targetUser = username;
         showList(); // The loaded list resumes the target.

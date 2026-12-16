@@ -172,6 +172,17 @@ public class MessageActionsCommandsTest {
             compList.getChildAt(0).performClick();
             assertEquals("check @src/App.java ", draft.getText().toString());
 
+            // Choosing a folder goes on to its contents
+            draft.setText("");
+            draft.append("@sr");
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
+            calls.remove(calls.size() - 1).done().accept(fields("items", new JSONArray().put(fields("text", "@folder:src/"))));
+            compList.getChildAt(0).performClick();
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
+            Req deeper = calls.remove(calls.size() - 1);
+            assertEquals("@folder:src/", deeper.params().getString("word"));
+            draft.setText("");
+
             // Usage button -> session.usage
             a.findViewById(R.id.usage_btn).performClick();
             assertEquals("session.stats", calls.get(4).method());
