@@ -1,25 +1,34 @@
-//! The window: conversations on the left, the open conversation on the right.
+//! The window: conversations on the left, the open conversation on the right. Narrower than
+//! [`NARROW_WIDTH`] (a phone held upright, a small window), one of the two fills it at a time and
+//! Back (Esc, or Android's back) returns from the conversation to the list.
 //!
 //! Only the rows in view and about one screen either side are built; rows outside become two spacers
 //! sized from measured (or, until measured, estimated) heights. The list is anchored to the bottom,
 //! so older pages are prepended without moving what is on screen.
+//!
+//! With `touch` (the Android build), a drag that starts on a row still scrolls, a tap is a touch
+//! that moved less than [`TOUCH_SLOP`], and a flick carries on and slows down.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iced::widget::{
-    Column, button, column, container, markdown, operation, row, scrollable, sensor, space, text, text_input,
+    Column, button, column, container, markdown, mouse_area, operation, row, scrollable, sensor, space, text,
+    text_input,
 };
-use iced::{Element, Fill, Font, Size, Subscription, Task, Theme, window};
+use iced::{Element, Fill, Font, Length, Padding, Point, Size, Subscription, Task, Theme, keyboard, touch, window};
 use serde_json::json;
 
-use crate::cache::{HistoryCache, MarkdownCache, Thread};
-use crate::gateway::{self, Decode, Event, Handle, Reply};
+use hermes_core::cache::{HistoryCache, Thread};
+use hermes_core::net::{self, Auth, Endpoint};
+use hermes_core::transcript::{self, Entry, Role, SessionRow, Work};
+
+use crate::link::{self as gateway, Decode, Event, Handle, Markdown, Page, Reply};
 use crate::metrics::{Open, Record, Recorder};
-use crate::net::{self, Auth, Endpoint};
-use crate::transcript::{self, Entry, Page, Role, SessionRow, Work};
+
+type MarkdownCache = hermes_core::cache::MarkdownCache<Markdown>;
 
 const HISTORY_BUDGET: usize = 8 << 20;
 const HISTORY_THREADS: usize = 12;
@@ -28,6 +37,18 @@ const MARKDOWN_ITEMS: usize = 400;
 const LIST_LIMIT: u64 = 80;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const TOOL_PREVIEW_LINES: usize = 40;
+/// Narrower than this (logical pixels), the list and the conversation take turns.
+const NARROW_WIDTH: f32 = 640.0;
+const SIDEBAR_WIDTH: f32 = 300.0;
+/// A touch that moves less than this is a tap (Android's touch slop is 8 dp).
+const TOUCH_SLOP: f32 = crate::touch::SLOP;
+/// Finger positions this recent set a flick's speed.
+const FLING_SAMPLES: Duration = Duration::from_millis(100);
+/// Slower flicks stop with the finger.
+const FLING_MIN_SPEED: f32 = 300.0;
+/// A flick's speed falls to 1/e in this many seconds, and it stops below `FLING_STOP_SPEED`.
+const FLING_DECAY: f32 = 0.35;
+const FLING_STOP_SPEED: f32 = 40.0;
 
 #[derive(Debug, Clone)]
 pub struct Bench {
@@ -45,6 +66,59 @@ pub struct Options {
     pub metrics: Option<PathBuf>,
     pub bench: Option<Bench>,
     pub dark: bool,
+    /// Driven by touch (the Android build): larger targets, tap and flick handling, and Back at
+    /// the list leaves the app.
+    pub touch: bool,
+    /// Where the system's bars and the on-screen keyboard cover the window now. Android draws
+    /// them over the app and says nothing when they move, so it is asked again after a resize
+    /// and while the screen is being touched.
+    pub insets: Option<fn() -> Insets>,
+}
+
+/// The edges of the window something else covers, in logical pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Insets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+/// How long after a resize or a touch the insets are asked for again: the keyboard and the bars
+/// slide in after the touch that brings them.
+const INSETS_SETTLE: Duration = Duration::from_millis(1200);
+const INSETS_POLL: Duration = Duration::from_millis(150);
+
+/// Which of the two fills a narrow window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Pane {
+    #[default]
+    List,
+    Thread,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scroller {
+    List,
+    Thread,
+}
+
+/// The finger on the screen, followed to tell taps from drags and to measure flicks.
+struct Gesture {
+    finger: touch::Finger,
+    start: Point,
+    scroller: Scroller,
+    /// Farthest from `start` so far.
+    moved: f32,
+    /// Recent (time, y) positions, oldest first.
+    samples: VecDeque<(Instant, f32)>,
+}
+
+/// A flick carrying on after the finger left: `velocity` is in scroll offset pixels a second.
+struct Fling {
+    scroller: Scroller,
+    velocity: f32,
+    last: Instant,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,10 +201,30 @@ pub struct App {
     started: Instant,
     list_pending_draw: bool,
     startup_reported: bool,
+    /// The window's width in logical pixels.
+    width: f32,
+    pane: Pane,
+    gesture: Option<Gesture>,
+    /// The last touch that ended moved past the slop: the release that ends it is not a tap.
+    dragged: bool,
+    fling: Option<Fling>,
+    insets: Insets,
+    /// Until when the insets are asked for again (`INSETS_SETTLE`).
+    insets_until: Option<Instant>,
+    /// How far the list is scrolled, to put it back after a narrow window showed a conversation.
+    list_offset: f32,
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    Resized(Size),
+    Back,
+    Touch(touch::Event),
+    FlingFrame(Instant),
+    Insets(Instant),
+    ListScrolled(f32),
+    /// A release on a touch row: acted on only if the touch did not drag.
+    Tap(Box<Msg>),
     Gateway(Event),
     UrlChanged(String),
     UserChanged(String),
@@ -151,6 +245,25 @@ pub enum Msg {
 
 fn scroller_id() -> iced::widget::Id {
     iced::widget::Id::new("thread")
+}
+
+fn list_id() -> iced::widget::Id {
+    iced::widget::Id::new("list")
+}
+
+/// Window sizes, Back, and touches, whoever else handled them.
+fn platform_event(event: iced::Event, status: iced::event::Status, _window: window::Id) -> Option<Msg> {
+    use keyboard::key::Named;
+    match event {
+        iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => Some(Msg::Resized(size)),
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), .. })
+            if status == iced::event::Status::Ignored && matches!(named, Named::Escape | Named::BrowserBack | Named::GoBack) =>
+        {
+            Some(Msg::Back)
+        }
+        iced::Event::Touch(event) => Some(Msg::Touch(event)),
+        _ => None,
+    }
 }
 
 impl App {
@@ -186,8 +299,17 @@ impl App {
             started,
             list_pending_draw: false,
             startup_reported: false,
+            width: 1120.0,
+            pane: Pane::List,
+            gesture: None,
+            dragged: false,
+            fling: None,
+            insets: Insets::default(),
+            insets_until: None,
+            list_offset: 0.0,
             opts,
         };
+        app.watch_insets();
         if app.opts.token_file.is_some() && app.opts.url.is_some() {
             app.connect_with_token();
         }
@@ -224,6 +346,7 @@ impl App {
     }
 
     fn forget_conversations(&mut self) {
+        self.pane = Pane::List;
         self.sessions.clear();
         self.list_error = None;
         self.selected = None;
@@ -269,11 +392,140 @@ impl App {
         if let Some(connection) = &self.connection {
             subs.push(gateway::subscription(connection.clone()).map(Msg::Gateway));
         }
-        // Frame events only while a first draw is being timed: an idle window wakes for nothing.
+        // Frame events only while a first draw is being timed, or a flick runs: an idle window
+        // wakes for nothing.
         if self.awaiting_draw || self.list_pending_draw {
             subs.push(window::frames().map(|_| Msg::Frame));
         }
+        if self.fling.is_some() {
+            subs.push(window::frames().map(Msg::FlingFrame));
+        }
+        if self.insets_until.is_some() {
+            subs.push(iced::time::every(INSETS_POLL).map(Msg::Insets));
+        }
+        subs.push(iced::event::listen_with(platform_event));
         Subscription::batch(subs)
+    }
+
+    /// One of the list and the conversation at a time.
+    fn narrow(&self) -> bool {
+        self.width - self.insets.left - self.insets.right < NARROW_WIDTH
+    }
+
+    /// In a narrow window, the conversation is in front: it is chosen and its pane is up.
+    fn thread_in_front(&self) -> bool {
+        self.pane == Pane::Thread && self.thread.is_some()
+    }
+
+    /// Reads the insets now and keeps reading them for a while, if the platform has them.
+    fn watch_insets(&mut self) {
+        if self.opts.insets.is_some() {
+            self.read_insets();
+            self.insets_until = Some(Instant::now() + INSETS_SETTLE);
+        }
+    }
+
+    fn read_insets(&mut self) {
+        if let Some(insets) = self.opts.insets {
+            self.insets = insets();
+        }
+    }
+
+    fn back(&mut self) -> Task<Msg> {
+        if self.narrow() && self.thread_in_front() {
+            self.pane = Pane::List;
+            self.fling = None;
+            // The list's scroller is a new one: put it where it was.
+            return operation::scroll_to(list_id(), scrollable::AbsoluteOffset { x: 0.0, y: self.list_offset });
+        }
+        // Back from the top of a phone app leaves it; a desktop window stays open.
+        if self.opts.touch { iced::exit() } else { Task::none() }
+    }
+
+    fn scroller_at(&self, at: Point) -> Scroller {
+        let thread = if self.narrow() { self.thread_in_front() } else { at.x - self.insets.left >= SIDEBAR_WIDTH };
+        if thread { Scroller::Thread } else { Scroller::List }
+    }
+
+    /// Follows one finger: how far it moved (for taps) and how fast it left (for flicks).
+    fn on_touch(&mut self, event: touch::Event) {
+        let now = Instant::now();
+        match event {
+            touch::Event::FingerPressed { id, position } => {
+                if self.gesture.is_some() {
+                    return;
+                }
+                self.fling = None;
+                let scroller = self.scroller_at(position);
+                self.gesture =
+                    Some(Gesture { finger: id, start: position, scroller, moved: 0.0, samples: VecDeque::from([(now, position.y)]) });
+            }
+            touch::Event::FingerMoved { id, position } => {
+                let Some(g) = self.gesture.as_mut().filter(|g| g.finger == id) else { return };
+                g.moved = g.moved.max(position.distance(g.start));
+                g.samples.push_back((now, position.y));
+                while g.samples.len() > 2 && now.duration_since(g.samples[0].0) > FLING_SAMPLES {
+                    g.samples.pop_front();
+                }
+            }
+            touch::Event::FingerLifted { id, position } => {
+                if self.gesture.as_ref().is_none_or(|g| g.finger != id) {
+                    return;
+                }
+                let Some(g) = self.gesture.take() else { return };
+                self.dragged = g.moved >= TOUCH_SLOP;
+                // Sideways (a code block or a table scrolled across) does not flick up or down.
+                let travel = position - g.start;
+                if !self.dragged || travel.x.abs() > travel.y.abs() {
+                    return;
+                }
+                // Positions from the last moments: a finger that stopped before lifting does not flick.
+                let Some(&(t0, y0)) = g.samples.iter().find(|(t, _)| now.duration_since(*t) <= FLING_SAMPLES) else { return };
+                let seconds = now.duration_since(t0).as_secs_f32().max(1.0 / 120.0);
+                let finger = (position.y - y0) / seconds;
+                if finger.abs() < FLING_MIN_SPEED {
+                    return;
+                }
+                // The conversation is anchored to its bottom, so its offset grows as the finger
+                // moves down (towards older rows); the list's offset grows as it moves up.
+                let velocity = match g.scroller {
+                    Scroller::Thread => finger,
+                    Scroller::List => -finger,
+                };
+                self.fling = Some(Fling { scroller: g.scroller, velocity, last: now });
+            }
+            touch::Event::FingerLost { id, .. } => {
+                if self.gesture.as_ref().is_some_and(|g| g.finger == id) {
+                    self.gesture = None;
+                    self.dragged = true;
+                }
+            }
+        }
+    }
+
+    fn fling_frame(&mut self, now: Instant) -> Task<Msg> {
+        let Some(fling) = self.fling.as_mut() else { return Task::none() };
+        let seconds = now.saturating_duration_since(fling.last).as_secs_f32().min(0.05);
+        fling.last = now;
+        let delta = fling.velocity * seconds;
+        fling.velocity *= (-seconds / FLING_DECAY).exp();
+        let id = match fling.scroller {
+            Scroller::Thread => scroller_id(),
+            Scroller::List => list_id(),
+        };
+        if fling.velocity.abs() < FLING_STOP_SPEED {
+            self.fling = None;
+        }
+        operation::scroll_by(id, scrollable::AbsoluteOffset { x: 0.0, y: delta })
+    }
+
+    /// Whether the touch that just ended was a drag. Read when its release arrives: the finger's
+    /// own events come from the subscription, so the gesture may or may not have ended yet.
+    fn was_drag(&self) -> bool {
+        match &self.gesture {
+            Some(g) => g.moved >= TOUCH_SLOP,
+            None => self.dragged,
+        }
     }
 
     fn call(&mut self, method: &'static str, params: serde_json::Value, decode: Decode, purpose: Call) -> bool {
@@ -319,6 +571,30 @@ impl App {
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::Resized(size) => {
+                self.width = size.width;
+                self.watch_insets();
+            }
+            Msg::Back => return self.back(),
+            Msg::Touch(event) => {
+                if matches!(event, touch::Event::FingerPressed { .. }) {
+                    self.watch_insets();
+                }
+                self.on_touch(event);
+            }
+            Msg::FlingFrame(now) => return self.fling_frame(now),
+            Msg::ListScrolled(offset) => self.list_offset = offset,
+            Msg::Insets(now) => {
+                self.read_insets();
+                if self.insets_until.is_some_and(|until| now >= until) {
+                    self.insets_until = None;
+                }
+            }
+            Msg::Tap(msg) => {
+                if !self.was_drag() {
+                    return self.update(*msg);
+                }
+            }
             Msg::UrlChanged(v) => self.url_input = v,
             Msg::UserChanged(v) => self.user_input = v,
             Msg::PasswordChanged(v) => self.password_input = v,
@@ -519,10 +795,17 @@ impl App {
     }
 
     fn select(&mut self, id: String) -> Task<Msg> {
+        let returning = self.narrow() && self.pane == Pane::List;
+        self.pane = Pane::Thread;
         // Shown, or on its way: nothing to do. A first read that failed is tried again.
         let settled = self.thread.as_ref().is_some_and(|t| t.loaded) || self.opening;
         if self.selected.as_deref() == Some(&id) && self.thread.is_some() && settled {
-            return Task::none();
+            // Back in front of a narrow window, its scroller is a new one: put it where it was.
+            return if returning {
+                operation::scroll_to(scroller_id(), scrollable::AbsoluteOffset { x: 0.0, y: self.window.from_bottom })
+            } else {
+                Task::none()
+            };
         }
         if let Some(previous) = self.thread.take() {
             self.history.put(previous);
@@ -792,19 +1075,52 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Msg> {
-        let main: Element<'_, Msg> = match &self.phase {
+        let main = match &self.phase {
             Phase::SignIn => self.sign_in(None),
             Phase::Offline(reason) if self.opts.token_file.is_none() && self.gateway.is_none() && self.sessions.is_empty() => {
                 self.sign_in(Some(reason))
             }
+            // Two places in every layout, each pane always in its own. Containers are transparent
+            // in iced's widget tree, so with one place the list's scroller would take over the
+            // conversation's scroll position, and the other way round.
+            _ if self.narrow() => {
+                let hidden = || space::horizontal().width(0).into();
+                let (list, thread) =
+                    if self.thread_in_front() { (hidden(), self.thread_view()) } else { (self.sidebar(), hidden()) };
+                row![list, thread].height(Fill).into()
+            }
             _ => row![self.sidebar(), self.thread_view()].height(Fill).into(),
         };
-        main
+        // Always wrapped, so that insets arriving later do not rebuild (and reset) what is inside.
+        let Insets { top, right, bottom, left } = self.insets;
+        container(main).padding(Padding { top, right, bottom, left }).into()
+    }
+
+    /// Padding for something tapped: larger by touch, where a target is a finger wide.
+    fn target(&self, desktop: [u16; 2], touch: [u16; 2]) -> Padding {
+        let [v, h] = if self.opts.touch { touch } else { desktop };
+        Padding::from([v, h])
+    }
+
+    /// A row or toggle the reader taps. On desktop a button; by touch an area that lets a drag
+    /// that starts on it scroll the list it is in, and acts only on a tap.
+    fn tappable<'a>(&self, content: impl Into<Element<'a, Msg>>, msg: Msg, selected: bool, width: Length, padding: Padding) -> Element<'a, Msg> {
+        if self.opts.touch {
+            let style = if selected { container::bordered_box } else { container::transparent };
+            mouse_area(container(content).padding(padding).width(width).style(style)).on_release(Msg::Tap(Box::new(msg))).into()
+        } else {
+            button(content)
+                .width(width)
+                .padding(padding)
+                .style(if selected { button::secondary } else { button::text })
+                .on_press(msg)
+                .into()
+        }
     }
 
     fn sign_in<'a>(&'a self, error: Option<&'a str>) -> Element<'a, Msg> {
         let mut form = column![
-            text("Hermes Desktop Lite").size(24),
+            text(if self.opts.touch { "Hermes Lite" } else { "Hermes Desktop Lite" }).size(24),
             text("Webapp のサーバー URL とアカウントでサインインします。パスワードは保存しません。").size(13).style(text::secondary),
             text_input("https://hermes.example.com", &self.url_input).on_input(Msg::UrlChanged).padding(8),
             text_input("ユーザー名", &self.user_input).on_input(Msg::UserChanged).padding(8),
@@ -816,7 +1132,12 @@ impl App {
         if let Some(error) = error {
             form = form.push(text(error).style(text::danger));
         }
-        container(form).center(Fill).into()
+        if self.opts.touch {
+            // Near the top: the on-screen keyboard covers the lower half.
+            container(form).center_x(Fill).padding(Padding { top: 32.0, ..Padding::new(16.0) }).into()
+        } else {
+            container(form).center(Fill).into()
+        }
     }
 
     fn sidebar(&self) -> Element<'_, Msg> {
@@ -832,6 +1153,7 @@ impl App {
             Phase::SignIn => space::horizontal().into(),
         };
         let mut list = Column::new().spacing(2);
+        let padding = self.target([6, 10], [12, 12]);
         for session in &self.sessions {
             let selected = self.selected.as_deref() == Some(session.id.as_str());
             let title = if session.title.is_empty() { session.preview.as_str() } else { session.title.as_str() };
@@ -840,13 +1162,7 @@ impl App {
                 text(format!("{} 件", session.messages)).size(11).style(text::secondary),
             ]
             .spacing(2);
-            list = list.push(
-                button(label)
-                    .width(Fill)
-                    .padding([6, 10])
-                    .style(if selected { button::secondary } else { button::text })
-                    .on_press(Msg::Select(session.id.clone())),
-            );
+            list = list.push(self.tappable(label, Msg::Select(session.id.clone()), selected, Fill, padding));
         }
         if let Some(error) = &self.list_error {
             list = list.push(text(error.as_str()).size(12).style(text::danger));
@@ -868,8 +1184,10 @@ impl App {
             .into(),
             (None, None) => space::horizontal().into(),
         };
-        container(column![status, scrollable(list).height(Fill), footer].spacing(8).padding(10))
-            .width(300)
+        let width = if self.narrow() { Length::Fill } else { Length::Fixed(SIDEBAR_WIDTH) };
+        let list = scrollable(list).id(list_id()).height(Fill).on_scroll(|v| Msg::ListScrolled(v.absolute_offset().y));
+        container(column![status, list, footer].spacing(8).padding(10))
+            .width(width)
             .height(Fill)
             .style(container::rounded_box)
             .into()
@@ -879,6 +1197,25 @@ impl App {
         let Some(thread) = &self.thread else {
             return container(text("左の一覧から会話を選んでください").style(text::secondary)).center(Fill).into();
         };
+        let name = if thread.title.is_empty() { thread.session_id.as_str() } else { thread.title.as_str() };
+        let title = text(transcript::truncate(name, 160)).size(16);
+        // A narrow window shows one pane: the way back to the list is on screen too.
+        let header: Element<'_, Msg> = if self.narrow() {
+            row![
+                button(text("‹ 一覧").size(15)).style(button::text).padding(self.target([4, 8], [12, 12])).on_press(Msg::Back),
+                title,
+            ]
+            .spacing(4)
+            .align_y(iced::Alignment::Center)
+            .into()
+        } else {
+            title.into()
+        };
+        let header = container(header).padding(if self.narrow() { [2, 4] } else { [10, 16] }).width(Fill);
+        column![header, self.thread_body(thread)].width(Fill).into()
+    }
+
+    fn thread_body<'a>(&'a self, thread: &'a Thread) -> Element<'a, Msg> {
         if let Some(error) = &self.open_error {
             return container(text(error.as_str()).style(text::danger)).center(Fill).into();
         }
@@ -889,7 +1226,10 @@ impl App {
             } else if thread.has_older() {
                 column![
                     text("最近の記録はツールの実行だけです").style(text::secondary),
-                    button(text("以前のメッセージを表示").size(13)).style(button::text).on_press(Msg::LoadOlder),
+                    button(text("以前のメッセージを表示").size(13))
+                        .style(button::text)
+                        .padding(self.target([5, 10], [12, 16]))
+                        .on_press(Msg::LoadOlder),
                 ]
                 .spacing(8)
                 .align_x(iced::Alignment::Center)
@@ -902,12 +1242,13 @@ impl App {
         let (first, end, above, below) = visible_range(thread, &self.window);
         let mut items = Column::new().width(Fill);
         if thread.has_older() {
-            let label = if self.older_pending { "読み込み中…" } else { "以前のメッセージを表示" };
-            items = items.push(
-                container(button(text(label).size(13)).style(button::text).on_press_maybe((!self.older_pending).then_some(Msg::LoadOlder)))
-                    .center_x(Fill)
-                    .padding(6),
-            );
+            let label = text(if self.older_pending { "読み込み中…" } else { "以前のメッセージを表示" }).size(13);
+            let control: Element<'_, Msg> = if self.older_pending {
+                container(label).padding(self.target([5, 10], [12, 16])).into()
+            } else {
+                self.tappable(label, Msg::LoadOlder, false, Length::Shrink, self.target([5, 10], [12, 16]))
+            };
+            items = items.push(container(control).center_x(Fill).padding(6));
         }
         items = items.push(space::vertical().height(above));
         for entry in &thread.entries[first..end] {
@@ -920,14 +1261,7 @@ impl App {
             );
         }
         items = items.push(space::vertical().height(below));
-        let header = container(text(if thread.title.is_empty() { thread.session_id.as_str() } else { thread.title.as_str() }).size(16))
-            .padding([10, 16]);
-        column![
-            header,
-            scrollable(items).id(scroller_id()).anchor_bottom().on_scroll(Msg::Scrolled).height(Fill).width(Fill),
-        ]
-        .width(Fill)
-        .into()
+        scrollable(items).id(scroller_id()).anchor_bottom().on_scroll(Msg::Scrolled).height(Fill).width(Fill).into()
     }
 
     fn entry_view<'a>(&'a self, session: &str, entry: &'a Entry) -> Element<'a, Msg> {
@@ -944,7 +1278,15 @@ impl App {
                 }
                 if !entry.text.is_empty() {
                     let content: Element<'a, Msg> = match self.md.get(session, entry.key) {
-                        Some(items) => markdown::view(items, markdown::Settings::with_text_size(15, &self.theme())).map(|_| Msg::Link),
+                        Some(items) => {
+                            let settings = markdown::Settings::with_text_size(15, &self.theme());
+                            let md = if self.opts.touch {
+                                markdown::view_with(items, settings, &crate::touch::Viewer)
+                            } else {
+                                markdown::view(items, settings)
+                            };
+                            md.map(|_| Msg::Link)
+                        }
                         None => text(entry.text.as_str()).size(15).into(),
                     };
                     parts = parts.push(content);
@@ -959,12 +1301,10 @@ impl App {
 
     fn work_view<'a>(&'a self, key: i64, work: &'a Work) -> Element<'a, Msg> {
         let open = self.expanded.contains(&key);
-        let toggle = button(text(format!("{} ツール {} 件", if open { "▾" } else { "▸" }, work.calls.len())).size(12))
-            .style(button::text)
-            .padding([2, 4])
-            .on_press(Msg::ToggleWork(key));
+        let label = text(format!("{} ツール {} 件", if open { "▾" } else { "▸" }, work.calls.len())).size(12);
+        let toggle = self.tappable(label, Msg::ToggleWork(key), false, Length::Shrink, self.target([2, 4], [10, 6]));
         if !open {
-            return toggle.into();
+            return toggle;
         }
         // Built only when opened: a long chain of large outputs costs nothing until then.
         let mut calls = Column::new().spacing(8);
@@ -1397,5 +1737,117 @@ mod tests {
         let short = Entry { key: 1, role: Role::Assistant, text: "a".into(), work: None };
         let long = Entry { key: 2, role: Role::Assistant, text: "あ".repeat(400), work: None };
         assert!(estimate(&long, 800.0) > estimate(&short, 800.0) * 3.0);
+    }
+
+    fn resize(app: &mut App, width: f32) {
+        let _ = app.update(Msg::Resized(Size::new(width, 800.0)));
+    }
+
+    fn finger(app: &mut App, event: fn(touch::Finger, Point) -> touch::Event, x: f32, y: f32) {
+        let _ = app.update(Msg::Touch(event(touch::Finger(1), Point::new(x, y))));
+    }
+
+    fn pressed(id: touch::Finger, position: Point) -> touch::Event {
+        touch::Event::FingerPressed { id, position }
+    }
+
+    fn moved(id: touch::Finger, position: Point) -> touch::Event {
+        touch::Event::FingerMoved { id, position }
+    }
+
+    fn lifted(id: touch::Finger, position: Point) -> touch::Event {
+        touch::Event::FingerLifted { id, position }
+    }
+
+    #[test]
+    fn a_narrow_window_shows_the_list_or_the_conversation_and_back_returns() {
+        let mut app = showing(1..=3, None);
+        resize(&mut app, 400.0);
+        assert!(app.narrow());
+        // Choosing a conversation brings it to the front; Back returns to the list.
+        let _ = app.update(Msg::Select("s".into()));
+        assert!(app.thread_in_front());
+        let _ = app.update(Msg::Back);
+        assert!(!app.thread_in_front());
+        // Chosen again, it is in front again without being read again.
+        let _ = app.update(Msg::Select("s".into()));
+        assert!(app.thread_in_front());
+        assert!(app.thread.as_ref().unwrap().loaded);
+        // Widened, both are shown; narrowed again, the conversation is still the one in front.
+        resize(&mut app, 1000.0);
+        assert!(!app.narrow());
+        resize(&mut app, 400.0);
+        assert!(app.thread_in_front());
+    }
+
+    #[test]
+    fn signing_out_puts_the_list_in_front() {
+        let mut app = showing(1..=3, None);
+        app.pane = Pane::Thread;
+        app.forget_conversations();
+        assert_eq!(app.pane, Pane::List);
+    }
+
+    #[test]
+    fn a_touch_that_drags_is_not_a_tap() {
+        let mut app = showing(1..=3, None);
+        app.opts.touch = true;
+        resize(&mut app, 400.0);
+        app.pane = Pane::Thread;
+
+        // A drag across a control: its release does not act.
+        finger(&mut app, pressed, 100.0, 300.0);
+        finger(&mut app, moved, 100.0, 340.0);
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        finger(&mut app, lifted, 100.0, 340.0);
+        assert_eq!(app.pane, Pane::Thread);
+
+        // A tap, whether its release reaches the control before or after the finger's own event.
+        finger(&mut app, pressed, 100.0, 300.0);
+        finger(&mut app, moved, 103.0, 302.0);
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        assert_eq!(app.pane, Pane::List);
+
+        app.pane = Pane::Thread;
+        finger(&mut app, pressed, 100.0, 300.0);
+        finger(&mut app, lifted, 100.0, 300.0);
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        assert_eq!(app.pane, Pane::List);
+    }
+
+    #[test]
+    fn a_flick_carries_on_in_the_direction_the_finger_went_and_slows() {
+        let mut app = showing(1..=3, None);
+        app.opts.touch = true;
+        resize(&mut app, 400.0);
+        app.pane = Pane::Thread;
+
+        // Upwards on the conversation (anchored to its bottom): towards newer rows, a smaller offset.
+        finger(&mut app, pressed, 100.0, 500.0);
+        finger(&mut app, moved, 100.0, 400.0);
+        finger(&mut app, lifted, 100.0, 300.0);
+        let fling = app.fling.as_ref().expect("a fast drag flicks");
+        assert_eq!(fling.scroller, Scroller::Thread);
+        let v0 = fling.velocity;
+        assert!(v0 < 0.0, "{v0}");
+        let _ = app.update(Msg::FlingFrame(fling.last + Duration::from_millis(16)));
+        let v1 = app.fling.as_ref().map_or(0.0, |f| f.velocity);
+        assert!(v1.abs() < v0.abs() && v1 <= 0.0, "{v0} -> {v1}");
+
+        // Upwards on the list (anchored to its top): further down it, a larger offset. A new touch
+        // stops the flick that is running.
+        let _ = app.update(Msg::Back);
+        finger(&mut app, pressed, 100.0, 500.0);
+        assert!(app.fling.is_none());
+        finger(&mut app, moved, 100.0, 400.0);
+        finger(&mut app, lifted, 100.0, 300.0);
+        let fling = app.fling.as_ref().expect("a fast drag flicks");
+        assert_eq!(fling.scroller, Scroller::List);
+        assert!(fling.velocity > 0.0);
+
+        // A short touch is a tap, not a flick.
+        finger(&mut app, pressed, 100.0, 500.0);
+        finger(&mut app, lifted, 100.0, 504.0);
+        assert!(app.fling.is_none());
     }
 }

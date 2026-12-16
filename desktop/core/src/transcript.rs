@@ -3,7 +3,6 @@
 //! Mirrors `Room.renderRows` in the Android client: tool rows collapse into the work of the reply that
 //! follows them, and a page with no readable reply is not mistaken for an empty conversation.
 
-use iced::widget::markdown;
 use serde_json::Value;
 
 /// Rows per read. Small pages keep the first screen fast on slow links (same as Android).
@@ -97,8 +96,9 @@ impl Entry {
     }
 }
 
+/// One `session.transcript` reply. `M` is a reply body parsed by the front end's Markdown parser.
 #[derive(Debug, Clone)]
-pub struct Page {
+pub struct Page<M = ()> {
     pub session_id: String,
     /// Oldest first.
     pub entries: Vec<Entry>,
@@ -109,7 +109,7 @@ pub struct Page {
     pub rows: usize,
     pub frame_bytes: usize,
     /// Parsed bodies of the page's assistant replies, done off the UI thread.
-    pub markdown: Vec<(i64, Vec<markdown::Item>)>,
+    pub markdown: Vec<(i64, M)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -295,19 +295,16 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
     (out, pending)
 }
 
-/// Decodes a `session.transcript` result. `None` when it is not one.
-pub fn page(result: &Value, frame_bytes: usize) -> Option<Page> {
+/// Decodes a `session.transcript` result, parsing each assistant reply with `parse`. `None`
+/// when it is not one.
+pub fn page<M>(result: &Value, frame_bytes: usize, parse: impl Fn(&str) -> M) -> Option<Page<M>> {
     let rows = result.get("rows")?.as_array()?;
     let session_id = text(result, "session_id");
     if session_id.is_empty() {
         return None;
     }
     let (entries, trailing) = entries(rows);
-    let markdown = entries
-        .iter()
-        .filter(|e| e.is_markdown())
-        .map(|e| (e.key, markdown::parse(&e.text).collect()))
-        .collect();
+    let markdown = entries.iter().filter(|e| e.is_markdown()).map(|e| (e.key, parse(&e.text))).collect();
     let next_cursor = result.get("next_cursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
     Some(Page {
         session_id,
@@ -414,13 +411,12 @@ mod tests {
             "session_id": "s", "reset": false, "next_cursor": "c1",
             "rows": [{"role": "assistant", "text": "# h\n\nbody", "row_id": 7}]
         });
-        let page = page(&result, 100).expect("page");
+        let page = page(&result, 100, str::len).expect("page");
         assert_eq!(page.next_cursor.as_deref(), Some("c1"));
-        assert_eq!(page.markdown.len(), 1);
-        assert_eq!(page.markdown[0].0, 7);
-        let done = super::page(&json!({"session_id": "s", "rows": [], "next_cursor": null, "reset": false}), 1).unwrap();
+        assert_eq!(page.markdown, vec![(7, "# h\n\nbody".len())]);
+        let done = super::page(&json!({"session_id": "s", "rows": [], "next_cursor": null, "reset": false}), 1, |_| ()).unwrap();
         assert_eq!(done.next_cursor, None);
-        assert!(super::page(&json!({"rows": []}), 1).is_none());
+        assert!(super::page(&json!({"rows": []}), 1, |_| ()).is_none());
     }
 
     #[test]

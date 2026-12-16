@@ -1,0 +1,18 @@
+[package]
+name = "hermes-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "The parts of the Hermes client that do not depend on a UI: the Gateway connection, history pages and bounded caches (issue #29)"
+publish = false
+
+[dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time", "io-util", "macros"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# ring avoids the aws-lc C build (CMake/NASM) on Windows.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde_json = "1"
+url = "2"

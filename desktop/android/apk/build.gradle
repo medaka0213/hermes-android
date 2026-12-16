@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' version '8.9.1' }
+
+android {
+    namespace 'io.github.medaka0213.hermes.lite'
+    compileSdk 35
+    defaultConfig {
+        // Installs beside the Java app (io.github.medaka0213.hermes.trial), so the two can be compared.
+        applicationId 'io.github.medaka0213.hermes.lite'
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0-rust'
+    }
+    buildFeatures { buildConfig false }
+    // The library is built by cargo-ndk for arm64-v8a only; Gradle only packages it.
+    packaging { jniLibs { useLegacyPackaging false } }
+}

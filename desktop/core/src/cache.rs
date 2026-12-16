@@ -2,8 +2,6 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use iced::widget::markdown;
-
 use crate::transcript::Entry;
 
 /// A conversation as it was last shown: its rows, where older reads continue, and measured heights.
@@ -94,23 +92,24 @@ impl HistoryCache {
 
 type Key = (String, i64);
 
-/// Parsed Markdown of replies, capped by the size of their source text.
-pub struct MarkdownCache {
-    items: HashMap<Key, (Vec<markdown::Item>, usize, u64)>,
+/// Parsed Markdown of replies (`T`, in the front end's own form), capped by the size of their
+/// source text.
+pub struct MarkdownCache<T> {
+    items: HashMap<Key, (T, usize, u64)>,
     bytes: usize,
     budget: usize,
     max_items: usize,
     clock: u64,
 }
 
-impl MarkdownCache {
+impl<T> MarkdownCache<T> {
     pub fn new(budget: usize, max_items: usize) -> Self {
         Self { items: HashMap::new(), bytes: 0, budget, max_items, clock: 0 }
     }
 
-    pub fn get(&self, session: &str, key: i64) -> Option<&[markdown::Item]> {
+    pub fn get(&self, session: &str, key: i64) -> Option<&T> {
         // A borrowed lookup without building an owned key would need a custom map; the String is short.
-        self.items.get(&(session.to_string(), key)).map(|(items, _, _)| items.as_slice())
+        self.items.get(&(session.to_string(), key)).map(|(items, _, _)| items)
     }
 
     /// Marks an entry as used; `false` if it is not parsed.
@@ -125,7 +124,7 @@ impl MarkdownCache {
         }
     }
 
-    pub fn insert(&mut self, session: &str, key: i64, items: Vec<markdown::Item>, source_bytes: usize) {
+    pub fn insert(&mut self, session: &str, key: i64, items: T, source_bytes: usize) {
         self.clock += 1;
         if let Some(old) = self.items.insert((session.to_string(), key), (items, source_bytes, self.clock)) {
             self.bytes -= old.1;
@@ -218,7 +217,7 @@ mod tests {
         let mut cache = MarkdownCache::new(1000, 100);
         for key in 0..40 {
             let source = "word ".repeat(20);
-            cache.insert("s", key, markdown::parse(&source).collect(), source.len());
+            cache.insert("s", key, source.clone(), source.len());
             assert!(cache.bytes() <= 1000);
         }
         assert!(cache.get("s", 39).is_some());

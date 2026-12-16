@@ -1,1 +1,3 @@
 /target/
+# Built by cargo-ndk for the APK (android/build-apk.sh).
+/android/apk/src/main/jniLibs/
