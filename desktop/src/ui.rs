@@ -505,7 +505,9 @@ impl App {
     }
 
     fn select(&mut self, id: String) -> Task<Msg> {
-        if self.selected.as_deref() == Some(&id) && self.thread.is_some() {
+        // Shown, or on its way: nothing to do. A first read that failed is tried again.
+        let settled = self.thread.as_ref().is_some_and(|t| t.loaded) || self.opening;
+        if self.selected.as_deref() == Some(&id) && self.thread.is_some() && settled {
             return Task::none();
         }
         if let Some(previous) = self.thread.take() {
@@ -1255,6 +1257,24 @@ mod tests {
         assert_eq!(app.recorder.records.len(), 1);
         assert!(!app.recorder.records[0].ok);
         assert_eq!(app.bench.as_ref().unwrap().done, 1);
+    }
+
+    #[test]
+    fn choosing_a_conversation_again_retries_a_first_read_that_failed() {
+        let mut app = showing(1..=1, None);
+        let (handle, _sent) = Handle::detached();
+        app.gateway = Some(handle);
+        app.thread = Some(Thread { session_id: "s".into(), ..Thread::default() });
+        app.calls.insert(100, latest(&app, Fetch::Open));
+        app.opening = true;
+        reply(&mut app, 100, Reply::Failed("Gateway が時間内に応答しませんでした".into()));
+        assert!(app.open_error.is_some() && !app.opening);
+        let _ = app.select("s".into());
+        assert!(app.open_error.is_none() && app.opening);
+        assert!(matches!(app.calls.values().next(), Some(Call::Latest { fetch: Fetch::Open, .. })));
+        // While that read is on its way, choosing it again sends nothing more.
+        let _ = app.select("s".into());
+        assert_eq!(app.calls.len(), 1);
     }
 
     /// The one call waiting for a reply, with the tool-only pages it may still pass over.
