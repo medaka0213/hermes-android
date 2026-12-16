@@ -16,6 +16,10 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+// Robolectric fetches the Android runtime from Maven Central while tests run, and one refused
+// request there fails every test class. Gradle resolves the jar instead, so it is cached with
+// the other dependencies and Robolectric can stay offline.
+configurations { robolectricSdk }
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'io.noties.markwon:core:4.6.2'
@@ -25,4 +29,16 @@ dependencies {
     testImplementation 'org.robolectric:robolectric:4.15.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20250107'
+    // The runtime for @Config(sdk = 34) with Robolectric 4.15.1. Update it when either changes.
+    robolectricSdk 'org.robolectric:android-all-instrumented:14-robolectric-10818077-i7'
+}
+def robolectricSdkDir = layout.buildDirectory.dir('robolectric-sdk')
+def robolectricSdkJars = tasks.register('robolectricSdkJars', Sync) {
+    from configurations.robolectricSdk
+    into robolectricSdkDir
+}
+tasks.withType(Test).configureEach {
+    dependsOn robolectricSdkJars
+    systemProperty 'robolectric.offline', 'true'
+    systemProperty 'robolectric.dependency.dir', robolectricSdkDir.get().asFile.path
 }

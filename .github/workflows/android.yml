@@ -31,19 +31,48 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
+      # Gradle dependencies, including Robolectric's Android runtime. The fallback key keeps them
+      # across build file changes such as a version bump, so only new artifacts are downloaded.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            !~/.gradle/caches/modules-2/modules-2.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
       - name: Prepare Android SDK and verify Gradle wrapper
         run: |
           if [[ ! -s "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
           fi
           echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
-      - name: Run Android unit tests and lint
-        run: ./gradlew --console=plain :app:testDebugUnitTest :app:lintDebug
-      - name: Build and verify debuggable trial APK
+      - name: Run Android unit tests and lint, and build the trial APK
+        run: |
+          set -uo pipefail
+          # Run Gradle again only when a repository refused or dropped a download (Maven Central
+          # answers 429 to shared runners). Fetched files are kept, so each try asks for less.
+          log="$RUNNER_TEMP/gradle.log"
+          for delay in 60 180 ''; do
+            if ./gradlew --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            [[ -n "$delay" ]] && grep -qE 'Could not (GET|HEAD) |Received status code (429|5[0-9]{2}) from server' "$log" || exit 1
+            echo "::warning::A dependency download failed; retrying in ${delay}s"
+            sleep "$delay"
+          done
+      - name: Confirm tests downloaded nothing through Robolectric
+        run: |
+          if [[ -e "$HOME/.m2/repository/org/robolectric" ]]; then
+            echo '::error::Robolectric downloaded from Maven while testing'
+            exit 1
+          fi
+          echo 'No Robolectric download. Tests used the jar Gradle resolved:'
+          ls app/build/robolectric-sdk
+      - name: Verify the debuggable trial APK
         run: |
           set -euo pipefail
-          ./gradlew --console=plain :app:assembleDebug
           tools="$ANDROID_HOME/build-tools/35.0.0"
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/hermes-android-debug.apk
