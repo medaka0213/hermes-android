@@ -567,9 +567,23 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     }
 
     /** A listed row carries no revision, so the first send learns it from the refusal. */
-    private void mutate(String sid, String operation, JSONObject payload, long generation,
-            java.util.function.Consumer<JSONObject> done) {
-        SessionMutation.run(gateway::rpc, this::lastGatewayErrorData, sid, operation, payload, 0, generation, done);
+    private void mutate(String sid, String operation, JSONObject payload, long generation, int failure,
+            Runnable applied) {
+        long started = android.os.SystemClock.uptimeMillis();
+        SessionMutation.run(gateway::rpc, this::lastGatewayErrorData, sid, operation, payload, 0, generation, result -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (result != null) {
+                applied.run();
+                return;
+            }
+            // A silent expiry leaves the change running on the gateway: reload rather than call it failed.
+            if (android.os.SystemClock.uptimeMillis() - started >= 29000 && lastGatewayError().isEmpty()) {
+                Toast.makeText(this, R.string.list_unconfirmed, Toast.LENGTH_LONG).show();
+                if (connected && room == null && history != null) loadList();
+                return;
+            }
+            Toast.makeText(this, withReason(failure), Toast.LENGTH_LONG).show();
+        });
     }
 
     private void promptRenameSession(JSONObject row) {
@@ -591,12 +605,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
                     String next = input.getText().toString().trim();
                     if (next.isEmpty() || !connected || gateway == null) return;
-                    mutate(sid, "rename", fields("title", next), -1, res -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        if (res == null) {
-                            Toast.makeText(this, withReason(R.string.rename_failed), Toast.LENGTH_LONG).show();
-                            return;
-                        }
+                    mutate(sid, "rename", fields("title", next), -1, R.string.rename_failed, () -> {
                         updateListed(sid, "title", next);
                         if (listAdapter != null) listAdapter.notifyDataSetChanged();
                         Toast.makeText(this, R.string.rename_done, Toast.LENGTH_SHORT).show();
@@ -622,12 +631,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     private void pinSession(JSONObject row, boolean pinned) {
         String sid = text(row, "session_id");
         if (sid.isEmpty() || !connected || gateway == null) return;
-        mutate(sid, "sidebar", fields("pinned", pinned), -1, res -> {
-            if (isFinishing() || isDestroyed()) return;
-            if (res == null) {
-                Toast.makeText(this, withReason(R.string.pin_failed), Toast.LENGTH_LONG).show();
-                return;
-            }
+        mutate(sid, "sidebar", fields("pinned", pinned), -1, R.string.pin_failed, () -> {
             updateListed(sid, "pinned", pinned);
             applyFilters();
         });
@@ -636,12 +640,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
     private void archiveSession(JSONObject row) {
         String sid = text(row, "session_id");
         if (sid.isEmpty() || !connected || gateway == null) return;
-        mutate(sid, "archive", fields("archived", true), -1, res -> {
-            if (isFinishing() || isDestroyed()) return;
-            if (res == null) {
-                Toast.makeText(this, withReason(R.string.archive_failed), Toast.LENGTH_LONG).show();
-                return;
-            }
+        mutate(sid, "archive", fields("archived", true), -1, R.string.archive_failed, () -> {
             removeListed(sid);
             applyFilters();
             Toast.makeText(this, R.string.archive_done, Toast.LENGTH_SHORT).show();
@@ -658,12 +657,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                 .setPositiveButton(R.string.action_delete, (d, w) -> {
                     if (!connected || gateway == null) return;
                     // Delete is also fenced on the generation; the first refusal carries both fences.
-                    mutate(sid, "delete", fields(), 0, res -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        if (res == null) {
-                            Toast.makeText(this, withReason(R.string.delete_failed), Toast.LENGTH_LONG).show();
-                            return;
-                        }
+                    mutate(sid, "delete", fields(), 0, R.string.delete_failed, () -> {
                         removeListed(sid);
                         sessionDrafts.remove(sid);
                         applyFilters();
