@@ -1,0 +1,1401 @@
+//! The window: conversations on the left, the open conversation on the right.
+//!
+//! Only the rows in view and about one screen either side are built; rows outside become two spacers
+//! sized from measured (or, until measured, estimated) heights. The list is anchored to the bottom,
+//! so older pages are prepended without moving what is on screen.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use iced::widget::{
+    Column, button, column, container, markdown, operation, row, scrollable, sensor, space, text, text_input,
+};
+use iced::{Element, Fill, Font, Size, Subscription, Task, Theme, window};
+use serde_json::json;
+
+use crate::cache::{HistoryCache, MarkdownCache, Thread};
+use crate::gateway::{self, Decode, Event, Handle, Reply};
+use crate::metrics::{Open, Record, Recorder};
+use crate::net::{self, Auth, Endpoint};
+use crate::transcript::{self, Entry, Page, Role, SessionRow, Work};
+
+const HISTORY_BUDGET: usize = 8 << 20;
+const HISTORY_THREADS: usize = 12;
+const MARKDOWN_BUDGET: usize = 2 << 20;
+const MARKDOWN_ITEMS: usize = 400;
+const LIST_LIMIT: u64 = 80;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+const TOOL_PREVIEW_LINES: usize = 40;
+
+#[derive(Debug, Clone)]
+pub struct Bench {
+    pub opens: u32,
+    pub sessions: Vec<String>,
+    pub cache: bool,
+    pub interval: Duration,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub url: Option<String>,
+    pub token_file: Option<PathBuf>,
+    pub user: Option<String>,
+    pub metrics: Option<PathBuf>,
+    pub bench: Option<Bench>,
+    pub dark: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Phase {
+    SignIn,
+    Connecting,
+    Online,
+    Offline(String),
+}
+
+/// Why the newest page is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fetch {
+    /// Nothing is shown yet: the page replaces the placeholder, and the switch is timed.
+    Open,
+    /// Rows are shown (from memory, or from before a reconnect): newer rows are merged in.
+    Refresh,
+    /// The server dropped the older-page cursor: everything is read again from this page.
+    Reset,
+}
+
+/// Why a call was made, so its reply lands in the right place.
+enum Call {
+    Sessions,
+    /// The newest page of `session` for the selection numbered `visit`; `carry` is work from newer
+    /// tool-only pages already read.
+    Latest { session: String, visit: u64, skips: u32, carry: Work, fetch: Fetch },
+    /// An older page for the rows shown as of `epoch`.
+    Older { session: String, epoch: u64, skips: u32, carry: Work },
+}
+
+struct BenchRun {
+    done: u32,
+    next: usize,
+    seq: u64,
+    /// An open is being timed and has not ended yet, by a drawn frame or by a failure.
+    pending: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct ViewWindow {
+    from_bottom: f32,
+    from_top: f32,
+    height: f32,
+    width: f32,
+}
+
+pub struct App {
+    opts: Options,
+    phase: Phase,
+    url_input: String,
+    user_input: String,
+    password_input: String,
+    connection: Option<gateway::Connection>,
+    generation: u64,
+    /// The server and account the conversations in memory came from.
+    context: Option<String>,
+    gateway: Option<Handle>,
+    calls: HashMap<u64, Call>,
+    sessions: Vec<SessionRow>,
+    list_error: Option<String>,
+    selected: Option<String>,
+    thread: Option<Thread>,
+    opening: bool,
+    open_error: Option<String>,
+    older_pending: bool,
+    history: HistoryCache,
+    md: MarkdownCache,
+    window: ViewWindow,
+    expanded: HashSet<i64>,
+    timing: Option<Open>,
+    /// Counts selections; a newest-page reply for an earlier one is dropped.
+    open_seq: u64,
+    /// Counts replacements of the shown rows; an older-page reply for earlier rows is dropped.
+    thread_epoch: u64,
+    awaiting_draw: bool,
+    last_record: Option<Record>,
+    recorder: Recorder,
+    bench: Option<BenchRun>,
+    started: Instant,
+    list_pending_draw: bool,
+    startup_reported: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Gateway(Event),
+    UrlChanged(String),
+    UserChanged(String),
+    PasswordChanged(String),
+    SignIn,
+    Reconnect,
+    Select(String),
+    ReloadList,
+    LoadOlder,
+    Scrolled(scrollable::Viewport),
+    Measured(i64, Size),
+    ToggleWork(i64),
+    Frame,
+    Link,
+    BenchNext,
+    BenchTimeout(u64),
+}
+
+fn scroller_id() -> iced::widget::Id {
+    iced::widget::Id::new("thread")
+}
+
+impl App {
+    pub fn new(opts: Options, started: Instant) -> (Self, Task<Msg>) {
+        let mut app = Self {
+            url_input: opts.url.clone().unwrap_or_default(),
+            user_input: opts.user.clone().unwrap_or_default(),
+            password_input: String::new(),
+            phase: Phase::SignIn,
+            connection: None,
+            generation: 0,
+            context: None,
+            gateway: None,
+            calls: HashMap::new(),
+            sessions: Vec::new(),
+            list_error: None,
+            selected: None,
+            thread: None,
+            opening: false,
+            open_error: None,
+            older_pending: false,
+            history: HistoryCache::new(HISTORY_BUDGET, HISTORY_THREADS),
+            md: MarkdownCache::new(MARKDOWN_BUDGET, MARKDOWN_ITEMS),
+            window: ViewWindow { from_bottom: 0.0, from_top: f32::MAX, height: 700.0, width: 760.0 },
+            expanded: HashSet::new(),
+            timing: None,
+            open_seq: 0,
+            thread_epoch: 0,
+            awaiting_draw: false,
+            last_record: None,
+            recorder: Recorder::new(opts.metrics.clone()),
+            bench: None,
+            started,
+            list_pending_draw: false,
+            startup_reported: false,
+            opts,
+        };
+        if app.opts.token_file.is_some() && app.opts.url.is_some() {
+            app.connect_with_token();
+        }
+        (app, Task::none())
+    }
+
+    pub fn title(&self) -> String {
+        match &self.thread {
+            Some(t) if !t.title.is_empty() => format!("{} — Hermes Desktop Lite", t.title),
+            _ => "Hermes Desktop Lite".into(),
+        }
+    }
+
+    pub fn theme(&self) -> Theme {
+        if self.opts.dark { Theme::Dark } else { Theme::Light }
+    }
+
+    /// `context` names the server and account. Conversations from another one are dropped first, so
+    /// none of them shows while the new list loads or gets asked for on the new server.
+    fn connect(&mut self, endpoint: Endpoint, auth: Auth, context: String) {
+        if self.context.as_deref() != Some(context.as_str()) {
+            self.forget_conversations();
+            self.context = Some(context);
+        }
+        self.generation += 1;
+        self.gateway = None;
+        self.calls.clear();
+        self.phase = Phase::Connecting;
+        self.connection = Some(gateway::Connection {
+            generation: self.generation,
+            endpoint,
+            auth: Arc::new(Mutex::new(Some(auth))),
+        });
+    }
+
+    fn forget_conversations(&mut self) {
+        self.sessions.clear();
+        self.list_error = None;
+        self.selected = None;
+        self.thread = None;
+        self.open_seq += 1;
+        self.thread_epoch += 1;
+        self.opening = false;
+        self.open_error = None;
+        self.older_pending = false;
+        self.history.clear();
+        self.md.clear();
+        self.expanded.clear();
+        self.timing = None;
+        self.awaiting_draw = false;
+        self.last_record = None;
+    }
+
+    fn connect_with_token(&mut self) {
+        let endpoint = match Endpoint::parse(&self.url_input) {
+            Ok(e) => e,
+            Err(reason) => {
+                self.phase = Phase::Offline(reason);
+                return;
+            }
+        };
+        if !endpoint.is_loopback() {
+            self.phase = Phase::Offline(net::TOKEN_LOOPBACK_ONLY.into());
+            return;
+        }
+        let Some(path) = self.opts.token_file.clone() else { return };
+        // Read at each connect: a rotated token is picked up, and it is not held between connections.
+        match std::fs::read_to_string(&path) {
+            Ok(token) if !token.trim().is_empty() => {
+                let context = format!("{}#token:{}", endpoint.origin(), path.display());
+                self.connect(endpoint, Auth::Token(token.trim().to_string()), context);
+            }
+            _ => self.phase = Phase::Offline("トークンファイルを読めませんでした".into()),
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Msg> {
+        let mut subs = Vec::new();
+        if let Some(connection) = &self.connection {
+            subs.push(gateway::subscription(connection.clone()).map(Msg::Gateway));
+        }
+        // Frame events only while a first draw is being timed: an idle window wakes for nothing.
+        if self.awaiting_draw || self.list_pending_draw {
+            subs.push(window::frames().map(|_| Msg::Frame));
+        }
+        Subscription::batch(subs)
+    }
+
+    fn call(&mut self, method: &'static str, params: serde_json::Value, decode: Decode, purpose: Call) -> bool {
+        let Some(handle) = &self.gateway else { return false };
+        match handle.call(method, params, decode) {
+            Some(id) => {
+                self.calls.insert(id, purpose);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn read_page(&mut self, session: &str, cursor: Option<&str>, purpose: Call) -> bool {
+        let mut params = json!({"session_id": session, "order": "latest", "limit": transcript::PAGE_ROWS});
+        if let Some(cursor) = cursor {
+            params["cursor"] = json!(cursor);
+        }
+        self.call("session.transcript", params, Decode::Transcript, purpose)
+    }
+
+    fn read_list(&mut self) {
+        // One list read at a time: a click while one is on its way adds nothing.
+        if self.calls.values().any(|c| matches!(c, Call::Sessions)) {
+            return;
+        }
+        self.list_error = None;
+        // `scope` defaults to the conversations running now; the saved ones are what a reader opens.
+        self.call("session.list", json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::Sessions);
+    }
+
+    /// Reads the newest page of `session` for the current selection.
+    fn read_latest(&mut self, session: &str, fetch: Fetch) -> bool {
+        let call = Call::Latest {
+            session: session.to_string(),
+            visit: self.open_seq,
+            skips: transcript::TOOL_ONLY_SKIPS,
+            carry: Work::default(),
+            fetch,
+        };
+        self.read_page(session, None, call)
+    }
+
+    pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::UrlChanged(v) => self.url_input = v,
+            Msg::UserChanged(v) => self.user_input = v,
+            Msg::PasswordChanged(v) => self.password_input = v,
+            Msg::SignIn => {
+                let endpoint = match Endpoint::parse(&self.url_input) {
+                    Ok(e) => e,
+                    Err(reason) => {
+                        self.phase = Phase::Offline(reason);
+                        return Task::none();
+                    }
+                };
+                let password = std::mem::take(&mut self.password_input);
+                let user = self.user_input.trim().to_string();
+                if user.is_empty() || password.is_empty() {
+                    self.phase = Phase::Offline("ユーザー名とパスワードを入力してください".into());
+                    return Task::none();
+                }
+                let context = format!("{}#user:{user}", endpoint.origin());
+                self.connect(endpoint, Auth::Password { user, password }, context);
+            }
+            Msg::Reconnect => {
+                if self.opts.token_file.is_some() {
+                    self.connect_with_token();
+                } else {
+                    self.phase = Phase::SignIn;
+                    self.connection = None;
+                }
+            }
+            Msg::Gateway(event) => return self.on_gateway(event),
+            Msg::Select(id) => return self.select(id),
+            Msg::ReloadList => self.read_list(),
+            Msg::LoadOlder => self.load_older(transcript::MANUAL_TOOL_SKIPS),
+            Msg::Scrolled(viewport) => {
+                // Anchored to the bottom, the scrollable's own offset counts from the bottom edge.
+                self.window = ViewWindow {
+                    from_bottom: viewport.absolute_offset().y,
+                    from_top: viewport.absolute_offset_reversed().y,
+                    height: viewport.bounds().height,
+                    width: viewport.bounds().width,
+                };
+                if self.window.from_top < self.window.height * 0.5 {
+                    // Scrolled to the top: the reader asked for more.
+                    self.load_older(transcript::MANUAL_TOOL_SKIPS);
+                }
+                self.prepare_markdown();
+            }
+            Msg::Measured(key, size) => {
+                if let Some(thread) = &mut self.thread {
+                    let old = thread.heights.insert(key, size.height);
+                    if old.is_some_and(|h| (h - size.height).abs() < 0.5) {
+                        return Task::none();
+                    }
+                }
+            }
+            Msg::ToggleWork(key) => {
+                if !self.expanded.remove(&key) {
+                    self.expanded.insert(key);
+                }
+            }
+            Msg::Frame => return self.on_frame(),
+            Msg::Link => {}
+            Msg::BenchNext => return self.bench_next(),
+            Msg::BenchTimeout(seq) => {
+                if self.bench.as_ref().is_some_and(|b| b.seq == seq && b.pending) {
+                    return self.bench_fail();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn on_gateway(&mut self, event: Event) -> Task<Msg> {
+        match event {
+            Event::Connected(handle) => {
+                self.recorder.note(&format!(
+                    "connected socket_ms={:.1}",
+                    self.started.elapsed().as_secs_f64() * 1000.0
+                ));
+                self.gateway = Some(handle);
+                self.phase = Phase::Online;
+                self.read_list();
+                if let Some(id) = self.selected.clone() {
+                    // Back after a drop: read the newest page again. A conversation whose first read
+                    // never arrived is opened afresh, so the error left from the drop goes.
+                    let loaded = self.thread.as_ref().is_some_and(|t| t.loaded);
+                    if !loaded {
+                        self.opening = true;
+                        self.open_error = None;
+                    }
+                    self.read_latest(&id, if loaded { Fetch::Refresh } else { Fetch::Open });
+                }
+            }
+            Event::Disconnected(reason) => {
+                self.recorder.note(&format!("disconnected reason={reason}"));
+                self.gateway = None;
+                self.calls.clear();
+                self.opening = false;
+                self.older_pending = false;
+                self.phase = Phase::Offline(reason);
+                return self.bench_fail();
+            }
+            Event::Reply { id, reply, received, decoded } => {
+                let Some(purpose) = self.calls.remove(&id) else { return Task::none() };
+                return self.on_reply(purpose, reply, received, decoded);
+            }
+        }
+        Task::none()
+    }
+
+    fn on_reply(&mut self, purpose: Call, reply: Reply, received: Instant, decoded: Instant) -> Task<Msg> {
+        match (purpose, reply) {
+            (Call::Sessions, Reply::Sessions(rows)) => {
+                let first = self.sessions.is_empty();
+                self.sessions = rows;
+                if first && !self.startup_reported {
+                    self.list_pending_draw = true;
+                }
+                if self.opts.bench.is_some() && self.bench.is_none() {
+                    self.bench = Some(BenchRun { done: 0, next: 0, seq: 0, pending: false });
+                    return Task::perform(tokio::time::sleep(Duration::from_millis(500)), |_| Msg::BenchNext);
+                }
+            }
+            (Call::Sessions, Reply::Failed(reason)) => self.list_error = Some(reason),
+            // Replies for a conversation left since, or for rows replaced since, change nothing: not
+            // what is shown, not the loading state, not the timing.
+            (Call::Latest { visit, .. }, _) if visit != self.open_seq => {}
+            (Call::Older { epoch, .. }, _) if epoch != self.thread_epoch => {}
+            (Call::Latest { session, fetch, .. }, Reply::Transcript(page)) if page.session_id != session => {
+                return self.open_failed(fetch, "別の会話の履歴が届きました".into());
+            }
+            (Call::Older { session, .. }, Reply::Transcript(page)) if page.session_id != session => self.older_pending = false,
+            (Call::Latest { session, visit, skips, mut carry, fetch }, Reply::Transcript(page)) => {
+                if let Some(open) = self.timing.as_mut().filter(|_| fetch == Fetch::Open) {
+                    open.pages += 1;
+                    open.rows += page.rows;
+                    open.frame_bytes += page.frame_bytes;
+                }
+                // A page of tool traces is not an empty conversation: read on, a bounded number of times.
+                if page.entries.is_empty() && skips > 0 && page.next_cursor.is_some() {
+                    carry.prepend(page.trailing.clone());
+                    let cursor = page.next_cursor.clone();
+                    let call = Call::Latest { session: session.clone(), visit, skips: skips - 1, carry, fetch };
+                    self.read_page(&session, cursor.as_deref(), call);
+                    return Task::none();
+                }
+                let Page { entries, trailing, next_cursor, markdown, .. } = *page;
+                let entries = with_trailing(entries, trailing, carry);
+                if fetch == Fetch::Refresh && self.thread.as_ref().is_some_and(|t| t.entries.last() == entries.last()) {
+                    return Task::none();
+                }
+                if let Some(open) = self.timing.as_mut().filter(|_| fetch == Fetch::Open) {
+                    open.received = Some(received);
+                    open.decoded = Some(decoded);
+                }
+                return self.show_latest(session, entries, markdown, next_cursor, fetch);
+            }
+            (Call::Latest { fetch, .. }, Reply::Failed(reason)) => return self.open_failed(fetch, reason),
+            (Call::Older { session, skips, mut carry, .. }, Reply::Transcript(page)) => {
+                if page.reset {
+                    // The rows under the cursor changed shape; start again from the newest page. Until
+                    // that read lands, asking for earlier messages tries it again.
+                    if let Some(t) = &mut self.thread {
+                        t.cursor = None;
+                        t.cursor_lost = true;
+                    }
+                    self.older_pending = self.read_latest(&session, Fetch::Reset);
+                    return Task::none();
+                }
+                carry.prepend(page.trailing.clone());
+                let earlier = carry;
+                if page.entries.is_empty() && skips > 0 && page.next_cursor.is_some() {
+                    let cursor = page.next_cursor.clone();
+                    let call = Call::Older { session: session.clone(), epoch: self.thread_epoch, skips: skips - 1, carry: earlier };
+                    self.read_page(&session, cursor.as_deref(), call);
+                    return Task::none();
+                }
+                self.older_pending = false;
+                self.prepend(*page, earlier);
+            }
+            (Call::Older { .. }, Reply::Failed(_)) => self.older_pending = false,
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// A newest-page read failed. Only a first read shows it: rows already shown stay as they are.
+    /// A failed reset leaves the cursor lost, so the earlier-messages control tries it again.
+    fn open_failed(&mut self, fetch: Fetch, reason: String) -> Task<Msg> {
+        if fetch == Fetch::Reset {
+            self.older_pending = false;
+        }
+        if fetch != Fetch::Open {
+            return Task::none();
+        }
+        self.opening = false;
+        self.open_error = Some(reason);
+        self.bench_fail()
+    }
+
+    fn select(&mut self, id: String) -> Task<Msg> {
+        // Shown, or on its way: nothing to do. A first read that failed is tried again.
+        let settled = self.thread.as_ref().is_some_and(|t| t.loaded) || self.opening;
+        if self.selected.as_deref() == Some(&id) && self.thread.is_some() && settled {
+            return Task::none();
+        }
+        if let Some(previous) = self.thread.take() {
+            self.history.put(previous);
+        }
+        self.expanded.clear();
+        self.open_error = None;
+        self.older_pending = false;
+        // A draw being timed belongs to the conversation being left.
+        self.awaiting_draw = false;
+        self.selected = Some(id.clone());
+        self.open_seq += 1;
+        self.thread_epoch += 1;
+        let title = self.sessions.iter().find(|s| s.id == id).map(|s| s.title.clone()).unwrap_or_default();
+        let snap = operation::snap_to(scroller_id(), scrollable::RelativeOffset::START);
+        self.window.from_bottom = 0.0;
+        self.window.from_top = f32::MAX;
+        if let Some(mut cached) = self.history.take(&id) {
+            cached.title = title;
+            let mut open = Open::new(&id, true);
+            open.applied = Some(Instant::now());
+            self.timing = Some(open);
+            self.thread = Some(cached);
+            self.opening = false;
+            self.prepare_markdown();
+            self.awaiting_draw = true;
+            // Shown from memory; check the newest page in the background.
+            self.read_latest(&id, Fetch::Refresh);
+        } else {
+            self.timing = Some(Open::new(&id, false));
+            self.thread = Some(Thread { session_id: id.clone(), title, ..Thread::default() });
+            self.opening = true;
+            if !self.read_latest(&id, Fetch::Open) {
+                self.opening = false;
+                self.open_error = Some("Gateway に接続していません".into());
+            }
+        }
+        let mut tasks = vec![snap];
+        if let Some(bench) = &mut self.bench {
+            bench.seq += 1;
+            bench.pending = true;
+            let seq = bench.seq;
+            tasks.push(Task::perform(tokio::time::sleep(OPEN_TIMEOUT), move |_| Msg::BenchTimeout(seq)));
+            if self.open_error.is_some() {
+                tasks.push(self.bench_fail());
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn add_markdown(&mut self, session: &str, page_markdown: Vec<(i64, Vec<markdown::Item>)>, entries: &[Entry]) {
+        for (key, items) in page_markdown {
+            let size = entries.iter().find(|e| e.key == key).map_or(0, |e| e.text.len());
+            self.md.insert(session, key, items, size);
+        }
+    }
+
+    /// Applies a newest page. A refresh that continues the rows shown keeps the older pages already
+    /// read and their cursor; anything else replaces the rows.
+    fn show_latest(
+        &mut self,
+        session: String,
+        mut entries: Vec<Entry>,
+        page_markdown: Vec<(i64, Vec<markdown::Item>)>,
+        cursor: Option<String>,
+        fetch: Fetch,
+    ) -> Task<Msg> {
+        self.add_markdown(&session, page_markdown, &entries);
+        let mut merged = false;
+        if fetch == Fetch::Refresh {
+            if let Some(thread) = &mut self.thread {
+                if let Some((i, j)) = overlap(&thread.entries, &entries) {
+                    thread.entries.truncate(i);
+                    thread.entries.extend(entries.drain(j..));
+                    merged = true;
+                }
+            }
+        }
+        if !merged {
+            let (title, heights) = self.thread.take().map(|t| (t.title, t.heights)).unwrap_or_default();
+            self.thread = Some(Thread { session_id: session, title, entries, cursor, heights, loaded: true, cursor_lost: false });
+            self.thread_epoch += 1;
+            self.older_pending = false;
+        }
+        self.opening = false;
+        self.open_error = None;
+        self.prepare_markdown();
+        if let Some(open) = self.timing.as_mut().filter(|_| fetch == Fetch::Open) {
+            if open.applied.is_none() {
+                open.applied = Some(Instant::now());
+                self.awaiting_draw = true;
+            }
+        }
+        self.fill_screen();
+        if merged { Task::none() } else { operation::snap_to(scroller_id(), scrollable::RelativeOffset::START) }
+    }
+
+    /// A newest page that is mostly tool output can leave the screen half empty, and an unscrolled list
+    /// never reports reaching its top: read older pages until the rows are taller than the screen.
+    /// Unasked reads skip few tool-only pages, and stop at a batch with nothing to read (see
+    /// [`Self::prepend`]), so a long chain of tool calls is read only when the reader asks.
+    fn fill_screen(&mut self) {
+        let Some(thread) = &self.thread else { return };
+        let width = self.window.width;
+        let total: f32 = thread
+            .entries
+            .iter()
+            .map(|e| thread.heights.get(&e.key).copied().unwrap_or_else(|| estimate(e, width)))
+            .sum();
+        if total < self.window.height * 1.5 {
+            self.load_older(transcript::TOOL_ONLY_SKIPS);
+        }
+    }
+
+    fn prepend(&mut self, page: Page, earlier: Work) {
+        let Some(session) = self.selected.clone() else { return };
+        // Only tool calls (folded into one row whose height does not grow): more of the same would
+        // not fill the screen either.
+        let readable = !page.entries.is_empty();
+        let mut entries = page.entries;
+        self.add_markdown(&session, page.markdown, &entries);
+        let Some(thread) = &mut self.thread else { return };
+        if !earlier.is_empty() {
+            // The calls that ended this page belong to the first reply shown, as within a page: past
+            // notices and errors, but never past a user turn.
+            let reply = thread
+                .entries
+                .iter_mut()
+                .take_while(|e| e.role != Role::User)
+                .find(|e| e.role == Role::Assistant);
+            match reply {
+                Some(reply) => reply.work.get_or_insert_with(Work::default).prepend(earlier),
+                None => entries.push(Entry { key: i64::MIN / 2 - thread.entries.len() as i64, role: Role::Assistant, text: String::new(), work: Some(earlier) }),
+            }
+        }
+        entries.append(&mut thread.entries);
+        thread.entries = entries;
+        thread.cursor = page.next_cursor;
+        self.prepare_markdown();
+        if readable {
+            self.fill_screen();
+        }
+    }
+
+    /// Reads the page before the rows shown, passing over up to `skips` pages of tool calls alone.
+    fn load_older(&mut self, skips: u32) {
+        if self.older_pending || self.opening {
+            return;
+        }
+        let Some(thread) = &self.thread else { return };
+        if thread.cursor_lost {
+            let session = thread.session_id.clone();
+            self.older_pending = self.read_latest(&session, Fetch::Reset);
+            return;
+        }
+        let Some(cursor) = thread.cursor.clone() else { return };
+        let session = thread.session_id.clone();
+        let call = Call::Older { session: session.clone(), epoch: self.thread_epoch, skips, carry: Work::default() };
+        if self.read_page(&session, Some(&cursor), call) {
+            self.older_pending = true;
+        }
+    }
+
+    fn on_frame(&mut self) -> Task<Msg> {
+        let now = Instant::now();
+        if self.list_pending_draw {
+            self.list_pending_draw = false;
+            self.startup_reported = true;
+            self.recorder.note(&format!(
+                "startup list_drawn_ms={:.1} sessions={}",
+                now.duration_since(self.started).as_secs_f64() * 1000.0,
+                self.sessions.len()
+            ));
+        }
+        if !self.awaiting_draw {
+            return Task::none();
+        }
+        self.awaiting_draw = false;
+        let Some(open) = self.timing.take() else { return Task::none() };
+        let record = Record::finish(&open, Some(now));
+        self.last_record = Some(record.clone());
+        self.recorder.push(record);
+        if self.bench.as_ref().is_some_and(|b| b.pending) {
+            return self.bench_advance();
+        }
+        Task::none()
+    }
+
+    /// Ends the benchmark open in progress as a failure, once, on whichever comes first: an error,
+    /// a dropped connection or the watchdog.
+    fn bench_fail(&mut self) -> Task<Msg> {
+        if !self.bench.as_ref().is_some_and(|b| b.pending) {
+            return Task::none();
+        }
+        if let Some(open) = self.timing.take() {
+            self.recorder.push(Record::finish(&open, None));
+        }
+        self.awaiting_draw = false;
+        self.bench_advance()
+    }
+
+    fn bench_advance(&mut self) -> Task<Msg> {
+        let Some(bench) = &mut self.bench else { return Task::none() };
+        bench.pending = false;
+        bench.done += 1;
+        bench.seq += 1;
+        let interval = self.opts.bench.as_ref().map_or(Duration::from_millis(300), |b| b.interval);
+        Task::perform(tokio::time::sleep(interval), |_| Msg::BenchNext)
+    }
+
+    fn bench_next(&mut self) -> Task<Msg> {
+        let (Some(spec), Some(run)) = (self.opts.bench.clone(), self.bench.as_mut()) else { return Task::none() };
+        if run.done >= spec.opens {
+            let summary = self.recorder.summary();
+            print!("{summary}");
+            self.recorder.note(&format!(
+                "cache history_threads={} history_bytes={} markdown_items={} markdown_bytes={}",
+                self.history.len(),
+                self.history.bytes(),
+                self.md.len(),
+                self.md.bytes()
+            ));
+            return iced::exit();
+        }
+        let pool: Vec<String> = if spec.sessions.is_empty() {
+            self.sessions.iter().take(2).map(|s| s.id.clone()).collect()
+        } else {
+            spec.sessions.clone()
+        };
+        if pool.is_empty() {
+            eprintln!("bench: no conversations to open");
+            return iced::exit();
+        }
+        let id = pool[run.next % pool.len()].clone();
+        run.next += 1;
+        if !spec.cache {
+            self.thread = None;
+            self.history.clear();
+            self.md.clear();
+            self.selected = None;
+        } else if self.selected.as_deref() == Some(id.as_str()) {
+            // Opening the conversation already shown (one in the pool): leave it first, as switching
+            // away and back would, so it is opened from memory and timed rather than skipped.
+            if let Some(thread) = self.thread.take() {
+                self.history.put(thread);
+            }
+            self.selected = None;
+        }
+        self.select(id)
+    }
+
+    /// Parses Markdown for the rows about to be built, so `view` only reads the cache.
+    fn prepare_markdown(&mut self) {
+        let Some(thread) = &self.thread else { return };
+        let (first, end, _, _) = visible_range(thread, &self.window);
+        let wanted: Vec<(i64, String)> = thread.entries[first..end]
+            .iter()
+            .filter(|e| e.is_markdown())
+            .map(|e| (e.key, e.text.clone()))
+            .collect();
+        let session = thread.session_id.clone();
+        for (key, source) in wanted {
+            if !self.md.touch(&session, key) {
+                let items = markdown::parse(&source).collect();
+                self.md.insert(&session, key, items, source.len());
+            }
+        }
+    }
+
+    pub fn view(&self) -> Element<'_, Msg> {
+        let main: Element<'_, Msg> = match &self.phase {
+            Phase::SignIn => self.sign_in(None),
+            Phase::Offline(reason) if self.opts.token_file.is_none() && self.gateway.is_none() && self.sessions.is_empty() => {
+                self.sign_in(Some(reason))
+            }
+            _ => row![self.sidebar(), self.thread_view()].height(Fill).into(),
+        };
+        main
+    }
+
+    fn sign_in<'a>(&'a self, error: Option<&'a str>) -> Element<'a, Msg> {
+        let mut form = column![
+            text("Hermes Desktop Lite").size(24),
+            text("Webapp のサーバー URL とアカウントでサインインします。パスワードは保存しません。").size(13).style(text::secondary),
+            text_input("https://hermes.example.com", &self.url_input).on_input(Msg::UrlChanged).padding(8),
+            text_input("ユーザー名", &self.user_input).on_input(Msg::UserChanged).padding(8),
+            text_input("パスワード", &self.password_input).on_input(Msg::PasswordChanged).on_submit(Msg::SignIn).secure(true).padding(8),
+            button(text("サインイン")).on_press(Msg::SignIn).padding([8, 16]),
+        ]
+        .spacing(12)
+        .max_width(420);
+        if let Some(error) = error {
+            form = form.push(text(error).style(text::danger));
+        }
+        container(form).center(Fill).into()
+    }
+
+    fn sidebar(&self) -> Element<'_, Msg> {
+        let status: Element<'_, Msg> = match &self.phase {
+            Phase::Online => text(format!("接続中 · {} 件", self.sessions.len())).size(12).style(text::secondary).into(),
+            Phase::Connecting => text("接続しています…").size(12).style(text::secondary).into(),
+            Phase::Offline(reason) => column![
+                text(reason.as_str()).size(12).style(text::danger),
+                button(text("再接続").size(12)).on_press(Msg::Reconnect).padding([4, 10]),
+            ]
+            .spacing(6)
+            .into(),
+            Phase::SignIn => space::horizontal().into(),
+        };
+        let mut list = Column::new().spacing(2);
+        for session in &self.sessions {
+            let selected = self.selected.as_deref() == Some(session.id.as_str());
+            let title = if session.title.is_empty() { session.preview.as_str() } else { session.title.as_str() };
+            let label = column![
+                text(transcript::truncate(title, 120)).size(14),
+                text(format!("{} 件", session.messages)).size(11).style(text::secondary),
+            ]
+            .spacing(2);
+            list = list.push(
+                button(label)
+                    .width(Fill)
+                    .padding([6, 10])
+                    .style(if selected { button::secondary } else { button::text })
+                    .on_press(Msg::Select(session.id.clone())),
+            );
+        }
+        if let Some(error) = &self.list_error {
+            list = list.push(text(error.as_str()).size(12).style(text::danger));
+            // Connected, so the reconnect button is not there: ask for the list again here.
+            if self.gateway.is_some() {
+                list = list.push(button(text("一覧を読み直す").size(12)).on_press(Msg::ReloadList).padding([4, 10]));
+            }
+        }
+        let footer: Element<'_, Msg> = match (&self.recorder.csv_error, &self.last_record) {
+            (Some(error), _) => text(error.as_str()).size(11).style(text::danger).into(),
+            (None, Some(r)) => text(format!(
+                "前回の表示: {:.0} ms（{}・取得 {:.0} ms）",
+                r.draw_ms,
+                if r.cached { "キャッシュ" } else { "取得" },
+                r.fetch_ms
+            ))
+            .size(11)
+            .style(text::secondary)
+            .into(),
+            (None, None) => space::horizontal().into(),
+        };
+        container(column![status, scrollable(list).height(Fill), footer].spacing(8).padding(10))
+            .width(300)
+            .height(Fill)
+            .style(container::rounded_box)
+            .into()
+    }
+
+    fn thread_view(&self) -> Element<'_, Msg> {
+        let Some(thread) = &self.thread else {
+            return container(text("左の一覧から会話を選んでください").style(text::secondary)).center(Fill).into();
+        };
+        if let Some(error) = &self.open_error {
+            return container(text(error.as_str()).style(text::danger)).center(Fill).into();
+        }
+        if thread.entries.is_empty() {
+            // Only tool traces so far: what was said is further back, behind the cursor.
+            let body: Element<'_, Msg> = if self.opening || self.older_pending {
+                text("読み込み中…").style(text::secondary).into()
+            } else if thread.has_older() {
+                column![
+                    text("最近の記録はツールの実行だけです").style(text::secondary),
+                    button(text("以前のメッセージを表示").size(13)).style(button::text).on_press(Msg::LoadOlder),
+                ]
+                .spacing(8)
+                .align_x(iced::Alignment::Center)
+                .into()
+            } else {
+                text("表示できるメッセージがありません").style(text::secondary).into()
+            };
+            return container(body).center(Fill).into();
+        }
+        let (first, end, above, below) = visible_range(thread, &self.window);
+        let mut items = Column::new().width(Fill);
+        if thread.has_older() {
+            let label = if self.older_pending { "読み込み中…" } else { "以前のメッセージを表示" };
+            items = items.push(
+                container(button(text(label).size(13)).style(button::text).on_press_maybe((!self.older_pending).then_some(Msg::LoadOlder)))
+                    .center_x(Fill)
+                    .padding(6),
+            );
+        }
+        items = items.push(space::vertical().height(above));
+        for entry in &thread.entries[first..end] {
+            let key = entry.key;
+            items = items.push(
+                sensor(self.entry_view(&thread.session_id, entry))
+                    .key(key)
+                    .on_show(move |size| Msg::Measured(key, size))
+                    .on_resize(move |size| Msg::Measured(key, size)),
+            );
+        }
+        items = items.push(space::vertical().height(below));
+        let header = container(text(if thread.title.is_empty() { thread.session_id.as_str() } else { thread.title.as_str() }).size(16))
+            .padding([10, 16]);
+        column![
+            header,
+            scrollable(items).id(scroller_id()).anchor_bottom().on_scroll(Msg::Scrolled).height(Fill).width(Fill),
+        ]
+        .width(Fill)
+        .into()
+    }
+
+    fn entry_view<'a>(&'a self, session: &str, entry: &'a Entry) -> Element<'a, Msg> {
+        let body: Element<'a, Msg> = match entry.role {
+            Role::User => container(
+                container(text(entry.text.as_str()).size(15)).padding([8, 12]).style(container::rounded_box).max_width(620),
+            )
+            .align_right(Fill)
+            .into(),
+            Role::Assistant => {
+                let mut parts = Column::new().spacing(6);
+                if let Some(work) = &entry.work {
+                    parts = parts.push(self.work_view(entry.key, work));
+                }
+                if !entry.text.is_empty() {
+                    let content: Element<'a, Msg> = match self.md.get(session, entry.key) {
+                        Some(items) => markdown::view(items, markdown::Settings::with_text_size(15, &self.theme())).map(|_| Msg::Link),
+                        None => text(entry.text.as_str()).size(15).into(),
+                    };
+                    parts = parts.push(content);
+                }
+                parts.into()
+            }
+            Role::Notice => text(entry.text.as_str()).size(13).style(text::secondary).into(),
+            Role::Error => text(entry.text.as_str()).size(14).style(text::danger).into(),
+        };
+        container(body).padding([8, 16]).width(Fill).into()
+    }
+
+    fn work_view<'a>(&'a self, key: i64, work: &'a Work) -> Element<'a, Msg> {
+        let open = self.expanded.contains(&key);
+        let toggle = button(text(format!("{} ツール {} 件", if open { "▾" } else { "▸" }, work.calls.len())).size(12))
+            .style(button::text)
+            .padding([2, 4])
+            .on_press(Msg::ToggleWork(key));
+        if !open {
+            return toggle.into();
+        }
+        // Built only when opened: a long chain of large outputs costs nothing until then.
+        let mut calls = Column::new().spacing(8);
+        for call in &work.calls {
+            let preview: String = call.output.lines().take(TOOL_PREVIEW_LINES).collect::<Vec<_>>().join("\n");
+            let more = if call.output_bytes > call.output.len() || call.output.lines().count() > TOOL_PREVIEW_LINES {
+                format!("\n…（全 {} バイト）", call.output_bytes)
+            } else {
+                String::new()
+            };
+            calls = calls.push(
+                column![
+                    text(call.name.as_str()).size(12),
+                    text(call.args.as_str()).size(11).font(Font::MONOSPACE).style(text::secondary),
+                    container(text(preview + &more).size(11).font(Font::MONOSPACE)).padding(6).width(Fill).style(container::bordered_box),
+                ]
+                .spacing(2),
+            );
+        }
+        column![toggle, calls].spacing(6).into()
+    }
+}
+
+/// The newest page's rows, with tools that ran after the last reply (a turn with no answer yet) as a
+/// row of their own at the end. `carry` is work from newer tool-only pages read past.
+fn with_trailing(mut entries: Vec<Entry>, trailing: Work, mut carry: Work) -> Vec<Entry> {
+    carry.prepend(trailing);
+    let trailing = carry;
+    if !trailing.is_empty() {
+        // Always last, so one key serves; it is never a stored row's (see `transcript::synthetic`).
+        entries.push(Entry { key: i64::MIN, role: Role::Assistant, text: String::new(), work: Some(trailing) });
+    }
+    entries
+}
+
+/// Where a newest page continues the rows shown: `Some((i, j))` keeps `shown[..i]` and appends
+/// `page[j..]`. The first stored row of the page found among the rows shown is the join; it is kept
+/// as shown, since its earlier tool calls may have come with an older page that this one cut off.
+/// What follows it comes from the page, which drops rows deleted since and the old trailing row.
+/// `None` when the page shares no row with what is shown: too much is new to join.
+fn overlap(shown: &[Entry], page: &[Entry]) -> Option<(usize, usize)> {
+    let (j, join) = page.iter().enumerate().find(|(_, e)| !transcript::synthetic(e.key))?;
+    let i = shown.iter().rposition(|e| e.key == join.key)?;
+    Some((i + 1, j + 1))
+}
+
+/// Rough height before a row is measured: wrapped lines at the current width.
+fn estimate(entry: &Entry, width: f32) -> f32 {
+    let columns = ((width - 64.0) / 8.0).max(16.0);
+    let lines: f32 = entry
+        .text
+        .lines()
+        .map(|line| {
+            let cells: usize = line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+            (cells as f32 / columns).ceil().max(1.0)
+        })
+        .sum();
+    let work = if entry.work.is_some() { 30.0 } else { 0.0 };
+    16.0 + work + lines.max(1.0) * 22.0
+}
+
+/// Rows to build: `[first, end)`, plus the space above and below them.
+fn visible_range(thread: &Thread, window: &ViewWindow) -> (usize, usize, f32, f32) {
+    let n = thread.entries.len();
+    let height = |i: usize| -> f32 {
+        let e = &thread.entries[i];
+        thread.heights.get(&e.key).copied().unwrap_or_else(|| estimate(e, window.width))
+    };
+    let screen = window.height.max(400.0);
+    let low = (window.from_bottom - screen).max(0.0);
+    let high = window.from_bottom + screen * 2.0;
+    let mut i = n;
+    let mut below = 0.0;
+    while i > 0 && below + height(i - 1) <= low {
+        below += height(i - 1);
+        i -= 1;
+    }
+    let end = i;
+    let mut covered = below;
+    while i > 0 && covered < high {
+        covered += height(i - 1);
+        i -= 1;
+    }
+    let first = i;
+    let above: f32 = (0..first).map(height).sum();
+    (first, end, above, below)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread(n: usize) -> Thread {
+        let mut t = Thread::default();
+        for k in 0..n {
+            t.entries.push(Entry { key: k as i64, role: Role::User, text: "x".into(), work: None });
+            t.heights.insert(k as i64, 100.0);
+        }
+        t
+    }
+
+    #[test]
+    fn only_rows_near_the_screen_are_built() {
+        let t = thread(300);
+        let w = ViewWindow { from_bottom: 0.0, from_top: 29_000.0, height: 500.0, width: 800.0 };
+        let (first, end, above, below) = visible_range(&t, &w);
+        assert_eq!(end, 300);
+        assert_eq!(below, 0.0);
+        assert!(end - first <= 11, "{first}..{end}");
+        assert_eq!(above, first as f32 * 100.0);
+    }
+
+    #[test]
+    fn scrolled_up_rows_are_replaced_by_spacers_on_both_sides() {
+        let t = thread(300);
+        let w = ViewWindow { from_bottom: 10_000.0, from_top: 19_500.0, height: 500.0, width: 800.0 };
+        let (first, end, above, below) = visible_range(&t, &w);
+        assert!(end < 300 && first > 0);
+        assert!((above + below + (end - first) as f32 * 100.0 - 30_000.0).abs() < 0.1);
+        // The screen (100 rows from the bottom, 5 rows tall) is inside what is built.
+        assert!(first <= 195 && end >= 200, "{first}..{end}");
+    }
+
+    fn row(key: i64, role: Role) -> Entry {
+        Entry { key, role, text: format!("row {key}"), work: None }
+    }
+
+    fn rows(keys: std::ops::RangeInclusive<i64>) -> Vec<Entry> {
+        keys.map(|k| row(k, if k % 2 == 0 { Role::User } else { Role::Assistant })).collect()
+    }
+
+    fn page(session: &str, entries: Vec<Entry>, cursor: Option<&str>) -> Box<Page> {
+        Box::new(Page {
+            session_id: session.into(),
+            rows: entries.len(),
+            entries,
+            trailing: Work::default(),
+            next_cursor: cursor.map(str::to_string),
+            reset: false,
+            frame_bytes: 0,
+            markdown: Vec::new(),
+        })
+    }
+
+    fn reply(app: &mut App, id: u64, reply: Reply) {
+        let at = Instant::now();
+        let _ = app.on_gateway(Event::Reply { id, reply, received: at, decoded: at });
+    }
+
+    /// An app showing conversation `s` as rows `keys`, read back to `cursor`.
+    fn showing(keys: std::ops::RangeInclusive<i64>, cursor: Option<&str>) -> App {
+        let (mut app, _) = App::new(Options::default(), Instant::now());
+        app.window = ViewWindow { from_bottom: 0.0, from_top: 0.0, height: 100.0, width: 800.0 };
+        app.selected = Some("s".into());
+        app.open_seq = 1;
+        app.thread = Some(Thread { session_id: "s".into(), entries: rows(keys), cursor: cursor.map(str::to_string), loaded: true, ..Thread::default() });
+        app
+    }
+
+    fn keys(app: &App) -> Vec<i64> {
+        app.thread.as_ref().unwrap().entries.iter().map(|e| e.key).collect()
+    }
+
+    fn latest(app: &App, fetch: Fetch) -> Call {
+        Call::Latest { session: "s".into(), visit: app.open_seq, skips: 0, carry: Work::default(), fetch }
+    }
+
+    #[test]
+    fn a_refresh_that_continues_the_rows_keeps_the_older_pages_read() {
+        let mut app = showing(1..=10, Some("older"));
+        let epoch = app.thread_epoch;
+        app.calls.insert(7, latest(&app, Fetch::Refresh));
+        reply(&mut app, 7, Reply::Transcript(page("s", rows(8..=12), Some("newer"))));
+        assert_eq!(keys(&app), (1..=12).collect::<Vec<_>>());
+        assert_eq!(app.thread.as_ref().unwrap().cursor.as_deref(), Some("older"));
+        assert_eq!(app.thread_epoch, epoch, "an older read in flight still fits");
+    }
+
+    #[test]
+    fn a_refresh_with_nothing_in_common_replaces_the_rows() {
+        let mut app = showing(1..=10, Some("older"));
+        let epoch = app.thread_epoch;
+        app.older_pending = true;
+        app.calls.insert(7, latest(&app, Fetch::Refresh));
+        reply(&mut app, 7, Reply::Transcript(page("s", rows(30..=33), Some("c30"))));
+        assert_eq!(keys(&app), vec![30, 31, 32, 33]);
+        assert_eq!(app.thread.as_ref().unwrap().cursor.as_deref(), Some("c30"));
+        assert!(app.thread_epoch > epoch);
+        assert!(!app.older_pending);
+    }
+
+    #[test]
+    fn the_old_trailing_row_gives_way_to_the_reply_that_followed() {
+        let mut app = showing(1..=4, None);
+        let tools = Work { calls: vec![transcript::ToolCall::default()] };
+        app.thread.as_mut().unwrap().entries = with_trailing(rows(1..=4), tools.clone(), Work::default());
+        app.calls.insert(7, latest(&app, Fetch::Refresh));
+        reply(&mut app, 7, Reply::Transcript(page("s", rows(3..=5), None)));
+        assert_eq!(keys(&app), vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_reset_reads_everything_again_even_when_the_newest_row_is_the_same() {
+        let mut app = showing(1..=10, Some("older"));
+        app.calls.insert(7, Call::Older { session: "s".into(), epoch: app.thread_epoch, skips: 0, carry: Work::default() });
+        let mut reset = page("s", Vec::new(), None);
+        reset.reset = true;
+        reply(&mut app, 7, Reply::Transcript(reset));
+        assert_eq!(app.thread.as_ref().unwrap().cursor, None);
+        // The newest page as the reset read gets it: same newest row, new cursor.
+        app.calls.insert(8, latest(&app, Fetch::Reset));
+        reply(&mut app, 8, Reply::Transcript(page("s", rows(5..=10), Some("fresh"))));
+        assert_eq!(keys(&app), (5..=10).collect::<Vec<_>>());
+        assert_eq!(app.thread.as_ref().unwrap().cursor.as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn replies_for_a_conversation_left_or_rows_replaced_are_dropped() {
+        let mut app = showing(1..=10, Some("older"));
+        // Left and opened again: the first visit's newest page arrives after the second's began.
+        app.calls.insert(7, latest(&app, Fetch::Open));
+        app.open_seq += 1;
+        app.opening = true;
+        reply(&mut app, 7, Reply::Transcript(page("s", rows(50..=51), None)));
+        assert_eq!(keys(&app), (1..=10).collect::<Vec<_>>());
+        assert!(app.opening, "the current visit is still loading");
+        // An older page asked for rows that have since been replaced.
+        app.calls.insert(8, Call::Older { session: "s".into(), epoch: app.thread_epoch, skips: 0, carry: Work::default() });
+        app.thread_epoch += 1;
+        reply(&mut app, 8, Reply::Transcript(page("s", rows(-5..=0), None)));
+        assert_eq!(keys(&app), (1..=10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_first_read_that_arrives_clears_the_error_left_before_it() {
+        let mut app = showing(1..=1, None);
+        app.thread = Some(Thread { session_id: "s".into(), ..Thread::default() });
+        app.open_error = Some("Gateway との接続が切れました".into());
+        app.calls.insert(7, latest(&app, Fetch::Open));
+        reply(&mut app, 7, Reply::Transcript(page("s", rows(1..=3), None)));
+        assert_eq!(app.open_error, None);
+        assert!(app.thread.as_ref().unwrap().loaded);
+        assert_eq!(keys(&app), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_failed_refresh_leaves_the_rows_shown() {
+        let mut app = showing(1..=3, None);
+        app.calls.insert(7, latest(&app, Fetch::Refresh));
+        reply(&mut app, 7, Reply::Failed("timeout".into()));
+        assert_eq!(app.open_error, None);
+        assert_eq!(keys(&app), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn earlier_tools_join_the_first_reply_past_notices_but_not_past_a_user_turn() {
+        let mut app = showing(1..=1, Some("c"));
+        let tools = Work { calls: vec![transcript::ToolCall::default()] };
+        app.thread.as_mut().unwrap().entries = vec![row(10, Role::Notice), row(11, Role::Assistant)];
+        app.prepend(*page("s", vec![row(9, Role::User)], None), tools.clone());
+        let t = app.thread.as_ref().unwrap();
+        assert_eq!(t.entries.iter().map(|e| e.key).collect::<Vec<_>>(), vec![9, 10, 11]);
+        assert_eq!(t.entries[2].work.as_ref(), Some(&tools));
+
+        app.thread.as_mut().unwrap().entries = vec![row(20, Role::User), row(21, Role::Assistant)];
+        app.prepend(*page("s", Vec::new(), None), tools.clone());
+        let t = app.thread.as_ref().unwrap();
+        assert!(transcript::synthetic(t.entries[0].key), "a row of its own before the user turn");
+        assert_eq!(t.entries[2].work, None);
+    }
+
+    #[test]
+    fn another_server_or_account_starts_with_no_conversations() {
+        let mut app = showing(1..=3, None);
+        let ep = || Endpoint::parse("http://127.0.0.1:9321").unwrap();
+        let token = || Auth::Token("t".into());
+        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 3 });
+        app.connect(ep(), token(), "a".into());
+        assert!(app.thread.is_none() && app.sessions.is_empty());
+        app.thread = Some(Thread { session_id: "s".into(), loaded: true, ..Thread::default() });
+        app.selected = Some("s".into());
+        app.connect(ep(), token(), "a".into());
+        assert!(app.thread.is_some(), "a reconnect to the same one keeps what is shown");
+        app.connect(ep(), token(), "b".into());
+        assert!(app.thread.is_none() && app.selected.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_benchmark_of_one_conversation_times_every_open() {
+        let mut app = showing(1..=3, None);
+        app.opts.bench = Some(Bench { opens: 3, sessions: vec!["s".into()], cache: true, interval: Duration::from_millis(1) });
+        app.bench = Some(BenchRun { done: 0, next: 0, seq: 0, pending: false });
+        let _ = app.bench_next();
+        assert!(app.bench.as_ref().unwrap().pending, "opened from memory, not skipped");
+        assert!(app.awaiting_draw);
+        let _ = app.on_frame();
+        assert_eq!(app.recorder.records.len(), 1);
+        let _ = app.bench_next();
+        let _ = app.on_frame();
+        assert_eq!(app.recorder.records.len(), 2);
+        assert!(app.recorder.records.iter().all(|r| r.cached && r.ok));
+    }
+
+    #[tokio::test]
+    async fn a_benchmark_open_that_fails_is_counted_once() {
+        let mut app = showing(1..=3, None);
+        app.opts.bench = Some(Bench { opens: 3, sessions: vec!["t".into()], cache: false, interval: Duration::from_millis(1) });
+        app.bench = Some(BenchRun { done: 0, next: 0, seq: 0, pending: false });
+        // No Gateway: the read cannot be sent, which ends the open at once.
+        let _ = app.bench_next();
+        let seq = app.bench.as_ref().unwrap().seq;
+        let _ = app.update(Msg::BenchTimeout(seq));
+        let _ = app.on_gateway(Event::Disconnected("x".into()));
+        assert_eq!(app.recorder.records.len(), 1);
+        assert!(!app.recorder.records[0].ok);
+        assert_eq!(app.bench.as_ref().unwrap().done, 1);
+    }
+
+    #[test]
+    fn earlier_messages_stay_reachable_when_the_read_after_a_reset_fails() {
+        let mut app = showing(1..=10, Some("older"));
+        let (handle, _sent) = Handle::detached();
+        app.gateway = Some(handle);
+        app.calls.insert(100, Call::Older { session: "s".into(), epoch: app.thread_epoch, skips: 0, carry: Work::default() });
+        let mut reset = page("s", Vec::new(), None);
+        reset.reset = true;
+        reply(&mut app, 100, Reply::Transcript(reset));
+        assert!(app.older_pending, "the newest page is being read again");
+        let id = *app.calls.keys().next().unwrap();
+        reply(&mut app, id, Reply::Failed("Gateway が時間内に応答しませんでした".into()));
+        assert!(!app.older_pending);
+        assert!(app.thread.as_ref().unwrap().has_older(), "the earlier-messages control stays");
+        // Asking for earlier messages tries the reset read again, and its page puts a cursor back.
+        let _ = app.update(Msg::LoadOlder);
+        let (&id, call) = app.calls.iter().next().unwrap();
+        assert!(matches!(call, Call::Latest { fetch: Fetch::Reset, .. }));
+        reply(&mut app, id, Reply::Transcript(page("s", rows(5..=10), Some("fresh"))));
+        let t = app.thread.as_ref().unwrap();
+        assert!(!t.cursor_lost);
+        assert_eq!(t.cursor.as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn a_list_that_failed_can_be_read_again_while_connected() {
+        let (mut app, _) = App::new(Options::default(), Instant::now());
+        let (handle, _sent) = Handle::detached();
+        let _ = app.on_gateway(Event::Connected(handle));
+        let (&id, _) = app.calls.iter().next().unwrap();
+        reply(&mut app, id, Reply::Failed("Gateway が時間内に応答しませんでした".into()));
+        assert!(app.list_error.is_some() && app.calls.is_empty());
+        let _ = app.update(Msg::ReloadList);
+        let _ = app.update(Msg::ReloadList);
+        assert_eq!(app.calls.len(), 1, "one list read at a time");
+        assert!(app.list_error.is_none());
+        let id = *app.calls.keys().next().unwrap();
+        reply(&mut app, id, Reply::Sessions(vec![SessionRow { id: "s".into(), title: "t".into(), preview: String::new(), messages: 1 }]));
+        assert_eq!(app.sessions.len(), 1);
+    }
+
+    #[test]
+    fn choosing_a_conversation_again_retries_a_first_read_that_failed() {
+        let mut app = showing(1..=1, None);
+        let (handle, _sent) = Handle::detached();
+        app.gateway = Some(handle);
+        app.thread = Some(Thread { session_id: "s".into(), ..Thread::default() });
+        app.calls.insert(100, latest(&app, Fetch::Open));
+        app.opening = true;
+        reply(&mut app, 100, Reply::Failed("Gateway が時間内に応答しませんでした".into()));
+        assert!(app.open_error.is_some() && !app.opening);
+        let _ = app.select("s".into());
+        assert!(app.open_error.is_none() && app.opening);
+        assert!(matches!(app.calls.values().next(), Some(Call::Latest { fetch: Fetch::Open, .. })));
+        // While that read is on its way, choosing it again sends nothing more.
+        let _ = app.select("s".into());
+        assert_eq!(app.calls.len(), 1);
+    }
+
+    /// The one call waiting for a reply, with the tool-only pages it may still pass over.
+    fn older_call(app: &App) -> (u64, u32) {
+        assert_eq!(app.calls.len(), 1);
+        match app.calls.iter().next() {
+            Some((&id, Call::Older { skips, .. })) => (id, *skips),
+            _ => panic!("not an older-page read"),
+        }
+    }
+
+    #[test]
+    fn unasked_reads_stop_at_a_batch_of_tool_calls_alone() {
+        let mut app = showing(1..=1, Some("c1"));
+        let (handle, _sent) = Handle::detached();
+        app.gateway = Some(handle);
+        app.calls.insert(100, Call::Older { session: "s".into(), epoch: app.thread_epoch, skips: 0, carry: Work::default() });
+        app.older_pending = true;
+        // Readable rows, and the screen is still not full: read on, passing over few tool pages.
+        reply(&mut app, 100, Reply::Transcript(page("s", vec![row(0, Role::User)], Some("c2"))));
+        assert!(app.older_pending);
+        let (mut id, skips) = older_call(&app);
+        assert_eq!(skips, transcript::TOOL_ONLY_SKIPS);
+        // Nothing but tool calls, page after page: the batch ends, and so does the unasked reading.
+        let mut tool_pages = 0;
+        loop {
+            let mut tools = page("s", Vec::new(), Some("c3"));
+            tools.trailing = Work { calls: vec![transcript::ToolCall::default()] };
+            reply(&mut app, id, Reply::Transcript(tools));
+            tool_pages += 1;
+            if app.calls.is_empty() {
+                break;
+            }
+            id = older_call(&app).0;
+            assert!(tool_pages <= transcript::TOOL_ONLY_SKIPS, "read past the allowance");
+        }
+        assert_eq!(tool_pages, transcript::TOOL_ONLY_SKIPS + 1);
+        assert!(!app.older_pending);
+        assert_eq!(app.thread.as_ref().unwrap().cursor.as_deref(), Some("c3"));
+        // Asked for, the reader gets the longer allowance.
+        let _ = app.update(Msg::LoadOlder);
+        assert_eq!(older_call(&app).1, transcript::MANUAL_TOOL_SKIPS);
+    }
+
+    #[test]
+    fn a_page_joins_at_its_first_stored_row() {
+        let shown = with_trailing(rows(1..=6), Work { calls: vec![transcript::ToolCall::default()] }, Work::default());
+        assert_eq!(overlap(&shown, &rows(4..=8)), Some((4, 1)));
+        assert_eq!(overlap(&shown, &rows(7..=8)), None);
+        assert_eq!(overlap(&rows(1..=3), &with_trailing(Vec::new(), Work { calls: vec![transcript::ToolCall::default()] }, Work::default())), None);
+    }
+
+    #[test]
+    fn unmeasured_rows_get_an_estimate_that_grows_with_text() {
+        let short = Entry { key: 1, role: Role::Assistant, text: "a".into(), work: None };
+        let long = Entry { key: 2, role: Role::Assistant, text: "あ".repeat(400), work: None };
+        assert!(estimate(&long, 800.0) > estimate(&short, 800.0) * 3.0);
+    }
+}

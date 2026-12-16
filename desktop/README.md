@@ -1,0 +1,82 @@
+# Hermes Desktop Lite（試作）
+
+Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes クライアントです（[#23](https://github.com/medaka0213/hermes-android/issues/23)）。
+いまは読み取り専用の試作で、会話一覧と会話履歴を表示します。送信・停止・ストリーミングはまだありません。
+
+## できること
+
+- Gateway（`/api/ws`、`hermes-gateway-v1`）に直接つなぎ、`session.list`（保存済みの会話）と `session.transcript` を読む
+- 履歴は Android 版と同じく最新 8 行ずつ読み、ツールだけのページは最大 2 ページ（手動では 8 ページ）先まで読んで本文に届かせる
+- 画面に見えている行と前後 1 画面分だけを組み立て、それ以外は実測（未計測なら推定）の高さの空白に置き換える
+- 下端に固定したリストに古いページを前へ足すので、読み込み中も表示位置が動かない。最新ページが画面より短いときは、画面が埋まるまで古いページを自動で読む
+- ツールの呼び出しは「ツール N 件」に畳み、開いたときだけ出力（先頭 40 行、保持は 4 KiB まで）を組み立てる
+- Markdown の解析結果と会話履歴は上限付きのキャッシュに置く（履歴 8 MiB・12 会話、Markdown 2 MiB・400 件。古いものから捨てる）。Markdown は `view` ではなく更新処理の中で、表示範囲の分だけ解析する
+- 描画はソフトウェア（tiny-skia）。`--features wgpu` で GPU 描画に切り替えられる
+
+## ビルドと起動
+
+Rust 1.88 以降（iced 0.14 の要件）が必要です。
+
+```sh
+cd desktop
+cargo build --release
+cargo test
+```
+
+```sh
+# サインイン画面から（Webapp のユーザー名とパスワード。パスワードは保存しません）
+target/release/hermes-desktop --url https://hermes.example.com --user NAME
+
+# 同じ PC の Gateway にトークンでつなぐ（トークンは URL に載るので、127.0.0.1 などループバックの Gateway にだけ送る）
+target/release/hermes-desktop --url http://127.0.0.1:9120 --token-file "$HERMES_HOME/webapp/session-token"
+```
+
+`--metrics FILE.csv` を付けると、会話を開くたびに 1 行（取得・変換・反映・最初の描画までの ms）を追記します。
+
+## 読み込み時間の計測
+
+同じ PC・同じ Gateway・同じ合成データで、既存 Desktop の画面と比べます。実データは使いません。
+
+1. 合成データを作る（固定シードで毎回同じ内容）
+
+   ```sh
+   python -I desktop/bench/synth_sessions.py sessions.json
+   ```
+
+   | 会話 | メッセージ | ツール呼び出し | 本文 | ツール出力 |
+   | --- | --- | --- | --- | --- |
+   | `bench_long_301` | 301 | 166 | 28 KB | 611 KB |
+   | `bench_short_10` | 10 | 0 | 4.5 KB | 0 |
+   | `bench_filler_00`〜`17` | 各 4 | 0 | | |
+
+2. 普段の設定と分けた `HERMES_HOME` を作り、`config.yaml` に `webapp: {enabled: true, host: 127.0.0.1, port: 9321}` を書いて `hermes gateway run` を起動する
+3. `$HERMES_HOME/webapp/session-token` の値を `X-Hermes-Session-Token` ヘッダーに付けて、`sessions.json` を `POST /api/sessions/import` に送る
+4. このクライアントを計測モードで起動する（長い会話と短い会話を 300 ms 間隔で交互に開き、中央値と p95 を出して終了）
+
+   ```sh
+   hermes-desktop --url http://127.0.0.1:9321 --token-file "$HERMES_HOME/webapp/session-token" \
+     --bench 24 --bench-sessions bench_long_301,bench_short_10 --bench-cache off   # キャッシュなし
+   hermes-desktop ... --bench-cache on                                             # キャッシュあり
+   ```
+
+5. 既存 Desktop と同じ描画コード（`hermes webapp` が使う `apps/desktop/dist-webapp`）を、`hermes webapp --no-open --skip-build` の一回用リンクで Chromium に開く。一覧の項目をクリックしてから、その会話の最新の返信の見出しが画面内に描かれる最初のフレームまでを、ページ内の `performance.now()` と `requestAnimationFrame` で測る
+
+どちらも「選択してから、最新の返信が載る最初のフレームまで」を測っています。このクライアントでは選択の処理から、表示を反映したあとの最初の `window::frames()` までです。
+
+### 結果（2026-12-16、Windows 11、同じ PC）
+
+| | 長い会話（301 件） | 短い会話（10 件） |
+| --- | --- | --- |
+| 既存 Desktop の画面：ページ読み込み直後に開く（各 5 回） | 中央値 257 ms / 最大 273 ms | 中央値 272 ms / 最大 295 ms |
+| 既存 Desktop の画面：続けて切り替え（各 12 回） | 中央値 250 ms / 最大 619 ms ※ | 中央値 268 ms / 最大 327 ms |
+| このクライアント：キャッシュなし（各 12 回） | 中央値 9.9 ms / p95 12.4 ms | 中央値 9.6 ms / p95 11.4 ms |
+| このクライアント：キャッシュあり（各 11 回） | 中央値 12.7 ms / p95 13.3 ms | 中央値 16.4 ms / p95 17.5 ms |
+
+中央値と p95 は小さい側から数えた順位（nearest-rank）で、12 回では p95 が最大と同じになります。
+※ 619 ms はブラウザを開いて最初の 1 回（画面のコードの読み込みを含む）。
+
+- 既存の画面は会話を開くたびに 220〜330 ms かかり、このクライアントはキャッシュなしでも 13 ms 未満でした（中央値でおよそ 25〜28 倍）。目標の「キャッシュ済みの切り替えで p95 300 ms 以下」を満たしています。
+- キャッシュありがキャッシュなしより速くならないのは、どちらも次のフレームを待つ時間が大半だからです。キャッシュは Gateway に問い合わせない分（取得の中央値で長い会話 7.1 ms、短い会話 4.3 ms）を省きますが、その時間はフレームの待ち時間に収まります。
+- このクライアントが 1 回に受け取るのは最新 1 ページ（長い会話で約 8 KB）です。
+- 起動から会話一覧の描画までは 80〜91 ms（接続 54〜64 ms を含む）でした。
+- 既存の画面は Electron ではなく Chromium（Playwright）で測っています。issue の UI Automation による実測（301 件の会話で約 1 秒）はアプリの起動状態や計測の手間も含むので、この表の値とは直接比べていません。
