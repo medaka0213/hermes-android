@@ -607,7 +607,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
                     if (next.isEmpty() || !connected || gateway == null) return;
                     mutate(sid, "rename", fields("title", next), -1, R.string.rename_failed, () -> {
                         updateListed(sid, "title", next);
-                        if (listAdapter != null) listAdapter.notifyDataSetChanged();
+                        applyFilters(); // The new title may no longer match the search.
                         Toast.makeText(this, R.string.rename_done, Toast.LENGTH_SHORT).show();
                     });
                 })
