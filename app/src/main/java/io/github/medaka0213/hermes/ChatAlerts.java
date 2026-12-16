@@ -23,6 +23,8 @@ final class ChatAlerts {
     private static final Pattern MD_HEADING = Pattern.compile("(?m)^#{1,6}\\s+");
     private static final Pattern MD_LINK = Pattern.compile("\\[([^\\]]+)\\]\\([^)]+\\)");
     private static final Pattern MD_EMPHASIS = Pattern.compile("(\\*\\*|__|~~|`)");
+    private static final Pattern TABLE_RULE = Pattern.compile("(?m)^[ \\t]*\\|[ \\t|:-]*-{3}[ \\t|:-]*(\\n|$)");
+    private static final Pattern TABLE_ROW = Pattern.compile("(?m)^[ \\t]*\\|[ \\t]*(.*?)[ \\t]*\\|[ \\t]*$");
     private static final Pattern MULTI_SPACE = Pattern.compile("[ \\t]{2,}");
     private static final Pattern MULTI_NEWLINE = Pattern.compile("\\n{3,}");
 
@@ -49,6 +51,8 @@ final class ChatAlerts {
         String s = raw.replace("\r\n", "\n").replace('\r', '\n');
         s = ReplyImage.MARKER.matcher(s).replaceAll("[画像]");
         s = CODE_FENCE.matcher(s).replaceAll("");
+        s = TABLE_RULE.matcher(s).replaceAll("");
+        s = TABLE_ROW.matcher(s).replaceAll("$1");
         s = MD_HEADING.matcher(s).replaceAll("");
         s = MD_LINK.matcher(s).replaceAll("$1");
         s = MD_EMPHASIS.matcher(s).replaceAll("");
