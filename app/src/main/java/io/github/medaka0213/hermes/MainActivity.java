@@ -92,7 +92,8 @@ public final class MainActivity extends Activity {
             if (paired()) startActivity(new Intent(this, TrialActivity.class));
             else visible(R.id.adb_hint, true);
         });
-        show(saved.isEmpty());
+        // A recreated screen keeps the form open if it was open.
+        show(state == null ? saved.isEmpty() : state.getBoolean("editing", saved.isEmpty()));
         if (state != null) pendingShare = state.getString("pendingShare", "");
         captureShare(getIntent());
     }
@@ -100,6 +101,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("pendingShare", pendingShare);
+        out.putBoolean("editing", editing);
     }
 
     @Override protected void onNewIntent(Intent intent) {

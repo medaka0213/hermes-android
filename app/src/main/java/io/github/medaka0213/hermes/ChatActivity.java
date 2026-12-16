@@ -67,8 +67,12 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         app = (TrialApp)getApplication();
         prefs = getSharedPreferences("webapp", MODE_PRIVATE);
-        if (getLastNonConfigurationInstance() instanceof java.util.Map<?, ?> kept) {
-            kept.forEach((chat, draft) -> sessionDrafts.put((String)chat, (String)draft));
+        if (getLastNonConfigurationInstance() instanceof Kept kept) {
+            sessionDrafts.putAll(kept.drafts());
+            activeProjectId = kept.projectId();
+            activeProjectName = kept.projectName();
+            activeProjectPath = kept.projectPath();
+            activeProjectFolders = kept.projectFolders();
         }
         String saved = prefs.getString("origin", "");
         boolean notification = validTap(getIntent());
@@ -1134,9 +1138,13 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         }
     }
 
-    // Drafts are never written to storage. This hands them to the Activity that replaces this one.
+    /** What a theme change or rotation must not lose. Held in memory, so drafts never reach storage. */
+    private record Kept(java.util.Map<String, String> drafts, String projectId, String projectName,
+            String projectPath, List<String> projectFolders) {}
+
     @Override public Object onRetainNonConfigurationInstance() {
-        return new java.util.HashMap<>(sessionDrafts);
+        return new Kept(new java.util.HashMap<>(sessionDrafts), activeProjectId, activeProjectName,
+                activeProjectPath, activeProjectFolders);
     }
 
     @Override protected void onSaveInstanceState(android.os.Bundle out) {

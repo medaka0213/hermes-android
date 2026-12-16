@@ -56,6 +56,78 @@ public class ThemeModeTest {
         }
     }
 
+    @Test public void projectChoiceAndOpenAddressFormSurviveARecreation() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            org.robolectric.util.ReflectionHelpers.setField(screen.get(), "activeProjectId", "p1");
+            screen.recreate();
+            assertEquals("p1", org.robolectric.util.ReflectionHelpers.getField(screen.get(), "activeProjectId"));
+        }
+        RuntimeEnvironment.getApplication().getSharedPreferences("webapp", 0).edit()
+                .putString("origin", "https://home.example.org").commit();
+        try (var screen = Robolectric.buildActivity(MainActivity.class).setup()) {
+            screen.get().findViewById(R.id.change).performClick();
+            screen.recreate();
+            assertEquals(android.view.View.VISIBLE, screen.get().findViewById(R.id.form).getVisibility());
+        }
+    }
+
+    @Test @Config(qualifiers = "ja-rJP-w640dp-h360dp-land-xhdpi", fontScale = 1.5f)
+    public void composerStaysOnScreenInLandscapeWithLargeText() throws Exception {
+        assertTrue("the panel area scrolls on a short screen", assertComposerOnScreen());
+    }
+
+    @Test @Config(qualifiers = "ja-rJP-w360dp-h640dp-port-xhdpi", fontScale = 1.5f)
+    public void composerStaysOnScreenOnANarrowPhoneWithLargeText() throws Exception {
+        assertComposerOnScreen();
+    }
+
+    /** An approval and running tools are the tallest things that share the screen with the composer. */
+    private boolean assertComposerOnScreen() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            var approval = Gateway.fields("kind", "approval", "prompt_id", "P", "execution_generation", 1,
+                    "description", "Deploy to the production server",
+                    "command", "cd /srv/app\ngit fetch\nnpm ci\nnpm test\nnpm run build\nsystemctl restart app",
+                    "choices", new org.json.JSONArray().put("once").put("deny").put("session"));
+            var calls = new java.util.ArrayList<String>();
+            Room room = new Room(a, (m, p, d) -> calls.add(m), () -> {}, Gateway.fields("session_id", "A", "subscription_id", "s",
+                    "prompts", new org.json.JSONArray().put(approval), "running", true,
+                    "info", Gateway.fields("cwd", "/srv/app"), "display_messages", new org.json.JSONArray()), "Chat");
+            room.event(Gateway.fields("type", "tool.start", "session_id", "A", "seq", 1, "replay_epoch", "e",
+                    "payload", Gateway.fields("tool_id", "t", "name", "terminal")));
+            var root = (android.view.View)a.findViewById(R.id.send).getRootView();
+            var metrics = a.getResources().getDisplayMetrics();
+            root.measure(android.view.View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, android.view.View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, metrics.widthPixels, metrics.heightPixels);
+            for (int id : new int[]{R.id.send, R.id.draft}) {
+                android.view.View view = a.findViewById(id);
+                int[] at = new int[2];
+                view.getLocationInWindow(at);
+                assertTrue("height of " + a.getResources().getResourceEntryName(id), view.getHeight() > 0);
+                assertTrue("bottom of " + a.getResources().getResourceEntryName(id) + " " + (at[1] + view.getHeight())
+                        + " > " + metrics.heightPixels, at[1] + view.getHeight() <= metrics.heightPixels);
+            }
+            // The request is brought into view from its top, not left below the running tools.
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.widget.ScrollView dock = a.findViewById(R.id.dock);
+            var card = a.findViewById(R.id.approval_card);
+            var seen = new android.graphics.Rect();
+            assertTrue(card.getLocalVisibleRect(seen));
+            assertEquals(0, seen.top);
+            // A card scrolled past its top is not approved directly: the full request is shown first.
+            dock.scrollTo(0, card.getTop() + card.getHeight());
+            if (dock.getScrollY() > card.getTop()) {
+                int sent = calls.size();
+                a.findViewById(R.id.approval_once).performClick();
+                assertEquals(sent, calls.size());
+                assertTrue(ShadowAlertDialog.getLatestAlertDialog().isShowing());
+                return true;
+            }
+            return false;
+        }
+    }
+
     @Test public void mainActivityThemePickerSavesSelectedMode() {
         try (var screen = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity a = screen.get();
