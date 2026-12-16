@@ -37,8 +37,11 @@ final class Room {
     private final View linkDot, taskDot;
     private final TextView modelBtn, effortBtn, cwdBtn, attachBtn;
     private final TextView controlsToggle, queueBanner, queueBtn, stopCompact;
-    private final View controlsStrip, attachmentsBar, errorCard;
-    private final android.widget.LinearLayout attachmentsList, liveWorkHost, todoHost;
+    private final View controlsStrip, attachmentsBar, errorCard, clarifyCard, approvalCard, approvalCodeScroll;
+    private final android.widget.LinearLayout attachmentsList, liveWorkHost, todoHost, clarifyChoices;
+    private final TextView clarifyQuestion, clarifyMultiSend;
+    private final TextView approvalTitle, approvalDesc, approvalCwd, approvalCode;
+    private final TextView approvalOnce, approvalDeny, approvalMore;
     private final TurnWork liveWork = new TurnWork();
     private boolean liveWorkExpanded;
     private List<TurnWork.TodoItem> todos = new ArrayList<>();
@@ -48,6 +51,9 @@ final class Room {
     private String todoEpoch = "";
     private boolean todoExpanded;
     private final java.util.Set<TurnWork> expandedWork = new java.util.HashSet<>();
+    private JSONObject clarifyPrompt;
+    private final java.util.LinkedHashSet<String> clarifySelected = new java.util.LinkedHashSet<>();
+    private int approvalQueueTotal;
     private final TextView errorTitle, errorBody, errorSwitchModel, errorDetails, errorDismiss;
     private final Transcript transcript = new Transcript();
     private final StringBuilder stream = new StringBuilder();
@@ -145,6 +151,19 @@ final class Room {
         attachmentsList = activity.findViewById(R.id.attachments_list);
         liveWorkHost = activity.findViewById(R.id.live_work_host);
         todoHost = activity.findViewById(R.id.todo_host);
+        clarifyCard = activity.findViewById(R.id.clarify_card);
+        clarifyQuestion = activity.findViewById(R.id.clarify_question);
+        clarifyChoices = activity.findViewById(R.id.clarify_choices);
+        clarifyMultiSend = activity.findViewById(R.id.clarify_multi_send);
+        approvalCard = activity.findViewById(R.id.approval_card);
+        approvalTitle = activity.findViewById(R.id.approval_title);
+        approvalDesc = activity.findViewById(R.id.approval_desc);
+        approvalCwd = activity.findViewById(R.id.approval_cwd);
+        approvalCodeScroll = activity.findViewById(R.id.approval_code_scroll);
+        approvalCode = activity.findViewById(R.id.approval_code);
+        approvalOnce = activity.findViewById(R.id.approval_once);
+        approvalDeny = activity.findViewById(R.id.approval_deny);
+        approvalMore = activity.findViewById(R.id.approval_more);
         errorCard = activity.findViewById(R.id.error_card);
         errorTitle = activity.findViewById(R.id.error_title);
         errorBody = activity.findViewById(R.id.error_body);
@@ -159,6 +178,15 @@ final class Room {
         });
         reviewButton = activity.findViewById(R.id.review);
         reviewButton.setOnClickListener(v -> review());
+        if (approvalOnce != null) approvalOnce.setOnClickListener(v -> {
+            if (approvalPreviewClipped()) review();
+            else decide(approval, "once", null);
+        });
+        if (approvalDeny != null) approvalDeny.setOnClickListener(v -> decide(approval, "deny", null));
+        if (approvalMore != null) approvalMore.setOnClickListener(v -> showApprovalMore());
+        if (clarifyMultiSend != null) clarifyMultiSend.setOnClickListener(v -> {
+            if (!clarifySelected.isEmpty()) submitClarifyAnswer(String.join(", ", clarifySelected));
+        });
         if (errorSwitchModel != null) errorSwitchModel.setOnClickListener(v -> pickModel());
         if (errorDetails != null) errorDetails.setOnClickListener(v -> showErrorDetails());
         if (errorDismiss != null) errorDismiss.setOnClickListener(v -> {
@@ -279,6 +307,35 @@ final class Room {
         activity.stopViewing(id);
     }
 
+    private boolean isReviewableApproval(JSONObject q) {
+        if (q == null || !"approval".equals(text(q, "kind")) || text(q, "prompt_id").isEmpty()
+                || q.optLong("execution_generation", -1) < 0 || location.trim().isEmpty()
+                || !permits(q, "once") || !permits(q, "deny")) return false;
+        if (q.has("edit")) return !renderEditDiff(q.optJSONObject("edit")).isEmpty();
+        return !text(q, "command").trim().isEmpty();
+    }
+
+    static String renderEditDiff(JSONObject edit) {
+        if (edit == null) return "";
+        String diff = text(edit, "diff");
+        if (diff.isEmpty()) diff = text(edit, "patch");
+        if (diff.isEmpty()) diff = text(edit, "preview");
+        if (!diff.trim().isEmpty()) return diff.trim();
+        String oldText = text(edit, "old_text");
+        String newText = text(edit, "new_text");
+        if (!oldText.isEmpty() || !newText.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            if (!oldText.isEmpty()) {
+                for (String l : oldText.split("\n")) sb.append("- ").append(l).append('\n');
+            }
+            if (!newText.isEmpty()) {
+                for (String l : newText.split("\n")) sb.append("+ ").append(l).append('\n');
+            }
+            return sb.toString().trim();
+        }
+        return "";
+    }
+
     private void extractPendingApproval(JSONObject snap) {
         if (snap == null) return;
         subscription = text(snap, "subscription_id");
@@ -286,14 +343,14 @@ final class Room {
         applyInfo(snap.optJSONObject("info"));
         closeReview();
         approval = null;
+        approvalQueueTotal = 0;
         JSONArray prompts = snap.optJSONArray("prompts");
         if (prompts != null && prompts.length() > 0) {
-            JSONObject q = prompts.optJSONObject(0);
-            if ("approval".equals(text(q, "kind")) && !text(q, "prompt_id").isEmpty()
-                    && q.optLong("execution_generation", -1) >= 0 && !text(q, "command").trim().isEmpty()
-                    && !location.trim().isEmpty() && !q.has("edit") && permits(q, "once") && permits(q, "deny")) {
-                approval = q;
+            for (int i = 0; i < prompts.length(); i++) {
+                if ("approval".equals(text(prompts.optJSONObject(i), "kind"))) approvalQueueTotal++;
             }
+            JSONObject q = prompts.optJSONObject(0);
+            if (isReviewableApproval(q)) approval = q;
         }
     }
 
@@ -451,30 +508,32 @@ final class Room {
         String previous = prompt;
         long oldGeneration = generation;
         prompt = "";
+        clarifyPrompt = null;
         closeReview();
         approval = null;
+        approvalQueueTotal = 0;
         applyInfo(snap.optJSONObject("info"));
         if (waiting) {
+            for (int i = 0; i < prompts.length(); i++) {
+                if ("approval".equals(text(prompts.optJSONObject(i), "kind"))) approvalQueueTotal++;
+            }
             JSONObject q = prompts.optJSONObject(0);
-            if ("approval".equals(text(q, "kind")) && !text(q, "prompt_id").isEmpty()
-                    && q.optLong("execution_generation", -1) >= 0 && !text(q, "command").trim().isEmpty()
-                    && !location.trim().isEmpty() && !q.has("edit") && permits(q, "once") && permits(q, "deny")) {
+            if (isReviewableApproval(q)) {
                 approval = q;
             }
             if ("clarify".equals(text(q, "kind")) && !text(q, "question").isEmpty() && q.optLong("execution_generation", -1) >= 0) {
                 prompt = text(q, "prompt_id");
                 generation = q.optLong("execution_generation");
+                clarifyPrompt = q;
                 if (appendClarify) {
-                    StringBuilder question = new StringBuilder(text(q, "question"));
-                    JSONArray choices = q.optJSONArray("choices");
-                    if (choices != null) for (int i = 0; i < choices.length(); i++) question.append("\n• ").append(choices.optString(i));
-                    transcript.add(false, question.toString());
+                    transcript.add(false, text(q, "question"));
                 }
             }
         }
         boolean changed = !prompt.equals(previous) || !prompt.isEmpty() && oldGeneration != generation;
         boolean staleAnswer = changed && !previous.isEmpty() && draft.length() > 0;
         if (changed) {
+            clarifySelected.clear(); // Picks belong to one question.
             if (previous.isEmpty()) messageDraft = draft.getText().toString();
             if (prompt.isEmpty()) {
                 draft.setText(messageDraft);
@@ -878,25 +937,270 @@ final class Room {
         closeReview();
         review = new android.app.AlertDialog.Builder(activity).setTitle(R.string.review)
                 .setMessage(activity.getString(R.string.review_details, activity.server(), location,
-                        text(current, "description"), text(current, "command")))
-                .setPositiveButton(R.string.allow_once, (dialog, which) -> decide(current, "once"))
-                .setNegativeButton(R.string.deny, (dialog, which) -> decide(current, "deny"))
+                        text(current, "description"), approvalDetail(current)))
+                .setPositiveButton(R.string.allow_once, (dialog, which) -> decide(current, "once", null))
+                .setNegativeButton(R.string.deny, (dialog, which) -> decide(current, "deny", null))
                 .setNeutralButton(android.R.string.cancel, null).create();
         review.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         review.show();
     }
 
-    private void decide(JSONObject current, String choice) {
-        if (left || current != approval || !reviewButton.isEnabled()) return;
+    /** The command or edit a decision applies to, in full. */
+    private String approvalDetail(JSONObject q) {
+        if (!q.has("edit")) return text(q, "command");
+        String target = editTarget(q.optJSONObject("edit"));
+        String diff = renderEditDiff(q.optJSONObject("edit"));
+        return target.isEmpty() ? diff : target + "\n\n" + diff;
+    }
+
+    private String editTarget(JSONObject edit) {
+        String path = text(edit, "path");
+        return path.isEmpty() ? "" : activity.getString(R.string.edit_preview_label, path);
+    }
+
+    private boolean approvalPreviewClipped() {
+        if (approvalCode == null) return false;
+        int shown = approvalCode.getMaxLines();
+        return approvalCode.getText().toString().split("\n", -1).length > shown || approvalCode.getLineCount() > shown;
+    }
+
+    private void showApprovalMore() {
+        JSONObject current = approval;
+        if (current == null || !reviewButton.isEnabled() || left) return;
+        List<String> labels = new ArrayList<>();
+        List<String> actions = new ArrayList<>();
+        if (permits(current, "session")) {
+            labels.add(activity.getString(R.string.allow_session));
+            actions.add("session");
+        }
+        if (permits(current, "always")) {
+            labels.add(activity.getString(R.string.allow_always));
+            actions.add("always");
+        }
+        labels.add(activity.getString(R.string.deny_with_reason));
+        actions.add("deny_reason");
+        closeReview();
+        review = new android.app.AlertDialog.Builder(activity)
+                .setTitle(R.string.review)
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    String act = actions.get(which);
+                    if ("deny_reason".equals(act)) {
+                        promptDenyReason(current);
+                    } else {
+                        confirmBroaderApproval(current, act, labels.get(which));
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null).create();
+        review.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        review.show();
+    }
+
+    private void confirmBroaderApproval(JSONObject current, String scope, String scopeLabel) {
+        if (left || current != approval) return;
+        closeReview();
+        review = new android.app.AlertDialog.Builder(activity)
+                .setTitle(R.string.approval_confirm_scope)
+                .setMessage(scopeLabel + "\n\n" + approvalDetail(current))
+                .setPositiveButton(scopeLabel, (d, w) -> decide(current, scope, null))
+                .setNegativeButton(android.R.string.cancel, null).create();
+        review.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        review.show();
+    }
+
+    private void promptDenyReason(JSONObject current) {
+        if (left || current != approval) return;
+        closeReview();
+        EditText input = new EditText(activity);
+        input.setHint(R.string.deny_reason_hint);
+        input.setSingleLine(false);
+        input.setMaxLines(3);
+        int pad = Math.round(16 * activity.getResources().getDisplayMetrics().density);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(activity);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(input);
+        review = new android.app.AlertDialog.Builder(activity)
+                .setTitle(R.string.deny_with_reason)
+                .setView(box)
+                .setPositiveButton(R.string.deny, (d, w) -> decide(current, "deny", input.getText().toString().trim()))
+                .setNegativeButton(android.R.string.cancel, null).create();
+        review.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        review.show();
+    }
+
+    private void decide(JSONObject current, String choice, String reason) {
+        if (left || current == null || current != approval || !reviewButton.isEnabled()) return;
         submitting = true;
         controls(R.string.sent_pending);
-        rpc.call("approval.respond", fields("session_id", id, "execution_generation", current.optLong("execution_generation"),
-                "prompt_id", text(current, "prompt_id"), "choice", choice), result -> {
+        JSONObject params = fields("session_id", id, "execution_generation", current.optLong("execution_generation"),
+                "prompt_id", text(current, "prompt_id"), "choice", choice);
+        // The gateway refuses approval.respond with any other key, so a reason follows as a correction.
+        rpc.call("approval.respond", params, result -> {
             submitting = false;
             uncertain = result == null;
             approval = null;
+            boolean explained = reason != null && !reason.isEmpty();
+            if (explained && result != null) {
+                sendDenyReason(current, reason);
+            } else {
+                if (explained) keepDenyReason(reason);
+                sync();
+            }
+        });
+    }
+
+    /**
+     * Leaves an unsent reason with the message draft, after anything already typed there. While a question
+     * is open the composer holds its answer, so the reason waits with the draft that returns afterwards.
+     */
+    private void keepDenyReason(String reason) {
+        String unsent = currentDraft();
+        String kept = unsent.trim().isEmpty() ? reason : unsent + "\n" + reason;
+        if (prompt.isEmpty()) {
+            draft.setText(kept);
+            draft.setSelection(draft.length());
+        } else {
+            messageDraft = kept;
+        }
+    }
+
+    private void sendDenyReason(JSONObject denied, String reason) {
+        steering = true;
+        rpc.call("session.steer", fields("session_id", id, "text", reason,
+                "execution_generation", denied.optLong("execution_generation")), result -> {
+            steering = false;
+            if (left) return;
+            if (result == null || "rejected".equals(text(result, "status"))) {
+                keepDenyReason(reason);
+                android.widget.Toast.makeText(activity, activity.withReason(R.string.steer_failed),
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
             sync();
         });
+    }
+
+    private void submitClarifyAnswer(String answerText) {
+        if (left || prompt.isEmpty() || submitting || loading || !online || !attached) return;
+        if (answerText == null || answerText.trim().isEmpty()) return;
+        submitting = true;
+        failed = uncertain = false;
+        controls(R.string.sent_pending);
+        JSONObject params = fields("session_id", id, "prompt_id", prompt,
+                "execution_generation", generation, "answer", answerText.trim());
+        rpc.call("clarify.respond", params, result -> {
+            submitting = false;
+            String state = text(result, "status");
+            if ("resolved".equals(state)) {
+                clarifySelected.clear();
+                running = true;
+            }
+            sync();
+        });
+    }
+
+    private void renderClarifyCard(boolean canInteract) {
+        if (clarifyCard == null) return;
+        if (clarifyPrompt == null || prompt.isEmpty()) {
+            clarifyCard.setVisibility(View.GONE);
+            return;
+        }
+        clarifyCard.setVisibility(View.VISIBLE);
+        if (clarifyQuestion != null) clarifyQuestion.setText(text(clarifyPrompt, "question"));
+        JSONArray choices = clarifyPrompt.optJSONArray("choices");
+        boolean multi = clarifyPrompt.optBoolean("multi_select");
+        if (clarifyChoices != null) {
+            clarifyChoices.removeAllViews();
+            if (choices != null && choices.length() > 0) {
+                clarifyChoices.setVisibility(View.VISIBLE);
+                float d = activity.getResources().getDisplayMetrics().density;
+                int gap = Math.round(6 * d);
+                for (int i = 0; i < choices.length(); i++) {
+                    String option = choices.optString(i, "").trim();
+                    if (option.isEmpty()) continue;
+                    android.widget.Button btn = new android.widget.Button(activity);
+                    btn.setAllCaps(false);
+                    btn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                    btn.setMinHeight(Math.round(48 * d));
+                    btn.setPadding(Math.round(12 * d), Math.round(6 * d), Math.round(12 * d), Math.round(6 * d));
+                    btn.setTextSize(13.5f);
+                    boolean picked = clarifySelected.contains(option);
+                    btn.setBackgroundResource(picked ? R.drawable.primary : R.drawable.keycap_secondary);
+                    btn.setTextColor(activity.getColor(picked ? R.color.bezel_ink : R.color.ink_primary));
+                    btn.setText((multi ? (picked ? "☑ " : "☐ ") : "▸ ") + option);
+                    btn.setEnabled(canInteract);
+                    btn.setOnClickListener(v -> {
+                        if (multi) {
+                            if (!clarifySelected.add(option)) clarifySelected.remove(option);
+                            renderClarifyCard(canInteract);
+                        } else {
+                            submitClarifyAnswer(option);
+                        }
+                    });
+                    android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (i > 0) lp.topMargin = gap;
+                    clarifyChoices.addView(btn, lp);
+                }
+            } else {
+                clarifyChoices.setVisibility(View.GONE);
+            }
+        }
+        if (clarifyMultiSend != null) {
+            boolean showSend = multi && !clarifySelected.isEmpty();
+            clarifyMultiSend.setVisibility(showSend ? View.VISIBLE : View.GONE);
+            clarifyMultiSend.setEnabled(showSend && canInteract);
+            if (showSend) clarifyMultiSend.setText(activity.getString(R.string.clarify_submit_selected, clarifySelected.size()));
+        }
+    }
+
+    private void renderApprovalCard(boolean canApprove) {
+        if (approvalCard == null) {
+            reviewButton.setVisibility(approval == null ? View.GONE : View.VISIBLE);
+            reviewButton.setEnabled(canApprove);
+            return;
+        }
+        if (approval == null) {
+            approvalCard.setVisibility(View.GONE);
+            reviewButton.setVisibility(View.GONE);
+            reviewButton.setEnabled(false);
+            return;
+        }
+        approvalCard.setVisibility(View.VISIBLE);
+        reviewButton.setVisibility(View.VISIBLE);
+        reviewButton.setEnabled(canApprove);
+        if (approvalTitle != null) {
+            approvalTitle.setText(approvalQueueTotal > 1
+                    ? activity.getString(R.string.approval_queue_count, 1, approvalQueueTotal)
+                    : activity.getString(R.string.approval_header));
+        }
+        String desc = text(approval, "description");
+        JSONObject edit = approval.optJSONObject("edit");
+        String target = editTarget(edit);
+        if (!target.isEmpty()) desc = desc.isEmpty() ? target : target + "\n" + desc;
+        if (approvalDesc != null) {
+            approvalDesc.setText(desc);
+            approvalDesc.setVisibility(desc.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (approvalCwd != null) {
+            approvalCwd.setText(location);
+            approvalCwd.setVisibility(location.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        String codeText = edit != null ? renderEditDiff(edit) : text(approval, "command");
+        if (approvalCodeScroll != null && approvalCode != null) {
+            if (codeText.isEmpty()) {
+                approvalCodeScroll.setVisibility(View.GONE);
+            } else {
+                approvalCodeScroll.setVisibility(View.VISIBLE);
+                approvalCode.setText(edit != null
+                        ? SyntaxHighlighter.highlight(codeText, "diff")
+                        : codeText);
+            }
+        }
+        if (approvalOnce != null) approvalOnce.setEnabled(canApprove);
+        if (approvalDeny != null) approvalDeny.setEnabled(canApprove);
+        if (approvalMore != null) {
+            approvalMore.setVisibility(View.VISIBLE);
+            approvalMore.setEnabled(canApprove);
+        }
     }
 
     private void controls(int info) {
@@ -904,8 +1208,9 @@ final class Room {
         older.setVisibility(cursor.isEmpty() ? View.GONE : View.VISIBLE);
         older.setEnabled(online && attached && idle && !paging);
         older.setText(paging ? R.string.history_wait : R.string.older);
-        reviewButton.setVisibility(approval == null ? View.GONE : View.VISIBLE);
-        reviewButton.setEnabled(approval != null && idle && online && (attached || hasSubscription));
+        boolean canApprove = approval != null && idle && online && (attached || hasSubscription);
+        renderApprovalCard(canApprove);
+        renderClarifyCard(idle && online && attached);
         boolean question = !prompt.isEmpty();
         refresh.setEnabled(idle);
         refresh.setText(online ? R.string.refresh : R.string.reconnect);

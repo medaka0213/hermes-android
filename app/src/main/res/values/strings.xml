@@ -199,6 +199,17 @@
     <string name="work_running_tool">Running %1$s</string>
     <string name="work_done_count">%1$d done</string>
     <string name="todo_summary">TODO // %1$d/%2$d done</string>
+    <string name="clarify_header" translatable="false">CLARIFY // QUESTION</string>
+    <string name="clarify_submit_selected">Send selected (%1$d)</string>
+    <string name="approval_header" translatable="false">APPROVAL // INTERLOCK</string>
+    <string name="approval_queue_count">APPROVAL // %1$d/%2$d</string>
+    <string name="allow_session">Allow this session</string>
+    <string name="allow_always">Always allow</string>
+    <string name="approval_more">More…</string>
+    <string name="approval_confirm_scope">Grant broader permission?</string>
+    <string name="deny_with_reason">Deny with reason</string>
+    <string name="deny_reason_hint">Optional reason for Hermes</string>
+    <string name="edit_preview_label" translatable="false">EDIT // %1$s</string>
     <plurals name="work_tools_count">
         <item quantity="one">%1$d tool</item>
         <item quantity="other">%1$d tools</item>

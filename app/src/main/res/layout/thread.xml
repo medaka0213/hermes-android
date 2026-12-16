@@ -142,10 +142,83 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Docked Signal Vermilion Safety-Interlock Bar for Approvals -->
-    <Button android:id="@+id/review" style="@style/SubmitSignal" android:layout_width="match_parent"
+    <!-- Interactive Clarify (Follow-up Question) Card with Tappable Choice Chips -->
+    <LinearLayout android:id="@+id/clarify_card" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical"
         android:layout_marginHorizontal="10dp" android:layout_marginTop="6dp"
-        android:layout_marginBottom="4dp" android:visibility="gone" android:text="@string/review" />
+        android:layout_marginBottom="4dp" android:background="@drawable/module_panel"
+        android:visibility="gone">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:background="@drawable/module_header" android:gravity="center_vertical"
+            android:paddingHorizontal="10dp" android:paddingVertical="6dp">
+            <TextView style="@style/ModuleLabel" android:text="@string/clarify_header"
+                android:textColor="@color/signal_vermilion_dark" />
+        </LinearLayout>
+        <io.github.medaka0213.hermes.BoundedScrollView android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:padding="10dp">
+            <TextView android:id="@+id/clarify_question" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:textSize="14sp"
+                android:textStyle="bold" android:textColor="@color/ink_primary" />
+            <LinearLayout android:id="@+id/clarify_choices" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:layout_marginTop="8dp" />
+            <Button style="@style/Submit" android:id="@+id/clarify_multi_send"
+                android:layout_width="match_parent" android:minHeight="48dp"
+                android:layout_marginTop="6dp" android:visibility="gone" />
+        </LinearLayout>
+        </io.github.medaka0213.hermes.BoundedScrollView>
+    </LinearLayout>
+
+    <!-- Inline Safety-Interlock Approval Card Stack -->
+    <LinearLayout android:id="@+id/approval_card" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical"
+        android:layout_marginHorizontal="10dp" android:layout_marginTop="6dp"
+        android:layout_marginBottom="4dp" android:background="@drawable/alert_banner"
+        android:padding="10dp" android:visibility="gone">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical">
+            <TextView android:id="@+id/approval_title" android:layout_width="0dp"
+                android:layout_height="wrap_content" android:layout_weight="1"
+                android:fontFamily="monospace" android:textSize="11sp" android:textStyle="bold"
+                android:textColor="@color/signal_vermilion_dark" android:text="@string/approval_header" />
+            <Button style="@style/Action" android:id="@+id/review"
+                android:text="@string/review" android:fontFamily="monospace"
+                android:textSize="11sp" android:textColor="@color/signal_vermilion_dark"
+                android:minHeight="40dp" android:paddingHorizontal="8dp" />
+        </LinearLayout>
+        <TextView android:id="@+id/approval_desc" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="2dp"
+            android:textSize="13sp" android:textColor="@color/ink_primary"
+            android:maxLines="4" android:ellipsize="end" />
+        <TextView android:id="@+id/approval_cwd" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="2dp"
+            android:fontFamily="monospace" android:textSize="11sp"
+            android:textColor="@color/ink_secondary" android:maxLines="1" android:ellipsize="end" />
+        <FrameLayout android:id="@+id/approval_code_scroll" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="6dp"
+            android:background="@drawable/terminal_box" android:visibility="gone">
+            <TextView android:id="@+id/approval_code" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:fontFamily="monospace"
+                android:textSize="12sp" android:textColor="@color/terminal_ink"
+                android:padding="8dp" android:maxLines="8" android:textIsSelectable="true" />
+        </FrameLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="8dp">
+            <Button style="@style/SubmitSignal" android:id="@+id/approval_once"
+                android:layout_width="0dp" android:layout_weight="1" android:minHeight="48dp"
+                android:textSize="12sp" android:text="@string/allow_once" />
+            <Button style="@style/KeycapSecondary" android:id="@+id/approval_deny"
+                android:layout_width="wrap_content" android:minHeight="48dp"
+                android:layout_marginStart="6dp" android:textSize="12sp" android:text="@string/deny" />
+            <Button style="@style/KeycapSecondary" android:id="@+id/approval_more"
+                android:layout_width="wrap_content" android:minHeight="48dp"
+                android:layout_marginStart="6dp" android:textSize="11sp"
+                android:fontFamily="monospace" android:text="@string/approval_more"
+                android:visibility="gone" />
+        </LinearLayout>
+    </LinearLayout>
 
     <!-- Queued Pending Turns Indicator -->
     <TextView android:id="@+id/queue_banner" android:layout_width="match_parent"
