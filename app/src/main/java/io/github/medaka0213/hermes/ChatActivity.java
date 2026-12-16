@@ -116,6 +116,7 @@ public final class ChatActivity extends Activity implements Gateway.Events {
             username = app.access.user();
             if (notification) targetUser = username;
             setContentView(R.layout.chats);
+            arrangeList();
             status = findViewById(R.id.status);
             history = findViewById(R.id.history);
             setBusy(true, notification ? R.string.notify_wait : R.string.loading);
@@ -206,9 +207,31 @@ public final class ChatActivity extends Activity implements Gateway.Events {
         }
     }
 
+    /** A short, wide screen has no height to spare for controls above the conversations. */
+    private void arrangeList() {
+        android.widget.LinearLayout panes = findViewById(R.id.panes);
+        if (panes == null) return;
+        var screen = getResources().getConfiguration();
+        boolean beside = screen.screenHeightDp < 480 && screen.screenWidthDp > screen.screenHeightDp;
+        int full = ViewGroup.LayoutParams.MATCH_PARENT;
+        panes.setOrientation(beside ? android.widget.LinearLayout.HORIZONTAL : android.widget.LinearLayout.VERTICAL);
+        findViewById(R.id.list_controls).setLayoutParams(beside
+                ? new android.widget.LinearLayout.LayoutParams(0, full, 2)
+                : new android.widget.LinearLayout.LayoutParams(full, ViewGroup.LayoutParams.WRAP_CONTENT));
+        findViewById(R.id.list_body).setLayoutParams(beside
+                ? new android.widget.LinearLayout.LayoutParams(0, full, 3)
+                : new android.widget.LinearLayout.LayoutParams(full, 0, 1));
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        arrangeList();
+    }
+
     private void showList() {
         pickingProject = false;
         setContentView(R.layout.chats);
+        arrangeList();
         ((TextView)findViewById(R.id.host)).setText(origin);
         history = findViewById(R.id.history);
         status = findViewById(R.id.status);

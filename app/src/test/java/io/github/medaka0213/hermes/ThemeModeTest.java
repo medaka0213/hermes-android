@@ -81,6 +81,34 @@ public class ThemeModeTest {
         assertComposerOnScreen();
     }
 
+    @Test @Config(qualifiers = "ja-rJP-w800dp-h360dp-land-xhdpi")
+    public void conversationListKeepsItsHeightInLandscape() throws Exception {
+        try (var screen = ChatTest.open("https://home.example.org")) {
+            ChatActivity a = screen.get();
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(a, "showList");
+            var metrics = a.getResources().getDisplayMetrics();
+            layOut(a.findViewById(R.id.history), metrics.widthPixels, metrics.heightPixels);
+            int shown = a.findViewById(R.id.history).getHeight();
+            assertTrue("list height " + shown, shown >= 150 * metrics.density);
+            assertEquals(android.widget.LinearLayout.HORIZONTAL,
+                    ((android.widget.LinearLayout)a.findViewById(R.id.panes)).getOrientation());
+
+            // Turned upright without a new activity, the controls go back above the conversations.
+            RuntimeEnvironment.setQualifiers("w360dp-h800dp-port");
+            a.onConfigurationChanged(a.getResources().getConfiguration());
+            assertEquals(android.widget.LinearLayout.VERTICAL,
+                    ((android.widget.LinearLayout)a.findViewById(R.id.panes)).getOrientation());
+        }
+    }
+
+    private static android.view.View layOut(android.view.View inside, int width, int height) {
+        var root = inside.getRootView();
+        root.measure(android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, width, height);
+        return root;
+    }
+
     /** An approval and running tools are the tallest things that share the screen with the composer. */
     private boolean assertComposerOnScreen() throws Exception {
         try (var screen = ChatTest.open("https://home.example.org")) {
@@ -95,11 +123,8 @@ public class ThemeModeTest {
                     "info", Gateway.fields("cwd", "/srv/app"), "display_messages", new org.json.JSONArray()), "Chat");
             room.event(Gateway.fields("type", "tool.start", "session_id", "A", "seq", 1, "replay_epoch", "e",
                     "payload", Gateway.fields("tool_id", "t", "name", "terminal")));
-            var root = (android.view.View)a.findViewById(R.id.send).getRootView();
             var metrics = a.getResources().getDisplayMetrics();
-            root.measure(android.view.View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, android.view.View.MeasureSpec.EXACTLY),
-                    android.view.View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, android.view.View.MeasureSpec.EXACTLY));
-            root.layout(0, 0, metrics.widthPixels, metrics.heightPixels);
+            layOut(a.findViewById(R.id.send), metrics.widthPixels, metrics.heightPixels);
             for (int id : new int[]{R.id.send, R.id.draft}) {
                 android.view.View view = a.findViewById(id);
                 int[] at = new int[2];

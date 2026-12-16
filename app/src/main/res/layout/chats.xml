@@ -23,6 +23,15 @@
             android:textColor="@color/bezel_muted" />
     </LinearLayout>
 
+    <!-- The controls sit above the conversations, or beside them on a short, wide screen
+         (ChatActivity.arrangeList) so that landscape still shows several conversations. -->
+    <LinearLayout android:id="@+id/panes" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical">
+    <ScrollView android:id="@+id/list_controls" android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical">
+
     <!-- Permanent 2-column hardware telemetry strip (LINK vs ALERTS) -->
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:minHeight="36dp" android:background="@drawable/telemetry_bar"
@@ -121,9 +130,11 @@
     </LinearLayout>
     <View android:layout_width="match_parent" android:layout_height="1dp"
         android:background="@color/panel_border" />
+    </LinearLayout>
+    </ScrollView>
 
     <!-- Channel Rack Body -->
-    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp"
+    <LinearLayout android:id="@+id/list_body" android:layout_width="match_parent" android:layout_height="0dp"
         android:layout_weight="1" android:orientation="vertical"
         android:paddingHorizontal="12dp" android:paddingTop="8dp">
         <TextView style="@style/ModuleLabel" android:text="@string/channels_label"
@@ -140,6 +151,7 @@
             android:divider="@color/chassis_bg" android:dividerHeight="8dp"
             android:clipToPadding="false" android:paddingBottom="10dp"
             android:saveEnabled="false" />
+    </LinearLayout>
     </LinearLayout>
 
     <!-- Tactile Bottom Deck: New Session Keycap -->
