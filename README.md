@@ -85,7 +85,7 @@ JDK 17、Android SDK Platform 35 と Build Tools 35.0.0 を使います。Python
 
 ## 配布
 
-[GitHub Actions](.github/workflows/android.yml) で `main` への push・Pull Request・手動実行・`v*` タグを検証します。Python テスト、Android 単体テスト、Lint が通ったあとに APK をビルドして検査し、Actions のデバッグ成果物を 14 日間保存します。CI では端末を操作しません。
+[GitHub Actions](.github/workflows/android.yml) で `main` への push・Pull Request・手動実行・`v*` タグを検証します。Python テスト、Android 単体テスト、Lint、APK のビルドが通ったあとに APK を検査し、Actions のデバッグ成果物を 14 日間保存します。CI では端末を操作しません。
 
 `versionName` に対応する `vX.Y.Z-trial` または `vX.Y.Z-trial.N` タグを push すると、検査済み APK に配布専用の署名を付け、APK と `SHA256SUMS` を GitHub Releases にプレリリースとして掲載します。**インストールには Releases 版を推奨します。** ローカルビルドや Actions のデバッグ成果物は署名が異なるため、配布版に上書きできません。
 
