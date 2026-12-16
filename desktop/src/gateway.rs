@@ -81,6 +81,13 @@ impl Handle {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         self.tx.send(Command { id, method, params, decode }).ok().map(|_| id)
     }
+
+    /// A handle with no socket behind it, and the calls sent through it.
+    #[cfg(test)]
+    pub fn detached() -> (Self, cmd::UnboundedReceiver<Command>) {
+        let (tx, rx) = cmd::unbounded_channel();
+        (Self { tx, next: Arc::new(AtomicU64::new(0)) }, rx)
+    }
 }
 
 #[derive(Debug, Clone)]

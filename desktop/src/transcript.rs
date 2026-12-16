@@ -247,12 +247,14 @@ pub fn page(result: &Value, frame_bytes: usize) -> Option<Page> {
 }
 
 /// Decodes a `session.list` result. `None` when it is not one: an empty list is `{"sessions": []}`.
+/// A row is named by `session_id`, as the Android client reads it; `id` may be another thing (a
+/// stored row's own id), so it is only the fallback for a row with no `session_id`.
 pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
     let rows = result.get("sessions")?.as_array()?;
     let rows = rows
         .iter()
         .filter_map(|row| {
-            let id = text(row, "id");
+            let id = [text(row, "session_id"), text(row, "id")].into_iter().find(|id| !id.is_empty()).unwrap_or_default();
             (!id.is_empty()).then(|| SessionRow {
                 title: text(row, "title"),
                 preview: text(row, "preview"),
@@ -359,6 +361,18 @@ mod tests {
     fn sessions_without_an_id_are_dropped() {
         let rows = sessions(&json!({"sessions": [{"id": "a", "title": "t", "message_count": 3}, {"title": "no id"}]}));
         assert_eq!(rows, Some(vec![SessionRow { id: "a".into(), title: "t".into(), preview: String::new(), messages: 3 }]));
+    }
+
+    #[test]
+    fn a_list_row_is_named_by_its_session_id() {
+        let rows = sessions(&json!({"sessions": [
+            {"session_id": "A2", "id": "A", "preview": "p"},
+            {"session_id": "B"},
+            {"id": "C"},
+        ]}))
+        .unwrap();
+        let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["A2", "B", "C"]);
     }
 
     #[test]

@@ -338,7 +338,7 @@ impl App {
             }
             Msg::Gateway(event) => return self.on_gateway(event),
             Msg::Select(id) => return self.select(id),
-            Msg::LoadOlder => self.load_older(),
+            Msg::LoadOlder => self.load_older(transcript::MANUAL_TOOL_SKIPS),
             Msg::Scrolled(viewport) => {
                 // Anchored to the bottom, the scrollable's own offset counts from the bottom edge.
                 self.window = ViewWindow {
@@ -348,7 +348,8 @@ impl App {
                     width: viewport.bounds().width,
                 };
                 if self.window.from_top < self.window.height * 0.5 {
-                    self.load_older();
+                    // Scrolled to the top: the reader asked for more.
+                    self.load_older(transcript::MANUAL_TOOL_SKIPS);
                 }
                 self.prepare_markdown();
             }
@@ -604,6 +605,8 @@ impl App {
 
     /// A newest page that is mostly tool output can leave the screen half empty, and an unscrolled list
     /// never reports reaching its top: read older pages until the rows are taller than the screen.
+    /// Unasked reads skip few tool-only pages, and stop at a batch with nothing to read (see
+    /// [`Self::prepend`]), so a long chain of tool calls is read only when the reader asks.
     fn fill_screen(&mut self) {
         let Some(thread) = &self.thread else { return };
         let width = self.window.width;
@@ -613,12 +616,15 @@ impl App {
             .map(|e| thread.heights.get(&e.key).copied().unwrap_or_else(|| estimate(e, width)))
             .sum();
         if total < self.window.height * 1.5 {
-            self.load_older();
+            self.load_older(transcript::TOOL_ONLY_SKIPS);
         }
     }
 
     fn prepend(&mut self, page: Page, earlier: Work) {
         let Some(session) = self.selected.clone() else { return };
+        // Only tool calls (folded into one row whose height does not grow): more of the same would
+        // not fill the screen either.
+        let readable = !page.entries.is_empty();
         let mut entries = page.entries;
         self.add_markdown(&session, page.markdown, &entries);
         let Some(thread) = &mut self.thread else { return };
@@ -639,17 +645,20 @@ impl App {
         thread.entries = entries;
         thread.cursor = page.next_cursor;
         self.prepare_markdown();
-        self.fill_screen();
+        if readable {
+            self.fill_screen();
+        }
     }
 
-    fn load_older(&mut self) {
+    /// Reads the page before the rows shown, passing over up to `skips` pages of tool calls alone.
+    fn load_older(&mut self, skips: u32) {
         if self.older_pending || self.opening {
             return;
         }
         let Some(thread) = &self.thread else { return };
         let Some(cursor) = thread.cursor.clone() else { return };
         let session = thread.session_id.clone();
-        let call = Call::Older { session: session.clone(), epoch: self.thread_epoch, skips: transcript::MANUAL_TOOL_SKIPS, carry: Work::default() };
+        let call = Call::Older { session: session.clone(), epoch: self.thread_epoch, skips, carry: Work::default() };
         if self.read_page(&session, Some(&cursor), call) {
             self.older_pending = true;
         }
@@ -1246,6 +1255,48 @@ mod tests {
         assert_eq!(app.recorder.records.len(), 1);
         assert!(!app.recorder.records[0].ok);
         assert_eq!(app.bench.as_ref().unwrap().done, 1);
+    }
+
+    /// The one call waiting for a reply, with the tool-only pages it may still pass over.
+    fn older_call(app: &App) -> (u64, u32) {
+        assert_eq!(app.calls.len(), 1);
+        match app.calls.iter().next() {
+            Some((&id, Call::Older { skips, .. })) => (id, *skips),
+            _ => panic!("not an older-page read"),
+        }
+    }
+
+    #[test]
+    fn unasked_reads_stop_at_a_batch_of_tool_calls_alone() {
+        let mut app = showing(1..=1, Some("c1"));
+        let (handle, _sent) = Handle::detached();
+        app.gateway = Some(handle);
+        app.calls.insert(100, Call::Older { session: "s".into(), epoch: app.thread_epoch, skips: 0, carry: Work::default() });
+        app.older_pending = true;
+        // Readable rows, and the screen is still not full: read on, passing over few tool pages.
+        reply(&mut app, 100, Reply::Transcript(page("s", vec![row(0, Role::User)], Some("c2"))));
+        assert!(app.older_pending);
+        let (mut id, skips) = older_call(&app);
+        assert_eq!(skips, transcript::TOOL_ONLY_SKIPS);
+        // Nothing but tool calls, page after page: the batch ends, and so does the unasked reading.
+        let mut tool_pages = 0;
+        loop {
+            let mut tools = page("s", Vec::new(), Some("c3"));
+            tools.trailing = Work { calls: vec![transcript::ToolCall::default()] };
+            reply(&mut app, id, Reply::Transcript(tools));
+            tool_pages += 1;
+            if app.calls.is_empty() {
+                break;
+            }
+            id = older_call(&app).0;
+            assert!(tool_pages <= transcript::TOOL_ONLY_SKIPS, "read past the allowance");
+        }
+        assert_eq!(tool_pages, transcript::TOOL_ONLY_SKIPS + 1);
+        assert!(!app.older_pending);
+        assert_eq!(app.thread.as_ref().unwrap().cursor.as_deref(), Some("c3"));
+        // Asked for, the reader gets the longer allowance.
+        let _ = app.update(Msg::LoadOlder);
+        assert_eq!(older_call(&app).1, transcript::MANUAL_TOOL_SKIPS);
     }
 
     #[test]
