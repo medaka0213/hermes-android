@@ -1,0 +1,23 @@
+//! Hermes Desktop Lite: a read-only Hermes Gateway client that keeps memory and CPU low.
+//!
+//! The iced UI, shared by the desktop program (`main.rs`) and the Android app (`android/`). What
+//! does not depend on the UI is in `hermes-core`.
+
+pub mod cli;
+mod link;
+pub mod metrics;
+mod touch;
+pub mod ui;
+
+use std::time::Instant;
+
+/// Runs the client until its window closes. `size` is the window to open on desktop; on Android
+/// the window is the whole screen whatever it says.
+pub fn run(opts: ui::Options, started: Instant, size: (f32, f32)) -> iced::Result {
+    iced::application(move || ui::App::new(opts.clone(), started), ui::App::update, ui::App::view)
+        .title(ui::App::title)
+        .subscription(ui::App::subscription)
+        .theme(ui::App::theme)
+        .window_size(size)
+        .run()
+}

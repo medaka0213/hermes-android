@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No Java code: NativeActivity loads libhermes_android.so and calls its android_main.
+     configChanges keeps the activity (and the one event loop winit allows a process) through
+     rotation, resizing and keyboard changes; the window is resized instead. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="Hermes Lite" android:icon="@drawable/ic_launcher" android:hasCode="false"
+        android:allowBackup="false" android:supportsRtl="true"
+        android:theme="@style/Lite">
+        <activity android:name="android.app.NativeActivity" android:exported="true" android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="hermes_android" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

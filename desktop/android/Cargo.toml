@@ -1,0 +1,23 @@
+[package]
+name = "hermes-android"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "The Hermes Desktop Lite UI as an Android app (NativeActivity), for issue #29"
+publish = false
+
+[lib]
+name = "hermes_android"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+# Empty on other targets, so `cargo build --workspace` on a desktop still works.
+[target.'cfg(target_os = "android")'.dependencies]
+hermes-desktop = { path = ".." }
+# `advanced` reaches the font database, to add the system fonts fontdb does not find on Android.
+iced = { version = "0.14", default-features = false, features = ["advanced"] }
+iced_winit = "0.14"
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+log = "0.4"
+android_logger = { version = "0.15", default-features = false }
+libc = "0.2"

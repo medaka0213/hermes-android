@@ -1,0 +1,164 @@
+//! The Hermes client on Android: a NativeActivity whose `android_main` runs the same iced UI as
+//! the desktop program (issue #29).
+//!
+//! Arguments come from `files/args` in the app's own storage, one per line, as the desktop
+//! program takes them on its command line (`--url`, `--token-file`, `--bench` ...). Without it the
+//! app opens on the sign-in screen. Output (the timing lines, the benchmark summary) goes to
+//! logcat under the tag `hermes`.
+
+#![cfg(target_os = "android")]
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::fd::FromRawFd;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+use hermes_desktop::cli::{self, Cli};
+use hermes_desktop::ui::{Insets, Options};
+use winit::platform::android::activity::AndroidApp;
+
+const SYSTEM_FONTS: &str = "/system/fonts";
+/// Japanese first: the CJK collection also covers Latin, so it is the default face. The symbols
+/// font has the triangles of the tool toggles (▸ ▾), which the CJK one lacks. Mapped, not read
+/// into memory (fontdb's `memmap`).
+const FONTS: [&str; 4] =
+    ["NotoSansCJK-Regular.ttc", "DroidSansMono.ttf", "NotoSansSymbols-Regular-Subsetted.ttf", "NotoColorEmoji.ttf"];
+
+static APP: OnceLock<AndroidApp> = OnceLock::new();
+
+#[unsafe(no_mangle)]
+fn android_main(app: AndroidApp) {
+    let started = Instant::now();
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("hermes")
+            // iced and winit describe every window and surface at info.
+            .with_filter(android_logger::FilterBuilder::new().parse("warn,hermes_android=info").build()),
+    );
+    std::panic::set_hook(Box::new(|info| log::error!("{info}")));
+    let output = forward_output();
+    load_fonts();
+    let files = app.internal_data_path();
+    let opts = options(files.as_deref());
+    let _ = APP.set(app.clone());
+    iced_winit::android::set_app(app);
+    if let Err(error) = hermes_desktop::run(opts, started, (412.0, 892.0)) {
+        log::error!("{error}");
+    }
+    // The last lines (a benchmark's summary) may still be in the pipe.
+    if let Some(output) = output {
+        finish_output(output);
+    }
+    // winit makes one event loop per process: a later start of the activity needs a fresh one.
+    std::process::exit(0);
+}
+
+/// The options from `files/args`, with relative paths taken from `files`; the defaults (the
+/// sign-in screen) when there is no such file or it does not parse.
+fn options(files: Option<&Path>) -> Options {
+    let mut opts = files
+        .and_then(|dir| std::fs::read_to_string(dir.join("args")).ok())
+        .map(|text| text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>())
+        .and_then(|args| match cli::parse(args) {
+            Ok(Cli::Run(opts)) => Some(*opts),
+            Ok(Cli::Help) => None,
+            Err(message) => {
+                log::error!("files/args: {message}");
+                None
+            }
+        })
+        .unwrap_or_default();
+    if let Some(dir) = files {
+        let inside = |path: &mut Option<PathBuf>| {
+            if let Some(p) = path.as_mut().filter(|p| p.is_relative()) {
+                *p = dir.join(&*p);
+            }
+        };
+        inside(&mut opts.token_file);
+        inside(&mut opts.metrics);
+    }
+    opts.touch = true;
+    opts.insets = Some(insets);
+    opts
+}
+
+/// What the status bar, the navigation bar and the keyboard cover: the window outside
+/// NativeActivity's content rect, which `adjustResize` also shrinks for the keyboard. winit hands
+/// the app the whole window and does not pass on changes to the rect, so it is read when asked.
+fn insets() -> Insets {
+    let Some(app) = APP.get() else { return Insets::default() };
+    let Some(window) = app.native_window() else { return Insets::default() };
+    let rect = app.content_rect();
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return Insets::default();
+    }
+    let scale = app.config().density().map_or(1.0, |dpi| dpi as f32 / 160.0);
+    let logical = |px: i32| px.max(0) as f32 / scale;
+    Insets {
+        top: logical(rect.top),
+        right: logical(window.width() - rect.right),
+        bottom: logical(window.height() - rect.bottom),
+        left: logical(rect.left),
+    }
+}
+
+/// fontdb finds no system fonts on Android, so the ones the UI needs are added by path.
+fn load_fonts() {
+    let Ok(mut system) = iced::advanced::graphics::text::font_system().write() else { return };
+    let db = system.raw().db_mut();
+    for name in FONTS {
+        if let Err(error) = db.load_font_file(Path::new(SYSTEM_FONTS).join(name)) {
+            log::warn!("font {name}: {error}");
+        }
+    }
+    db.set_sans_serif_family("Noto Sans CJK JP");
+    db.set_monospace_family("Droid Sans Mono");
+}
+
+/// Sends what the client prints (stdout and stderr) to logcat, a line at a time, on a thread that
+/// ends when the pipe's write ends are all closed (see [`finish_output`]).
+fn forward_output() -> Option<JoinHandle<()>> {
+    let mut fds = [0; 2];
+    // SAFETY: `pipe` fills `fds` with two new descriptors or fails without touching anything.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: the read end was just made and nothing else owns it.
+    let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+    let thread = std::thread::Builder::new().name("stdout".into()).spawn(move || {
+        for line in BufReader::new(reader).lines().map_while(Result::ok) {
+            log::info!("{line}");
+        }
+    });
+    // Only with a reader are stdout and stderr pointed at the pipe; without one (the read end
+    // went with the thread that was not made) they stay as they were.
+    // SAFETY: the write end is this process's own; 1 and 2 are open descriptors of it.
+    unsafe {
+        if thread.is_ok() {
+            libc::dup2(fds[1], libc::STDOUT_FILENO);
+            libc::dup2(fds[1], libc::STDERR_FILENO);
+        }
+        libc::close(fds[1]);
+    }
+    thread.ok()
+}
+
+/// Lets the forwarding thread read the pipe to its end: points stdout and stderr elsewhere, which
+/// closes the pipe's last write ends, and waits for the thread.
+fn finish_output(output: JoinHandle<()>) {
+    let _ = std::io::stdout().flush();
+    // SAFETY: opens a descriptor of this process's own and points 1 and 2 at it.
+    unsafe {
+        let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+        if null < 0 {
+            return;
+        }
+        libc::dup2(null, libc::STDOUT_FILENO);
+        libc::dup2(null, libc::STDERR_FILENO);
+        libc::close(null);
+    }
+    let _ = output.join();
+}

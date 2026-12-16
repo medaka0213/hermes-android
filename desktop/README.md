@@ -1,7 +1,24 @@
 # Hermes Desktop Lite（試作）
 
 Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes クライアントです（[#23](https://github.com/medaka0213/hermes-android/issues/23)）。
-いまは読み取り専用の試作で、会話一覧と会話履歴を表示します。送信・停止・ストリーミングはまだありません。
+同じ画面が Android でも動きます（[#29](https://github.com/medaka0213/hermes-android/issues/29)、[android/README.md](android/README.md)）。
+いまは読み取り専用の試作で、会話一覧と会話履歴を表示します。送信・停止・ストリーミングはまだありません。Android 版（Java）との差と統合の計画は [docs/rust-migration.md](../docs/rust-migration.md) にあります。
+
+## 構成
+
+| ディレクトリ | crate | 中身 |
+| --- | --- | --- |
+| `core/` | `hermes-core` | UI に依存しない部分: Gateway との接続（`/api/ws`）、履歴のページ、上限付きキャッシュ |
+| `src/` | `hermes-desktop` | iced の画面（`ui.rs`、タッチ操作は `touch.rs`）、引数（`cli.rs`）、PC 向けの実行ファイル |
+| `android/` | `hermes-android` | 同じ画面を Android の NativeActivity として動かす入口と APK のビルド |
+| `vendor/iced_winit/` | （パッチ） | Android の起動と一時停止・再開のための iced_winit 0.14.1 の修正（[PATCH.md](vendor/iced_winit/PATCH.md)） |
+
+## 画面の幅とタッチ操作
+
+- 幅が 640 より狭いと、一覧と会話を 1 画面ずつ出します。会話の「‹ 一覧」か Esc（Android では戻る）で一覧に戻り、一覧のスクロール位置と選択はそのまま残ります。広げると 2 ペインに戻ります
+- タッチでは指で 1:1 にスクロールし、はじくと慣性で流れます。指が動いたらタップを取り消し、行や「以前のメッセージを表示」は指で押しやすい大きさにします
+- コードブロックや表の上では、指が縦に動けば会話を、横に動けばその中をスクロールします
+- DPI と回転に合わせて組み直しても、開いている会話は変わりません。読んでいる位置は会話の下端からの距離で戻すので、幅が変わって行の折り返しが変わると、見えている行が少しずれることがあります
 
 ## できること
 
@@ -19,7 +36,7 @@ Rust 1.88 以降（iced 0.14 の要件）が必要です。
 
 ```sh
 cd desktop
-cargo build --release
+cargo build --release   # hermes-desktop と hermes-core（Android 用の hermes-android は含まない）
 cargo test
 ```
 
