@@ -121,6 +121,29 @@ struct Fling {
     last: Instant,
 }
 
+/// The flick a drag that lifted at `position` leaves, if it was going up or down fast enough.
+fn flick(g: &Gesture, position: Point, now: Instant) -> Option<Fling> {
+    // Sideways (a code block or a table scrolled across) does not flick up or down.
+    let travel = position - g.start;
+    if travel.x.abs() > travel.y.abs() {
+        return None;
+    }
+    // Positions from the last moments: a finger that stopped before lifting does not flick.
+    let &(t0, y0) = g.samples.iter().find(|(t, _)| now.duration_since(*t) <= FLING_SAMPLES)?;
+    let seconds = now.duration_since(t0).as_secs_f32().max(1.0 / 120.0);
+    let finger = (position.y - y0) / seconds;
+    if finger.abs() < FLING_MIN_SPEED {
+        return None;
+    }
+    // The conversation is anchored to its bottom, so its offset grows as the finger moves down
+    // (towards older rows); the list's offset grows as it moves up.
+    let velocity = match g.scroller {
+        Scroller::Thread => finger,
+        Scroller::List => -finger,
+    };
+    Some(Fling { scroller: g.scroller, velocity, last: now })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Phase {
     SignIn,
@@ -205,8 +228,9 @@ pub struct App {
     width: f32,
     pane: Pane,
     gesture: Option<Gesture>,
-    /// The last touch that ended moved past the slop: the release that ends it is not a tap.
-    dragged: bool,
+    /// What a touch control asked for on its release, waiting for the finger's own release to say
+    /// whether the touch was a tap (see `Msg::Tap`).
+    pending_tap: Option<Box<Msg>>,
     fling: Option<Fling>,
     insets: Insets,
     /// Until when the insets are asked for again (`INSETS_SETTLE`).
@@ -317,7 +341,7 @@ impl App {
             width: 1120.0,
             pane: Pane::List,
             gesture: None,
-            dragged: false,
+            pending_tap: None,
             fling: None,
             insets: Insets::default(),
             insets_until: None,
@@ -485,59 +509,48 @@ impl App {
         if thread { Scroller::Thread } else { Scroller::List }
     }
 
-    /// Follows one finger: how far it moved (for taps) and how fast it left (for flicks).
-    fn on_touch(&mut self, event: touch::Event) {
+    /// Follows one finger: how far it moved (for taps) and how fast it left (for flicks). On its
+    /// release, gives what a control asked for, if the touch was a tap.
+    fn on_touch(&mut self, event: touch::Event) -> Option<Box<Msg>> {
         let now = Instant::now();
         match event {
             touch::Event::FingerPressed { id, position } => {
-                if self.gesture.is_some() {
-                    return;
+                if self.gesture.is_none() {
+                    self.fling = None;
+                    let scroller = self.scroller_at(position);
+                    self.gesture = Some(Gesture {
+                        finger: id,
+                        start: position,
+                        scroller,
+                        moved: 0.0,
+                        samples: VecDeque::from([(now, position.y)]),
+                    });
                 }
-                self.fling = None;
-                let scroller = self.scroller_at(position);
-                self.gesture =
-                    Some(Gesture { finger: id, start: position, scroller, moved: 0.0, samples: VecDeque::from([(now, position.y)]) });
+                None
             }
             touch::Event::FingerMoved { id, position } => {
-                let Some(g) = self.gesture.as_mut().filter(|g| g.finger == id) else { return };
+                let g = self.gesture.as_mut().filter(|g| g.finger == id)?;
                 g.moved = g.moved.max(position.distance(g.start));
                 g.samples.push_back((now, position.y));
                 while g.samples.len() > 2 && now.duration_since(g.samples[0].0) > FLING_SAMPLES {
                     g.samples.pop_front();
                 }
+                None
             }
             touch::Event::FingerLifted { id, position } => {
-                if self.gesture.as_ref().is_none_or(|g| g.finger != id) {
-                    return;
-                }
-                let Some(g) = self.gesture.take() else { return };
+                let g = self.gesture.take_if(|g| g.finger == id)?;
                 // Where it lifted counts too: the moves in between may come in one batch with it.
-                self.dragged = g.moved.max(position.distance(g.start)) >= TOUCH_SLOP;
-                // Sideways (a code block or a table scrolled across) does not flick up or down.
-                let travel = position - g.start;
-                if !self.dragged || travel.x.abs() > travel.y.abs() {
-                    return;
+                let dragged = g.moved.max(position.distance(g.start)) >= TOUCH_SLOP;
+                if dragged {
+                    self.fling = flick(&g, position, now);
                 }
-                // Positions from the last moments: a finger that stopped before lifting does not flick.
-                let Some(&(t0, y0)) = g.samples.iter().find(|(t, _)| now.duration_since(*t) <= FLING_SAMPLES) else { return };
-                let seconds = now.duration_since(t0).as_secs_f32().max(1.0 / 120.0);
-                let finger = (position.y - y0) / seconds;
-                if finger.abs() < FLING_MIN_SPEED {
-                    return;
-                }
-                // The conversation is anchored to its bottom, so its offset grows as the finger
-                // moves down (towards older rows); the list's offset grows as it moves up.
-                let velocity = match g.scroller {
-                    Scroller::Thread => finger,
-                    Scroller::List => -finger,
-                };
-                self.fling = Some(Fling { scroller: g.scroller, velocity, last: now });
+                self.pending_tap.take().filter(|_| !dragged)
             }
             touch::Event::FingerLost { id, .. } => {
-                if self.gesture.as_ref().is_some_and(|g| g.finger == id) {
-                    self.gesture = None;
-                    self.dragged = true;
+                if self.gesture.take_if(|g| g.finger == id).is_some() {
+                    self.pending_tap = None;
                 }
+                None
             }
         }
     }
@@ -556,15 +569,6 @@ impl App {
             self.fling = None;
         }
         operation::scroll_by(id, scrollable::AbsoluteOffset { x: 0.0, y: delta })
-    }
-
-    /// Whether the touch that just ended was a drag. Read when its release arrives: the finger's
-    /// own events come from the subscription, so the gesture may or may not have ended yet.
-    fn was_drag(&self) -> bool {
-        match &self.gesture {
-            Some(g) => g.moved >= TOUCH_SLOP,
-            None => self.dragged,
-        }
     }
 
     fn call(&mut self, method: &'static str, params: serde_json::Value, decode: Decode, purpose: Call) -> bool {
@@ -622,7 +626,9 @@ impl App {
                 if matches!(event, touch::Event::FingerPressed { .. }) {
                     self.watch_insets();
                 }
-                self.on_touch(event);
+                if let Some(msg) = self.on_touch(event) {
+                    return self.update(*msg);
+                }
             }
             Msg::FlingFrame(now) => return self.fling_frame(now),
             Msg::ListScrolled(view) => {
@@ -643,11 +649,10 @@ impl App {
                 }
                 return self.restore(self.reappearing(was_narrow));
             }
-            Msg::Tap(msg) => {
-                if !self.was_drag() {
-                    return self.update(*msg);
-                }
-            }
+            // A control's release comes before the finger's own last moves and release: the
+            // control's message is handled with the widgets' events, the finger's come later from
+            // the subscription. So whether it was a tap is known only at that release.
+            Msg::Tap(msg) => self.pending_tap = Some(msg),
             Msg::UrlChanged(v) => self.url_input = v,
             Msg::UserChanged(v) => self.user_input = v,
             Msg::PasswordChanged(v) => self.password_input = v,
@@ -1901,6 +1906,7 @@ mod tests {
         resize(&mut app, 400.0);
         app.pane = Pane::Thread;
 
+        // The control's release comes before the finger's own last events (see `Msg::Tap`).
         // A drag across a control: its release does not act.
         finger(&mut app, pressed, 100.0, 300.0);
         finger(&mut app, moved, 100.0, 340.0);
@@ -1908,24 +1914,34 @@ mod tests {
         finger(&mut app, lifted, 100.0, 340.0);
         assert_eq!(app.pane, Pane::Thread);
 
-        // A tap, whether its release reaches the control before or after the finger's own event.
+        // Nor when the move past the slop is among the events still to come.
+        finger(&mut app, pressed, 100.0, 300.0);
+        finger(&mut app, moved, 101.0, 301.0);
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        assert_eq!(app.pane, Pane::Thread);
+        finger(&mut app, moved, 100.0, 360.0);
+        finger(&mut app, lifted, 100.0, 360.0);
+        assert_eq!(app.pane, Pane::Thread);
+
+        // Nor when it lands beside a control and lifts on it with no move in between.
+        finger(&mut app, pressed, 100.0, 300.0);
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        finger(&mut app, lifted, 100.0, 380.0);
+        assert_eq!(app.pane, Pane::Thread);
+
+        // A tap acts when the finger's release comes, even if its press comes after the control.
         finger(&mut app, pressed, 100.0, 300.0);
         finger(&mut app, moved, 103.0, 302.0);
         let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        assert_eq!(app.pane, Pane::Thread);
+        finger(&mut app, lifted, 103.0, 302.0);
         assert_eq!(app.pane, Pane::List);
 
         app.pane = Pane::Thread;
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
         finger(&mut app, pressed, 100.0, 300.0);
         finger(&mut app, lifted, 100.0, 300.0);
-        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
         assert_eq!(app.pane, Pane::List);
-
-        // Landing beside a control and lifting on it, with no move in between, is not a tap.
-        app.pane = Pane::Thread;
-        finger(&mut app, pressed, 100.0, 300.0);
-        finger(&mut app, lifted, 100.0, 380.0);
-        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
-        assert_eq!(app.pane, Pane::Thread);
     }
 
     #[test]

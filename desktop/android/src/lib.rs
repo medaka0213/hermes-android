@@ -126,23 +126,24 @@ fn forward_output() -> Option<JoinHandle<()>> {
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return None;
     }
-    // SAFETY: both targets are open descriptors of this process; afterwards they write to the
-    // pipe, and the write end's own descriptor is no longer needed.
-    unsafe {
-        libc::dup2(fds[1], libc::STDOUT_FILENO);
-        libc::dup2(fds[1], libc::STDERR_FILENO);
-        libc::close(fds[1]);
-    }
     // SAFETY: the read end was just made and nothing else owns it.
     let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-    std::thread::Builder::new()
-        .name("stdout".into())
-        .spawn(move || {
-            for line in BufReader::new(reader).lines().map_while(Result::ok) {
-                log::info!("{line}");
-            }
-        })
-        .ok()
+    let thread = std::thread::Builder::new().name("stdout".into()).spawn(move || {
+        for line in BufReader::new(reader).lines().map_while(Result::ok) {
+            log::info!("{line}");
+        }
+    });
+    // Only with a reader are stdout and stderr pointed at the pipe; without one (the read end
+    // went with the thread that was not made) they stay as they were.
+    // SAFETY: the write end is this process's own; 1 and 2 are open descriptors of it.
+    unsafe {
+        if thread.is_ok() {
+            libc::dup2(fds[1], libc::STDOUT_FILENO);
+            libc::dup2(fds[1], libc::STDERR_FILENO);
+        }
+        libc::close(fds[1]);
+    }
+    thread.ok()
 }
 
 /// Lets the forwarding thread read the pipe to its end: points stdout and stderr elsewhere, which
