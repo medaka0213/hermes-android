@@ -355,7 +355,8 @@ pub async fn open(ep: &Endpoint, auth: Auth) -> Result<Opened, Refusal> {
             }
             // The loopback `?token=` path predates the subprotocols: it answers without choosing one.
             let url = format!("{}/api/ws?token={}", ep.socket_base(), percent_encode(&token));
-            Ok(Opened { socket: socket(ep, url, None).await?, cookies: None })
+            let socket = socket(ep, url, None).await.map_err(|e| Refusal::Failed(e.reason))?;
+            Ok(Opened { socket, cookies: None })
         }
         Auth::Password { user, password } => {
             let cookies = sign_in(ep, user, password).await?;
@@ -390,9 +391,27 @@ async fn sign_in(ep: &Endpoint, user: String, password: String) -> Result<Cookie
     Ok(cookies)
 }
 
-/// Asks for a single-use ticket with the session cookies and opens the socket with it. The server
-/// renews a lapsed access token on the way, so the cookies it sends back are kept.
+/// Asks for a single-use ticket with the session cookies and opens the socket with it.
+///
+/// A socket refused right after its ticket was issued is tried once more with a new one. If the
+/// session ended in between, asking for that ticket says so and a sign-in is wanted; otherwise the
+/// refusal is something else (a proxy's origin rule), and the session is not thrown away for it.
 async fn open_session(ep: &Endpoint, mut cookies: Cookies) -> Result<Opened, Refusal> {
+    let mut retried = false;
+    loop {
+        let ticket = socket_ticket(ep, &mut cookies).await?;
+        let protocols = format!("{PROTOCOL}, {TICKET_PREFIX}{ticket}");
+        match socket(ep, format!("{}/api/ws", ep.socket_base()), Some(protocols)).await {
+            Ok(socket) => return Ok(Opened { socket, cookies: Some(cookies) }),
+            Err(e) if e.unauthorized && !retried => retried = true,
+            Err(e) => return Err(Refusal::Failed(e.reason)),
+        }
+    }
+}
+
+/// One ticket. The server renews a lapsed access token on the way, so the cookies it sends back
+/// are kept.
+async fn socket_ticket(ep: &Endpoint, cookies: &mut Cookies) -> Result<String, Refusal> {
     let ticket = request(ep, "/api/webapp/socket-ticket?socket=gateway", &[("Cookie", &cookies.header())], b"")
         .await
         .map_err(io_reason)?;
@@ -407,8 +426,7 @@ async fn open_session(ep: &Endpoint, mut cookies: Cookies) -> Result<Opened, Ref
         .and_then(|v| v.get("ticket").and_then(serde_json::Value::as_str).map(str::to_string))
         .filter(|t| valid_ticket(t))
         .ok_or_else(|| "接続用のチケットを受け取れませんでした".to_string())?;
-    let socket = socket(ep, format!("{}/api/ws", ep.socket_base()), Some(format!("{PROTOCOL}, {TICKET_PREFIX}{ticket}"))).await?;
-    Ok(Opened { socket, cookies: Some(cookies) })
+    Ok(ticket)
 }
 
 /// Ends the sign-in on the server, so the cookies kept or copied elsewhere stop working.
@@ -424,8 +442,35 @@ pub async fn sign_out(ep: &Endpoint, cookies: Cookies) -> Result<(), String> {
     }
 }
 
+/// Why the socket did not open.
+struct SocketError {
+    reason: String,
+    /// The server refused who is asking (HTTP 401 or 403).
+    unauthorized: bool,
+}
+
+impl From<String> for SocketError {
+    fn from(reason: String) -> Self {
+        Self { reason, unauthorized: false }
+    }
+}
+
+fn handshake_error(error: tokio_tungstenite::tungstenite::Error) -> SocketError {
+    use tokio_tungstenite::tungstenite::Error;
+    let reason = match error {
+        Error::Http(r) if matches!(r.status().as_u16(), 401 | 403) => {
+            let reason = "Gateway に接続を拒否されました。トークンかサインインを確かめてください".to_string();
+            return SocketError { reason, unauthorized: true };
+        }
+        Error::Http(r) => format!("Gateway の接続を開けませんでした（HTTP {}）", r.status().as_u16()),
+        Error::Protocol(p) => format!("Gateway の接続を開けませんでした（{p}）"),
+        _ => "Gateway の接続を開けませんでした".to_string(),
+    };
+    reason.into()
+}
+
 /// Opens `/api/ws`. With `protocols`, the server must choose `hermes-gateway-v1`.
-async fn socket(ep: &Endpoint, url: String, protocols: Option<String>) -> Result<Socket, String> {
+async fn socket(ep: &Endpoint, url: String, protocols: Option<String>) -> Result<Socket, SocketError> {
     let bad = || "接続先を読み取れません".to_string();
     let mut req = url.into_client_request().map_err(|_| bad())?;
     if let Some(protocols) = &protocols {
@@ -438,17 +483,10 @@ async fn socket(ep: &Endpoint, url: String, protocols: Option<String>) -> Result
     let (socket, response) = tokio::time::timeout(CONNECT_TIMEOUT, handshake)
         .await
         .map_err(|_| "サーバーが時間内に応答しませんでした".to_string())?
-        .map_err(|e| match e {
-            tokio_tungstenite::tungstenite::Error::Http(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => {
-                "Gateway に接続を拒否されました。トークンかサインインを確かめてください".to_string()
-            }
-            tokio_tungstenite::tungstenite::Error::Http(r) => format!("Gateway の接続を開けませんでした（HTTP {}）", r.status().as_u16()),
-            tokio_tungstenite::tungstenite::Error::Protocol(p) => format!("Gateway の接続を開けませんでした（{p}）"),
-            _ => "Gateway の接続を開けませんでした".to_string(),
-        })?;
+        .map_err(handshake_error)?;
     let chosen = response.headers().get("Sec-WebSocket-Protocol").and_then(|v| v.to_str().ok());
     if protocols.is_some() && chosen != Some(PROTOCOL) {
-        return Err("この Gateway は hermes-gateway-v1 に対応していません".into());
+        return Err("この Gateway は hermes-gateway-v1 に対応していません".to_string().into());
     }
     Ok(socket)
 }
@@ -509,6 +547,51 @@ mod tests {
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n", true).is_none());
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nokXX0\r\n\r\n", true).is_none());
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n", true).is_none());
+    }
+
+    /// Answers each request on `127.0.0.1` with the next of `replies`, and gives the request
+    /// lines seen.
+    async fn server(replies: &'static [&'static str]) -> (Endpoint, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ep = Endpoint::parse(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
+        let seen = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for reply in replies {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let mut chunk = [0; 1024];
+                    let n = conn.read(&mut chunk).await.unwrap();
+                    assert!(n > 0);
+                    head.extend_from_slice(&chunk[..n]);
+                }
+                seen.push(String::from_utf8_lossy(&head).lines().next().unwrap_or_default().to_string());
+                conn.write_all(reply.as_bytes()).await.unwrap();
+                conn.shutdown().await.unwrap();
+            }
+            seen
+        });
+        (ep, seen)
+    }
+
+    const TICKET: &str = "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"ticket\":\"t\"}";
+    const REFUSED: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+    const EXPIRED: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
+
+    fn session() -> Auth {
+        Auth::Session(Cookies::from_pairs(vec![("at".into(), "1".into())]))
+    }
+
+    #[tokio::test]
+    async fn a_refused_socket_asks_once_more_and_wants_a_sign_in_only_when_the_session_is_over() {
+        // Refused twice with tickets still given: not the session's fault.
+        let (ep, seen) = server(&[TICKET, REFUSED, TICKET, REFUSED]).await;
+        assert!(matches!(open(&ep, session()).await, Err(Refusal::Failed(_))));
+        assert_eq!(seen.await.unwrap().len(), 4);
+        // The session ended between the ticket and the socket: the next ticket says so.
+        let (ep, seen) = server(&[TICKET, REFUSED, EXPIRED]).await;
+        assert!(matches!(open(&ep, session()).await, Err(Refusal::SignIn(_))));
+        assert_eq!(seen.await.unwrap().len(), 3);
     }
 
     #[tokio::test]
