@@ -542,6 +542,11 @@ impl App {
         } else {
             app.resume_saved_login();
         }
+        // A desktop says when its theme changes, not what it is at the start: it is asked.
+        // (Android's night mode is read directly.)
+        if app.opts.night.is_none() {
+            task = Task::batch([task, iced::system::theme().map(Msg::SystemTheme)]);
+        }
         (app, task)
     }
 
