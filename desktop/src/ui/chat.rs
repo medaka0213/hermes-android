@@ -38,7 +38,7 @@ pub(super) struct Chat {
     /// Unsent text of the conversations left, by session.
     drafts: HashMap<String, String>,
     /// The session whose prompt is on its way to the Gateway.
-    sending: Option<String>,
+    pub(super) sending: Option<String>,
     /// The receipt of the last prompt sent: it is shown as a row, not as queued too.
     sent: Option<String>,
     /// Conversations whose running turn is being steered.
@@ -514,7 +514,7 @@ impl App {
         if queued {
             params["queued"] = json!(true);
         }
-        let call = Call::Submit { session: session.clone(), text, queued, composed };
+        let call = Call::Submit { session: session.clone(), text, queued, composed, locks: true };
         if self.call("prompt.submit", params, Decode::Value, call) {
             self.chat.sending = Some(session);
             self.chat.sent_on = Some(subscription);
@@ -563,9 +563,6 @@ impl App {
     }
 
     pub(super) fn on_submitted(&mut self, session: String, text: String, queued: bool, composed: bool, reply: Reply) -> Task<Msg> {
-        if self.chat.sending.as_deref() == Some(session.as_str()) {
-            self.chat.sending = None;
-        }
         let current = self.selected.as_deref() == Some(session.as_str());
         match reply {
             Reply::Value(receipt) => {
@@ -1600,6 +1597,25 @@ mod tests {
         let choose = t.app.offered(0).unwrap();
         let _ = t.app.update(Msg::Command(choose));
         assert_eq!(t.app.chat.composer.text(), "@src/\n\n");
+    }
+
+    #[test]
+    fn a_commands_prompt_leaves_the_composers_send_waiting() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("/review");
+        let _ = t.app.update(Msg::Submit);
+        let (command, _) = t.call("slash.exec");
+        t.type_text("ふつうの文");
+        let _ = t.app.update(Msg::Submit);
+        let (ordinary, _) = t.call("prompt.submit");
+        t.answer(command, Reply::Value(json!({"type": "send", "message": "do it"})));
+        let (generated, _) = t.call("prompt.submit");
+        // The command's prompt is accepted first: the composer's is still on its way.
+        t.answer(generated, Reply::Value(json!({"admission_id": "a2", "status": "queued"})));
+        assert!(t.app.chat.sending.is_some());
+        t.answer(ordinary, Reply::Value(json!({"admission_id": "a1", "status": "started"})));
+        assert!(t.app.chat.sending.is_none());
     }
 
     #[test]

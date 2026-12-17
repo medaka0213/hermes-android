@@ -183,6 +183,8 @@ pub struct Watcher {
     attached: HashMap<String, Sub>,
     /// Conversations whose unseen events are being read.
     catching: HashSet<String>,
+    /// The questions and approvals a subscribed conversation still waits on.
+    open: HashMap<String, Vec<Prompt>>,
     titles: HashMap<String, String>,
     /// The newest turn end alerted from a subscription on this connection, as (epoch, sequence):
     /// a replay that answers later must not put an older one in its notification's place.
@@ -227,6 +229,7 @@ impl Watcher {
     /// A new connection: nothing is subscribed to or on its way.
     pub fn connected(&mut self) -> Vec<Step> {
         self.attached.clear();
+        self.open.clear();
         self.catching.clear();
         self.told.clear();
         self.listing = false;
@@ -344,9 +347,30 @@ impl Watcher {
 
     /// Takes back the alert for a question or approval that waits no more.
     fn withdraw(&mut self, session: &str) -> Option<Step> {
+        self.open.remove(session);
         self.memory.sessions.get_mut(session)?.asking.take()?;
         self.dirty = true;
         Some(Step::Cancel(session.to_string()))
+    }
+
+    /// The prompt the alert was for is settled: one still waiting takes its place, or it goes.
+    fn settled(&mut self, session: &str) -> Option<Step> {
+        self.memory.sessions.get_mut(session)?.asking.take()?;
+        self.dirty = true;
+        match self.open.get(session).and_then(|open| open.last()).cloned() {
+            // Told before, when it may have made way for the one just settled: shown again.
+            Some(next) => {
+                let (kind, body) = words(&next);
+                self.memory.sessions.entry(session.to_string()).or_default().asking = Some(next.id);
+                let title = self.title_of(session);
+                Some(Step::Alert(Alert { session: session.to_string(), kind, title, body }))
+            }
+            None => Some(Step::Cancel(session.to_string())),
+        }
+    }
+
+    fn title_of(&self, session: &str) -> String {
+        self.titles.get(session).map(|t| cut(t.trim(), 80)).unwrap_or_default()
     }
 
     /// Keeps what is remembered bounded: conversations no longer listed go first.
@@ -375,8 +399,12 @@ impl Watcher {
             return None;
         }
         let mut params = json!({"session_id": row.id});
-        let known = self.memory.sessions.get(&row.id);
-        let seen = known.map(|k| k.behind.clone().unwrap_or_else(|| (k.epoch.clone(), k.seq))).unwrap_or_default();
+        // Kept from now until it is answered: the subscription goes further meanwhile, and the
+        // connection may drop first.
+        let known = self.memory.sessions.entry(row.id.clone()).or_default();
+        let current = (known.epoch.clone(), known.seq);
+        let seen = known.behind.get_or_insert(current).clone();
+        self.dirty = true;
         if !seen.0.is_empty() {
             params["replay_epoch"] = json!(seen.0);
             params["last_sequence"] = json!(seen.1);
@@ -389,8 +417,6 @@ impl Watcher {
         let Ok(result) = result else {
             // Asked again at the next comparison, from the same place.
             self.catching.remove(&row.id);
-            self.memory.sessions.entry(row.id).or_default().behind.get_or_insert(seen);
-            self.dirty = true;
             return Vec::new();
         };
         let epoch = text(&result, "replay_epoch").to_string();
@@ -450,13 +476,18 @@ impl Watcher {
         let early = std::mem::take(&mut sub.early);
         let mut steps = Vec::new();
         // Answered or withdrawn while it was not heard: its alert is for nothing now.
+        self.open.insert(session.clone(), live.prompts.clone());
         let asked = self.memory.sessions.get(&session).and_then(|k| k.asking.as_ref());
-        if asked.is_some_and(|asked| !live.prompts.iter().any(|p| &p.id == asked)) {
-            steps.extend(self.withdraw(&session));
-        }
+        let answered = asked.is_some_and(|asked| !live.prompts.iter().any(|p| &p.id == asked));
+        let mut told = Vec::new();
         for prompt in &live.prompts {
-            steps.extend(self.asked(&session, prompt));
+            told.extend(self.asked(&session, prompt));
         }
+        // What the alert was for is answered, and nothing new took its place.
+        if answered && told.is_empty() {
+            steps.extend(self.settled(&session));
+        }
+        steps.extend(told);
         for event in early {
             steps.extend(self.event(&event));
         }
@@ -541,17 +572,19 @@ impl Watcher {
             }
             "approval.request" | "clarify.request" => {
                 if let Some(prompt) = prompt_of(event) {
+                    let open = self.open.entry(id.clone()).or_default();
+                    open.retain(|p| p.id != prompt.id);
+                    open.push(prompt.clone());
                     steps.extend(self.asked(&id, &prompt));
                 }
             }
             "approval.settled" | "approval.cancelled" | "clarify.settled" => {
                 let settled = text(&event.payload, "prompt_id");
-                if let Some(known) = self.memory.sessions.get_mut(&id) {
-                    if known.asking.as_deref() == Some(settled) {
-                        known.asking = None;
-                        self.dirty = true;
-                        steps.push(Step::Cancel(id));
-                    }
+                if let Some(open) = self.open.get_mut(&id) {
+                    open.retain(|p| p.id != settled);
+                }
+                if self.memory.sessions.get(&id).is_some_and(|k| k.asking.as_deref() == Some(settled)) {
+                    steps.extend(self.settled(&id));
                 }
             }
             _ => {}
@@ -594,18 +627,7 @@ impl Watcher {
     }
 
     fn asked(&mut self, session: &str, prompt: &Prompt) -> Option<Step> {
-        let (kind, body) = match prompt.kind {
-            PromptKind::Approval => {
-                let what = if prompt.command.is_empty() { prompt.path.clone() } else { format!("$ {}", prompt.command) };
-                let body = [prompt.description.clone(), what].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-                (Kind::Approval, cut(body.trim(), BODY_CHARS))
-            }
-            PromptKind::Clarify => {
-                let choices = prompt.choices.iter().take(4).cloned().collect::<Vec<_>>().join(" / ");
-                let body = if choices.is_empty() { prompt.question.clone() } else { format!("{}\n{choices}", prompt.question) };
-                (Kind::Question, plain(&body))
-            }
-        };
+        let (kind, body) = words(prompt);
         let stamp = format!("ask:{}:{}", prompt.generation, prompt.id);
         let step = self.alert(session, stamp, kind, body)?;
         self.memory.sessions.entry(session.to_string()).or_default().asking = Some(prompt.id.clone());
@@ -624,7 +646,7 @@ impl Watcher {
         }
         known.asking = None;
         self.dirty = true;
-        let title = self.titles.get(session).map(|t| cut(t.trim(), 80)).unwrap_or_default();
+        let title = self.title_of(session);
         Some(Step::Alert(Alert { session: session.to_string(), kind, title, body }))
     }
 }
@@ -633,6 +655,22 @@ impl Watcher {
 pub fn ended_in_failure(replay: &Value) -> bool {
     let frames = replay.get("events").and_then(Value::as_array).into_iter().flatten();
     last_news(frames.filter_map(GatewayEvent::from_params)).is_some_and(|end| end.kind == "error" || news(&end) == Some(Kind::Failed))
+}
+
+/// How a question or an approval is told.
+fn words(prompt: &Prompt) -> (Kind, String) {
+    match prompt.kind {
+        PromptKind::Approval => {
+            let what = if prompt.command.is_empty() { prompt.path.clone() } else { format!("$ {}", prompt.command) };
+            let body = [prompt.description.clone(), what].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+            (Kind::Approval, cut(body.trim(), BODY_CHARS))
+        }
+        PromptKind::Clarify => {
+            let choices = prompt.choices.iter().take(4).cloned().collect::<Vec<_>>().join(" / ");
+            let body = if choices.is_empty() { prompt.question.clone() } else { format!("{}\n{choices}", prompt.question) };
+            (Kind::Question, plain(&body))
+        }
+    }
 }
 
 /// What a turn's completion is to be told as; nothing for a turn the reader stopped.
@@ -1069,6 +1107,32 @@ mod tests {
         // Read now: not asked again.
         watcher.reconcile();
         assert!(calls(&compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![])).is_empty());
+    }
+
+    #[test]
+    fn a_replay_cut_off_by_a_drop_is_asked_again_from_where_it_was() {
+        let (mut watcher, _) = following(json!([]));
+        watcher.event(&event(4, "message.delta", "s", json!({"text": "a"})));
+        watcher.connected();
+        compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
+        // The subscription answers and goes further; the connection drops before the replay does.
+        watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
+        watcher.event(&event(9, "message.delta", "s", json!({"text": "b"})));
+        watcher.connected();
+        let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
+        assert_eq!(calls(&steps)[0].1["last_sequence"], 4);
+    }
+
+    #[test]
+    fn a_prompt_still_waiting_keeps_its_alert() {
+        let (mut watcher, _) = following(json!([]));
+        let approval = json!({"prompt_id": "p", "description": "削除", "command": "rm a", "choices": ["once", "deny"]});
+        watcher.event(&event(4, "approval.request", "s", approval));
+        watcher.event(&event(5, "clarify.request", "s", json!({"prompt_id": "q", "question": "どれ？"})));
+        let told = alerts(&watcher.event(&event(6, "clarify.settled", "s", json!({"prompt_id": "q"}))));
+        assert_eq!(told[0].kind, Kind::Approval);
+        let steps = watcher.event(&event(7, "approval.settled", "s", json!({"prompt_id": "p"})));
+        assert_eq!(steps, vec![Step::Cancel("s".into())]);
     }
 
     #[test]
