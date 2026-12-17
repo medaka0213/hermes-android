@@ -22,6 +22,7 @@ use super::*;
 pub(super) const UNTITLED: &str = "新しい会話";
 const UNCONFIRMED: &str = "受付未確認です。再送する前に会話を確認してください。";
 const STEER_UNCONFIRMED: &str = "方針変更の受付は未確認です。会話を確認してください。";
+const ANSWER_UNCONFIRMED: &str = "回答を受け付けたか確認できませんでした";
 /// The longest wait between two tries to reconnect.
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
@@ -256,6 +257,12 @@ impl App {
             self.chat.responding = None;
         }
         if self.selected.as_deref() != Some(session) {
+            // Refused or unknown: said when the conversation is chosen again.
+            match reply {
+                Reply::Value(ack) if matches!(value_text(&ack, "status"), "resolved" | "already_resolved") => {}
+                Reply::Failed(reason) if reason != UNANSWERED => self.note(session, format!("回答できませんでした（{reason}）")),
+                _ => self.note(session, ANSWER_UNCONFIRMED.into()),
+            }
             return;
         }
         match reply {
@@ -272,12 +279,12 @@ impl App {
                 self.follow_question();
             }
             Reply::Failed(reason) if reason == UNANSWERED => {
-                self.chat.notice = Some("回答を受け付けたか確認できませんでした".into());
+                self.chat.notice = Some(ANSWER_UNCONFIRMED.into());
                 self.attach(session);
             }
             Reply::Failed(reason) => self.chat.notice = Some(format!("回答できませんでした（{reason}）")),
             _ => {
-                self.chat.notice = Some("回答を受け付けたか確認できませんでした".into());
+                self.chat.notice = Some(ANSWER_UNCONFIRMED.into());
                 self.attach(session);
             }
         }
