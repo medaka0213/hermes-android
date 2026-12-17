@@ -98,9 +98,17 @@ final class Notices {
         if (session == null || session.isEmpty()) {
             new File(context.getFilesDir(), VIEWING).delete();
         } else {
-            write(context, VIEWING, session);
+            // With the process that shows it: one that died could not take this back.
+            write(context, VIEWING, session + "\n" + android.os.Process.myPid());
             cancel(context, session);
         }
+    }
+
+    /** Whether {@code session} is on the screen of a process still running. */
+    private static boolean viewing(Context context, String session) {
+        String kept = read(context, VIEWING);
+        int end = kept == null ? -1 : kept.lastIndexOf('\n');
+        return end >= 0 && kept.substring(0, end).equals(session) && new File("/proc/" + kept.substring(end + 1)).exists();
     }
 
     /** How often reception has been ended: what was started before the last time writes nothing. */
@@ -188,7 +196,7 @@ final class Notices {
 
     /** Shows one alert for a conversation, over its earlier one, unless the reader is looking at it. */
     static void alert(Context context, int kind, String session, String title, String body) {
-        if (session.equals(read(context, VIEWING)) && context.getSystemService(PowerManager.class).isInteractive()) {
+        if (viewing(context, session) && context.getSystemService(PowerManager.class).isInteractive()) {
             cancel(context, session);
             return;
         }
