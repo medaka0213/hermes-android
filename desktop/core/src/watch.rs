@@ -99,6 +99,9 @@ struct Known {
     stamps: VecDeque<String>,
     /// The question the alert shown now is for.
     asking: Option<String>,
+    /// Where a replay that failed was asked from: asked again from there, however far the
+    /// subscription has gone since.
+    behind: Option<(String, i64)>,
 }
 
 /// What survives a restart.
@@ -121,7 +124,7 @@ impl Memory {
             .iter()
             .map(|(id, k)| {
                 let known = json!({"epoch": k.epoch, "seq": k.seq, "messages": k.messages, "active": k.active,
-                                   "stamps": k.stamps, "asking": k.asking});
+                                   "stamps": k.stamps, "asking": k.asking, "behind": k.behind});
                 (id.clone(), known)
             })
             .collect();
@@ -146,6 +149,7 @@ impl Memory {
                     active: k.get("active").and_then(Value::as_f64).unwrap_or(0.0),
                     stamps: k.get("stamps").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
                     asking: k.get("asking").and_then(Value::as_str).map(str::to_string),
+                    behind: k.get("behind").and_then(|b| Some((b.get(0)?.as_str()?.to_string(), b.get(1)?.as_i64()?))),
                 };
                 (id.clone(), known)
             })
@@ -306,15 +310,18 @@ impl Watcher {
             None => self.memory.ready && newest.is_some_and(|newest| row.last_active > newest),
         };
         let cursor = known.is_some_and(|k| !k.epoch.is_empty());
+        let behind = known.is_some_and(|k| k.behind.is_some());
         let listed = Row { id: id.clone(), messages: row.messages, active: row.last_active, last_reply: row.last_reply.clone() };
         if row.running {
             if !self.attached.contains_key(id) {
                 // A turn may have ended and another begun since it was seen: what was missed is
                 // read from there, before the subscription moves on.
-                if moved && cursor {
+                if behind || (moved && cursor) {
                     steps.extend(self.catch_up(listed));
                 }
                 steps.push(self.attach(id));
+            } else if behind {
+                steps.extend(self.catch_up(listed));
             }
             return;
         }
@@ -326,7 +333,7 @@ impl Watcher {
             Some(_) => steps.extend(self.detach(id)),
             None => {}
         }
-        if moved {
+        if moved || behind {
             steps.extend(self.catch_up(listed));
         } else {
             self.memory.sessions.entry(listed.id).or_insert(Known { messages: listed.messages, active: listed.active, ..Known::default() });
@@ -366,7 +373,8 @@ impl Watcher {
             return None;
         }
         let mut params = json!({"session_id": row.id});
-        let seen = self.memory.sessions.get(&row.id).map(|k| (k.epoch.clone(), k.seq)).unwrap_or_default();
+        let known = self.memory.sessions.get(&row.id);
+        let seen = known.map(|k| k.behind.clone().unwrap_or_else(|| (k.epoch.clone(), k.seq))).unwrap_or_default();
         if !seen.0.is_empty() {
             params["replay_epoch"] = json!(seen.0);
             params["last_sequence"] = json!(seen.1);
@@ -377,8 +385,10 @@ impl Watcher {
 
     fn on_since(&mut self, row: Row, from_start: bool, seen: (String, i64), result: Result<Value, String>) -> Vec<Step> {
         let Ok(result) = result else {
-            // Tried again at the next comparison: the row still differs from what is remembered.
+            // Asked again at the next comparison, from the same place.
             self.catching.remove(&row.id);
+            self.memory.sessions.entry(row.id).or_default().behind.get_or_insert(seen);
+            self.dirty = true;
             return Vec::new();
         };
         let epoch = text(&result, "replay_epoch").to_string();
@@ -417,6 +427,7 @@ impl Watcher {
         let known = self.memory.sessions.entry(row.id).or_default();
         // A subscription may have gone further meanwhile.
         known.seq = if known.epoch == epoch { known.seq.max(latest) } else { latest };
+        known.behind = None;
         (known.epoch, known.messages, known.active) = (epoch, row.messages, row.active);
         self.dirty = true;
         steps
@@ -1007,6 +1018,29 @@ mod tests {
         let events = vec![frame(2, "message.complete", json!({"status": "complete", "admission_id": "old"})), frame(6, "message.complete", done), frame(8, "message.complete", stopped)];
         let told = alerts(&watcher.reply(called[0].2.clone(), since(events)));
         assert_eq!((told.len(), told[0].body.as_str()), (1, "できました"));
+    }
+
+    #[test]
+    fn a_replay_that_failed_is_asked_again_from_where_it_was() {
+        let (mut watcher, _) = following(json!([]));
+        watcher.event(&event(4, "message.delta", "s", json!({"text": "a"})));
+        watcher.connected();
+        let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
+        let replay = calls(&steps)[0].2.clone();
+        watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
+        assert!(watcher.reply(replay, Err("timed out".into())).is_empty());
+        // The subscription goes further meanwhile.
+        watcher.event(&event(9, "message.delta", "s", json!({"text": "b"})));
+        assert_eq!(Memory::from_json(&watcher.memory.to_json()), watcher.memory, "kept over a restart");
+        watcher.reconcile();
+        let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
+        let (method, params, replay) = calls(&steps)[0].clone();
+        assert_eq!((method, params["last_sequence"].as_i64()), ("session.events.since", Some(4)));
+        let done = frame(6, "message.complete", json!({"status": "complete", "admission_id": "missed", "text": "できました"}));
+        assert_eq!(alerts(&watcher.reply(replay, since(vec![done])))[0].body, "できました");
+        // Read now: not asked again.
+        watcher.reconcile();
+        assert!(calls(&compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![])).is_empty());
     }
 
     #[test]
