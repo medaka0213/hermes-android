@@ -289,11 +289,11 @@ impl App {
             | Asked::Slash { session, .. }
             | Asked::Dispatch { session, .. } => session.clone(),
         };
-        // Another conversation is in front: there is nothing left to say it under.
-        if self.selected.as_deref() != Some(session.as_str()) {
-            return Task::none();
-        }
+        // With another conversation in front, what a command does still happens (an alias run, a
+        // prompt sent), and what it says waits there; nothing shown here changes.
+        let current = self.selected.as_deref() == Some(session.as_str());
         match (asked, reply) {
+            (Asked::Complete { .. } | Asked::Usage { .. } | Asked::Checkpoints { .. } | Asked::Diff { .. }, _) if !current => {}
             (Asked::Complete { word, .. }, reply) => {
                 self.commands.items = match &reply {
                     Reply::Value(result) => items(&word, result),
@@ -326,10 +326,12 @@ impl App {
             (Asked::Restore { .. }, Reply::Value(result)) => {
                 if result.get("success").and_then(Value::as_bool) == Some(false) {
                     let why = result.get("error").and_then(Value::as_str).unwrap_or("理由は分かりません");
-                    self.chat.notice = Some(format!("戻せませんでした（{why}）"));
+                    self.note(&session, format!("戻せませんでした（{why}）"));
                 } else {
-                    self.chat.notice = Some("チェックポイントの状態に戻しました".into());
-                    self.read_latest(&session, Fetch::Refresh);
+                    self.note(&session, "チェックポイントの状態に戻しました".into());
+                    if current {
+                        self.read_latest(&session, Fetch::Refresh);
+                    }
                 }
             }
             (Asked::Slash { command, followed, .. }, Reply::Failed(reason)) if reason != UNANSWERED => {
@@ -342,10 +344,12 @@ impl App {
                 return self.command_said(session, command, followed, &result);
             }
             (_, Reply::Failed(reason)) if reason == UNANSWERED => {
-                self.chat.notice = Some("結果を確認できませんでした。会話を確かめてください".into());
-                self.read_latest(&session, Fetch::Refresh);
+                self.note(&session, "結果を確認できませんでした。会話を確かめてください".into());
+                if current {
+                    self.read_latest(&session, Fetch::Refresh);
+                }
             }
-            (_, Reply::Failed(reason)) => self.chat.notice = Some(format!("コマンドを実行できませんでした（{reason}）")),
+            (_, Reply::Failed(reason)) => self.note(&session, format!("コマンドを実行できませんでした（{reason}）")),
             _ => {}
         }
         Task::none()
@@ -360,21 +364,35 @@ impl App {
             self.run_slash(session, next.trim_end().to_string(), true);
             return Task::none();
         }
+        let current = self.selected.as_deref() == Some(session.as_str());
         let output = [field("output"), field("notice")].into_iter().find(|s| !s.is_empty());
-        if let Some(output) = output {
+        if let Some(output) = output.filter(|_| current) {
             // Shown as text, so without the marks that would have made it bold or code.
             let body = transcript::truncate(output, 8 * 1024).replace("**", "").replace('`', "");
             self.commands.panel = Some(Panel::Said { title: command.clone(), body });
         }
         let message = field("message");
         if matches!(kind, "send" | "skill") && !message.is_empty() {
-            self.send_text(message.to_string(), false);
-        } else if output.is_none() {
-            self.chat.notice = Some(format!("{command} を実行しました"));
+            if current {
+                self.send_text(message.to_string(), false, false);
+            } else {
+                self.submit_to(session.clone(), message.to_string());
+            }
+        } else if output.is_none() || !current {
+            self.note(&session, format!("{command} を実行しました"));
         }
         self.read_list();
-        self.read_latest(&session, Fetch::Refresh);
+        if current {
+            self.read_latest(&session, Fetch::Refresh);
+        }
         Task::none()
+    }
+
+    /// Sends the prompt a command asked for to its conversation, which is not the one in front.
+    fn submit_to(&mut self, session: String, text: String) {
+        let params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text});
+        let call = Call::Submit { session, text, queued: false, composed: false };
+        self.call("prompt.submit", params, Decode::Value, call);
     }
 
     pub(super) fn command_update(&mut self, msg: CommandMsg) -> Task<Msg> {
@@ -417,8 +435,10 @@ impl App {
 
     /// Puts a completion where its word is.
     fn choose(&mut self, item: Item, word: Word) -> Task<Msg> {
-        // The cursor may have left the word the chips were offered for.
-        if word_at(&self.chat.composer, &self.commands.preedit).as_ref() != Some(&word) {
+        // The cursor may have left the word the chips were offered for. It is measured in the
+        // editor's own text, which is what is replaced: a word still being composed is not in it
+        // yet, and choosing waits for the keyboard to enter it.
+        if word_at(&self.chat.composer, "").as_ref() != Some(&word) {
             self.complete();
             return Task::none();
         }

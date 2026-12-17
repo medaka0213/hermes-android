@@ -117,8 +117,22 @@ impl Chat {
         self.parked.get(session)
     }
 
-    pub fn stream_done(&self) -> bool {
-        self.stream_done
+    /// The turn whose streamed reply waits for the stored rows, if one does.
+    pub fn ended_turn(&self) -> Option<u64> {
+        self.stream_done.then_some(self.turns)
+    }
+
+    /// What the stored rows already show of the running turn's work is not shown again below
+    /// them: rows read while the turn runs can hold its finished calls.
+    pub fn forget_stored_work(&mut self, entries: &[Entry]) {
+        let Some(stored) = entries.last().filter(|e| e.key == i64::MIN).and_then(|e| e.work.as_ref()) else { return };
+        let Some(live) = &mut self.live else { return };
+        live.work.calls.retain(|call| {
+            !(call.done && !call.id.is_empty() && stored.calls.iter().any(|kept| kept.done && kept.id == call.id))
+        });
+        if !live.work.thinking.is_empty() && stored.thinking.contains(live.work.thinking.as_str()) {
+            live.work.thinking.clear();
+        }
     }
 
     /// Whether these stored rows hold what the turn that ended said.
@@ -311,7 +325,9 @@ impl App {
                 if value_text(&ack, "status") == "already_resolved" {
                     self.chat.notice = Some("この質問はすでに回答されていました".into());
                 }
-                if typed.is_some_and(|t| t == self.chat.composer.text()) {
+                // Only while it still answers this one: a question settled first has already
+                // given the composer back.
+                if self.chat.answering.as_deref() == Some(prompt) && typed.is_some_and(|t| t == self.chat.composer.text()) {
                     self.chat.composer = text_editor::Content::new();
                 }
                 if let Some(live) = &mut self.chat.live {
@@ -345,18 +361,29 @@ impl App {
                     self.detach(&live);
                     return Task::none();
                 }
+                // A reply that ended and still waits for the stored rows, with a turn queued after
+                // it: carried over, it goes on waiting.
+                let mut ended = None;
                 if let Some(earlier) = self.chat.live.take() {
                     if earlier.subscription_id != live.subscription_id {
                         self.detach(&earlier);
                     }
+                    ended = (self.chat.stream_done && !earlier.stream.is_empty()).then(|| earlier.stream.clone());
                     live.keep_turn(earlier);
                 }
+                let waits = ended.is_some_and(|ended| live.stream == ended);
                 self.chat.stream = markdown::Content::parse(&live.stream);
-                self.chat.stream_done = false;
-                self.chat.stream_after = last_stored(&self.thread);
+                self.chat.stream_done = waits;
+                if !waits {
+                    self.chat.stream_after = last_stored(&self.thread);
+                }
                 self.chat.stopping = false;
                 self.chat.follow(live, self.generation);
                 self.follow_question();
+                // The rows read before this subscription can no longer settle it: read again.
+                if waits {
+                    self.read_latest(&session, Fetch::Refresh);
+                }
             }
             Reply::Failed(reason) if current => {
                 self.chat.notice = Some(format!("会話に接続できないため、送信できません（{reason}）"));
@@ -438,11 +465,12 @@ impl App {
     /// Sends the composer's text as a turn: now, or (`queued`) after the running one.
     pub(super) fn submit(&mut self, queued: bool) {
         if let Some(text) = self.chat.text() {
-            self.send_text(text, queued);
+            self.send_text(text, queued, true);
         }
     }
 
-    pub(super) fn send_text(&mut self, text: String, queued: bool) {
+    /// `composed`: the text is the composer's, not a message sent again.
+    pub(super) fn send_text(&mut self, text: String, queued: bool, composed: bool) {
         let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting() && (queued || !l.running)) else { return };
         if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
             return;
@@ -453,7 +481,7 @@ impl App {
         if queued {
             params["queued"] = json!(true);
         }
-        let call = Call::Submit { session: session.clone(), text, queued };
+        let call = Call::Submit { session: session.clone(), text, queued, composed };
         if self.call("prompt.submit", params, Decode::Value, call) {
             self.chat.sending = Some(session);
             self.chat.sent_on = Some(subscription);
@@ -488,7 +516,12 @@ impl App {
     /// Empties the composer (or the draft) of `session` if it still holds just what was sent.
     fn clear_sent(&mut self, session: &str, sent: &str) {
         if self.selected.as_deref() == Some(session) {
-            if self.chat.composer.text() == sent {
+            // While the composer answers a question, the message is the one put aside.
+            if self.chat.answering.is_some() {
+                if self.chat.set_aside == sent {
+                    self.chat.set_aside.clear();
+                }
+            } else if self.chat.composer.text() == sent {
                 self.chat.composer = text_editor::Content::new();
             }
         } else if self.chat.drafts.get(session).is_some_and(|d| d == sent) {
@@ -496,7 +529,7 @@ impl App {
         }
     }
 
-    pub(super) fn on_submitted(&mut self, session: String, text: String, queued: bool, reply: Reply) -> Task<Msg> {
+    pub(super) fn on_submitted(&mut self, session: String, text: String, queued: bool, composed: bool, reply: Reply) -> Task<Msg> {
         if self.chat.sending.as_deref() == Some(session.as_str()) {
             self.chat.sending = None;
         }
@@ -512,7 +545,10 @@ impl App {
                     }
                     return Task::none();
                 }
-                self.clear_sent(&session, &text);
+                // What is typed stays when the message was sent again, even if it says the same.
+                if composed {
+                    self.clear_sent(&session, &text);
+                }
                 self.read_list();
                 if !current {
                     return Task::none();
@@ -789,7 +825,7 @@ impl App {
     }
 
     /// The question or approval waiting for an answer, above the composer: the oldest one.
-    pub(super) fn prompt_view(&self) -> Element<'_, Msg> {
+    pub(super) fn prompt_view<'a>(&'a self) -> Element<'a, Msg> {
         // Nothing, in a place of its own (see `composer_view`).
         let live = self.chat.live.as_ref().filter(|_| self.selected.is_some());
         let Some((live, prompt)) = live.and_then(|l| Some((l, l.prompts.first()?))) else { return Column::new().into() };
@@ -810,10 +846,9 @@ impl App {
         let card = container(card).padding(10).width(Fill).style(container::bordered_box);
         // Never more than half of what is in view; the rest scrolls.
         let visible = self.height - self.insets.top - self.insets.bottom;
-        container(scrollable(container(card).padding([4, 10])))
-            .max_height((visible * 0.5).max(120.0))
-            .width(Fill)
-            .into()
+        let card = scrollable(container(card).padding([4, 10])).id(prompt_scroller_id());
+        let card: Element<'a, Msg> = container(card).max_height((visible * 0.5).max(120.0)).width(Fill).into();
+        if self.opts.touch { crate::touch::on_hold(card, Msg::PromptTouched) } else { card }
     }
 
     fn approval<'a>(&'a self, mut card: Column<'a, Msg>, live: &'a Live, prompt: &'a Prompt, free: bool) -> Column<'a, Msg> {
@@ -1273,6 +1308,13 @@ mod tests {
         assert_eq!(t.typed(), "下書き\nq", "what is typed stays");
         t.answer(id, receipt("terminal"));
         t.drain();
+        // A draft that says just what is asked again stays.
+        t.type_text("q");
+        let _ = t.app.update(Msg::Message(MessageOp::Regenerate, 2));
+        let (id, _) = t.call("prompt.submit");
+        t.answer(id, receipt("started"));
+        assert_eq!(t.typed(), "q");
+        t.drain();
         let _ = t.app.update(Msg::Message(MessageOp::Branch, 2));
         let (id, params) = t.call("session.mutate");
         assert_eq!((params["operation"].as_str(), params["payload"]["through_message_id"].as_i64()), (Some("branch"), Some(2)));
@@ -1358,6 +1400,36 @@ mod tests {
     }
 
     #[test]
+    fn a_command_goes_on_for_its_conversation_after_another_is_chosen() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("/skill");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("slash.exec");
+        let _ = t.app.select("t".into());
+        t.drain();
+        t.answer(id, Reply::Value(json!({"type": "send", "message": "do it", "output": "started"})));
+        let (_, params) = t.call("prompt.submit");
+        assert_eq!((params["session_id"].as_str(), params["text"].as_str()), (Some("s"), Some("do it")));
+        assert!(!t.app.close_panel(), "nothing of it over the other conversation");
+        assert_eq!(t.app.chat.notice, None);
+    }
+
+    #[test]
+    fn a_completion_waits_for_the_composed_word_to_be_entered() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("@");
+        t.app.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        let _ = t.app.update(Msg::Composing("src".into()));
+        let (id, _) = t.call("complete.path");
+        t.answer(id, Reply::Value(json!({"items": [{"text": "@src/"}]})));
+        let choose = t.app.offered(0).unwrap();
+        let _ = t.app.update(Msg::Command(choose));
+        assert_eq!(t.typed(), "@", "not put into text that lacks what is composed");
+    }
+
+    #[test]
     fn a_path_is_a_prompt_and_a_command_waits_for_the_turn_to_end() {
         let mut t = Bench::new();
         t.open();
@@ -1394,6 +1466,81 @@ mod tests {
         // A folder goes on being completed.
         let (_, params) = t.call("complete.path");
         assert_eq!(params["word"], "@src/");
+    }
+
+    #[test]
+    fn an_earlier_turns_page_leaves_the_next_streamed_reply() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "一"}));
+        t.drain();
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        let (first, _) = t.call("session.transcript");
+        t.event(4, "message.start", json!({}));
+        t.event(5, "message.delta", json!({"text": "二"}));
+        t.event(6, "message.complete", json!({"status": "complete"}));
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "一".into(), work: None, at: 0.0 }];
+        let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(first, Reply::Transcript(Box::new(page)));
+        assert!(t.app.has_tail(), "the second reply is not in it");
+    }
+
+    #[test]
+    fn a_finished_reply_carried_over_a_new_subscription_still_gives_way_to_its_row() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "返信"}));
+        t.app.chat.live.as_mut().unwrap().queued.push(hermes_core::live::Queued { admission_id: "q".into(), text: "次".into() });
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        t.drain();
+        t.app.attach("s");
+        let (attach, _) = t.call("session.resume");
+        let mut again = snapshot("s", "again");
+        again["running"] = json!(true);
+        t.answer(attach, Reply::Value(again));
+        let (read, _) = t.call("session.transcript");
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None, at: 0.0 }];
+        let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(read, Reply::Transcript(Box::new(page)));
+        assert_eq!(t.app.chat.live.as_ref().unwrap().stream, "");
+    }
+
+    #[test]
+    fn a_page_asked_for_before_one_already_shown_is_dropped() {
+        let mut t = Bench::new();
+        t.open();
+        t.drain();
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (older, _) = t.call("session.transcript");
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (newer, _) = t.call("session.transcript");
+        let page = |text: &str| {
+            let entries = vec![Entry { key: 5, role: Role::Assistant, text: text.into(), work: None, at: 0.0 }];
+            Reply::Transcript(Box::new(Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() }))
+        };
+        t.answer(newer, page("新しい"));
+        t.answer(older, page("古い"));
+        assert_eq!(t.rows(), ["新しい"]);
+    }
+
+    #[test]
+    fn a_finished_call_the_rows_hold_is_not_shown_again_below_them() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "tool.start", json!({"tool_id": "c", "name": "terminal", "context": "ls"}));
+        t.event(3, "tool.complete", json!({"tool_id": "c", "name": "terminal", "summary": "a"}));
+        t.event(4, "tool.start", json!({"tool_id": "d", "name": "terminal", "context": "pwd"}));
+        t.drain();
+        let work = t.app.chat.live.as_ref().unwrap().work.clone();
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (id, _) = t.call("session.transcript");
+        let page = Page { session_id: "s".into(), rows: 1, entries: Vec::new(), trailing: work, next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(id, Reply::Transcript(Box::new(page)));
+        let left: Vec<_> = t.app.chat.live.as_ref().unwrap().work.calls.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(left, ["d"], "the one still running stays below");
     }
 
     #[test]
@@ -1604,6 +1751,33 @@ mod tests {
         let _ = t.app.select("t".into());
         let _ = t.app.select("s".into());
         assert_eq!(t.app.chat.drafts.get("s").map(String::as_str), Some("書きかけ"));
+    }
+
+    #[test]
+    fn an_answer_acknowledged_after_its_question_settled_leaves_the_draft() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("yes");
+        t.event(1, "clarify.request", clarify("q1", false));
+        t.type_text("yes");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("clarify.respond");
+        t.event(2, "clarify.settled", json!({"prompt_id": "q1"}));
+        t.answer(id, Reply::Value(json!({"status": "resolved", "prompt_id": "q1"})));
+        assert_eq!(t.typed(), "yes", "the message typed before the question");
+    }
+
+    #[test]
+    fn a_message_accepted_while_put_aside_does_not_come_back() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("go");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        t.event(1, "clarify.request", clarify("q1", false));
+        t.answer(id, receipt("started"));
+        t.event(2, "clarify.settled", json!({"prompt_id": "q1"}));
+        assert_eq!(t.typed(), "");
     }
 
     #[test]

@@ -389,8 +389,21 @@ impl Live {
     /// Records how a tool call ended, on the call its start added.
     fn finish_tool(&mut self, payload: &Value) {
         let (id, name) = (text(payload, "tool_id"), text(payload, "name"));
-        let found = self.work.calls.iter_mut().rev().find(|c| if id.is_empty() { c.name == name && c.output.is_empty() } else { c.id == id });
-        let Some(call) = found else { return };
+        let found = self.work.calls.iter().rposition(|c| if id.is_empty() { c.name == name && !c.done } else { c.id == id });
+        let at = match found {
+            Some(at) => at,
+            // Its start was not heard (the conversation was opened while it ran).
+            None if !name.is_empty() => {
+                let shown = [text(payload, "context"), text(payload, "args_text")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+                let args = transcript::truncate(shown, ARGS_SHOWN).to_string();
+                let path = transcript::changed_path(name, payload.get("args"), "");
+                self.work.calls.push(ToolCall { id: id.to_string(), name: name.to_string(), args, path, ..ToolCall::default() });
+                self.work.calls.len() - 1
+            }
+            None => return,
+        };
+        let call = &mut self.work.calls[at];
+        call.done = true;
         let output = [text(payload, "summary"), text(payload, "result_text"), text(payload, "text")]
             .into_iter()
             .find(|s| !s.is_empty())
@@ -435,6 +448,16 @@ mod tests {
 
     fn event(seq: i64, kind: &str, payload: Value) -> GatewayEvent {
         GatewayEvent { kind: kind.into(), session_id: "s".into(), payload, seq: Some(seq), replay_epoch: "e".into(), execution_generation: None }
+    }
+
+    #[test]
+    fn a_tool_that_started_unheard_is_kept_when_it_ends() {
+        let mut live = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e", "last_sequence": 3,
+            "execution_generation": 1, "running": true})).unwrap();
+        let payload = json!({"tool_id": "c", "name": "write_file", "args": {"path": "a.rs"}, "summary": "ok"});
+        live.apply(&GatewayEvent { kind: "tool.complete".into(), session_id: "s".into(), payload, seq: Some(4), replay_epoch: "e".into(), execution_generation: Some(1) });
+        assert_eq!(live.work.changed_files(), vec!["a.rs"]);
+        assert_eq!(live.work.calls[0].output, "ok");
     }
 
     #[test]
