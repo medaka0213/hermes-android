@@ -98,7 +98,7 @@ where
                 preedit: None,
                 ime_state: None,
                 #[cfg(target_os = "android")]
-                touched: false,
+                touched: None,
             },
         );
 
@@ -195,9 +195,10 @@ where
     pub redraw_at: Option<Instant>,
     preedit: Option<Preedit<P::Renderer>>,
     ime_state: Option<(Rectangle, input_method::Purpose)>,
-    // PATCH (hermes-android): a finger came down since the input method was last asked for.
+    // PATCH (hermes-android): where (logical y) a finger came down since the input method was
+    // last asked for.
     #[cfg(target_os = "android")]
-    pub(crate) touched: bool,
+    pub(crate) touched: Option<f32>,
 }
 
 impl<P, C> Window<P, C>
@@ -304,10 +305,13 @@ where
         cursor: Rectangle,
         purpose: input_method::Purpose,
     ) {
-        // PATCH (hermes-android): a field that still takes text after a touch asks for the
-        // soft keyboard again, which Back may have put away while the field kept its focus.
+        // PATCH (hermes-android): a field that still takes text after a touch on it asks for the
+        // soft keyboard again, which Back may have put away while the field kept its focus. The
+        // touch is on it when it came down by the caret, which the tap has just put there; a
+        // touch elsewhere (a button, a scroll) leaves the keyboard away.
         #[cfg(target_os = "android")]
-        let touched = std::mem::take(&mut self.touched);
+        let touched = std::mem::take(&mut self.touched)
+            .is_some_and(|y| y >= cursor.y - 24.0 && y <= cursor.y + cursor.height + 24.0);
         #[cfg(not(target_os = "android"))]
         let touched = false;
 
@@ -330,7 +334,7 @@ where
         // PATCH (hermes-android): see `enable_ime`.
         #[cfg(target_os = "android")]
         {
-            self.touched = false;
+            self.touched = None;
         }
 
         if self.ime_state.is_some() {

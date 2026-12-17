@@ -2,7 +2,7 @@
 
 Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes クライアントです（[#23](https://github.com/medaka0213/hermes-android/issues/23)）。
 同じ画面が Android でも動きます（[#29](https://github.com/medaka0213/hermes-android/issues/29)、[android/README.md](android/README.md)）。
-いまは読み取り専用の試作で、会話一覧と会話履歴を表示します。送信・停止・ストリーミングはまだありません。v0.6.0-trial からは、このリポジトリで配布するのはこの Rust 版だけです（Java の Android 版は削除しました）。Java 版との差と、足りない機能を入れる順番は [docs/rust-migration.md](../docs/rust-migration.md) にあります。
+会話一覧と会話履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約ができます。v0.6.0-trial からは、このリポジトリで配布するのはこの Rust 版だけです（Java の Android 版は削除しました）。Java 版との差と、足りない機能を入れる順番は [docs/rust-migration.md](../docs/rust-migration.md) にあります。
 
 ## 構成
 

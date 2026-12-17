@@ -1,0 +1,1228 @@
+//! Talking in the attached conversation: the composer, sending, steering, queueing and stopping,
+//! and the reply as it streams in below the stored rows.
+//!
+//! A prompt is never sent twice: one whose receipt did not arrive stays in the composer with a
+//! notice, for the reader to check the conversation first.
+
+use std::hash::{BuildHasher, RandomState};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use hermes_core::gateway::UNANSWERED;
+
+use iced::keyboard::key::Named;
+use iced::widget::text_editor::{self, Binding};
+use iced::widget::{Column, column, container, markdown, row, sensor, text};
+
+use hermes_core::live::{GatewayEvent, Live};
+
+use super::*;
+
+/// What a conversation is called until it has a title.
+pub(super) const UNTITLED: &str = "新しい会話";
+const UNCONFIRMED: &str = "受付未確認です。再送する前に会話を確認してください。";
+const STEER_UNCONFIRMED: &str = "方針変更の受付は未確認です。会話を確認してください。";
+/// The longest wait between two tries to reconnect.
+const RETRY_MAX: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub(super) struct Chat {
+    /// The conversation attached to, which the events are about.
+    pub live: Option<Live>,
+    /// Conversations left while a turn ran: still subscribed to, so their reply is whole on return.
+    parked: HashMap<String, Live>,
+    /// Where each parked conversation's running turn began: its `stream_after`.
+    boundaries: HashMap<String, i64>,
+    pub composer: text_editor::Content,
+    /// Unsent text of the conversations left, by session.
+    drafts: HashMap<String, String>,
+    /// The session whose prompt is on its way to the Gateway.
+    sending: Option<String>,
+    /// The receipt of the last prompt sent: it is shown as a row, not as queued too.
+    sent: Option<String>,
+    /// Conversations whose running turn is being steered.
+    steering: HashSet<String>,
+    stopping: bool,
+    /// The selection a conversation is being made for.
+    creating: Option<u64>,
+    /// What the composer last has to say, such as why nothing was sent.
+    pub notice: Option<String>,
+    /// The streamed reply, parsed as it grows.
+    stream: markdown::Content,
+    /// The turn ended: the streamed reply goes once the stored rows are read.
+    stream_done: bool,
+    /// The newest stored row when the turn began: its reply comes after it.
+    stream_after: i64,
+    /// A turn ended since the last prompt was sent.
+    ended_since_send: bool,
+    /// The subscription the last prompt was sent on.
+    sent_on: Option<String>,
+    /// What to say under a conversation left before its request came back, once it is chosen again.
+    notes: HashMap<String, String>,
+    /// The connection the selected conversation's subscription belongs to.
+    followed_on: u64,
+    /// Turns seen to start and subscriptions taken up: what an earlier one was asked no longer applies.
+    turns: u64,
+    /// The keyboard is composing (Japanese before conversion): the text is not in the editor yet.
+    pub composing: bool,
+    /// The measured height of what is below the rows.
+    tail_height: f32,
+    /// Rows shown before the server's own arrive, and ids made so far.
+    local_rows: i64,
+    ids: u64,
+}
+
+impl Chat {
+    pub fn has_draft(&self, session: &str) -> bool {
+        self.drafts.contains_key(session)
+    }
+
+    /// `live` is now followed, over the connection `connection`.
+    fn follow(&mut self, live: Live, connection: u64) {
+        self.live = Some(live);
+        self.followed_on = connection;
+        self.turns += 1;
+    }
+
+    pub fn drop_finished_stream(&mut self) {
+        if self.stream_done {
+            self.stream_done = false;
+            self.stream = markdown::Content::new();
+            if let Some(live) = &mut self.live {
+                live.stream.clear();
+            }
+        }
+    }
+
+    /// The turn whose streamed reply waits for the stored rows, if one does.
+    pub fn ended_turn(&self) -> Option<u64> {
+        self.stream_done.then_some(self.turns)
+    }
+
+    /// Whether these stored rows hold what the turn that ended said.
+    pub fn holds_reply(&self, entries: &[Entry]) -> bool {
+        entries.iter().any(|e| e.role != Role::User && !transcript::synthetic(e.key) && e.key > self.stream_after)
+    }
+
+    /// An id no other prompt or request has.
+    fn new_id(&mut self) -> String {
+        self.ids += 1;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        // Each RandomState is seeded from the system's randomness.
+        let part = || RandomState::new().hash_one((now, self.ids));
+        format!("lite-{:016x}{:016x}", part(), part())
+    }
+
+    fn text(&self) -> Option<String> {
+        Some(self.composer.text()).filter(|t| !t.trim().is_empty())
+    }
+}
+
+/// The newest row the server has, of those shown.
+fn last_stored(thread: &Option<Thread>) -> i64 {
+    thread.iter().flat_map(|t| &t.entries).map(|e| e.key).filter(|k| *k > 0).max().unwrap_or(0)
+}
+
+pub(super) fn composer_id() -> iced::widget::Id {
+    iced::widget::Id::new("composer")
+}
+
+fn value_text<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
+    value.get(key).and_then(serde_json::Value::as_str).unwrap_or_default()
+}
+
+impl App {
+    /// Subscribes to the conversation, for its state and events.
+    pub(super) fn attach(&mut self, session: &str) {
+        let call = Call::Attach { session: session.to_string(), visit: self.open_seq };
+        // The rows are read page by page with session.transcript.
+        self.call("session.resume", json!({"session_id": session, "omit_messages": true}), Decode::Value, call);
+    }
+
+    fn detach(&mut self, live: &Live) {
+        let params = json!({"session_id": live.session_id, "subscription_id": live.subscription_id});
+        self.call("session.detach", params, Decode::Value, Call::Ignore);
+    }
+
+    /// The selected conversation is being left: its draft is kept and its events end.
+    pub(super) fn leave_conversation(&mut self) {
+        if let Some(id) = self.selected.clone() {
+            match self.chat.text() {
+                Some(draft) => self.chat.drafts.insert(id, draft),
+                None => self.chat.drafts.remove(&id),
+            };
+        }
+        if let Some(live) = self.chat.live.take() {
+            // One from a lost connection says nothing any more: it is attached anew on return.
+            if live.running && self.gateway.is_some() && self.chat.followed_on == self.generation {
+                self.chat.boundaries.insert(live.session_id.clone(), self.chat.stream_after);
+                self.chat.parked.insert(live.session_id.clone(), live);
+            } else {
+                self.detach(&live);
+            }
+        }
+        self.chat.composer = text_editor::Content::new();
+        self.chat.stream = markdown::Content::new();
+        self.chat.stream_done = false;
+        self.chat.tail_height = 0.0;
+        self.chat.stopping = false;
+        self.chat.composing = false;
+        self.chat.notice = None;
+    }
+
+    /// `session` is chosen: its draft comes back and it is attached.
+    pub(super) fn enter_conversation(&mut self, session: &str) {
+        if let Some(draft) = self.chat.drafts.get(session) {
+            self.chat.composer = text_editor::Content::with_text(draft);
+        }
+        if let Some(note) = self.chat.notes.remove(session) {
+            self.chat.notice = Some(note);
+        }
+        match self.chat.parked.remove(session) {
+            Some(live) => {
+                self.chat.stream = markdown::Content::parse(&live.stream);
+                // Not the boundary of whatever was shown meanwhile.
+                self.chat.stream_after = self.chat.boundaries.remove(session).unwrap_or_else(|| last_stored(&self.thread));
+                self.chat.follow(live, self.generation);
+            }
+            None => self.attach(session),
+        }
+    }
+
+    pub(super) fn on_attached(&mut self, session: String, visit: u64, reply: Reply) -> Task<Msg> {
+        let current = visit == self.open_seq && self.selected.as_deref() == Some(session.as_str());
+        match reply {
+            Reply::Value(snapshot) => {
+                let Some(mut live) = Live::from_snapshot(&snapshot) else {
+                    if current {
+                        self.chat.notice = Some("会話の状態を読み取れませんでした".into());
+                    }
+                    return Task::none();
+                };
+                if !current {
+                    self.detach(&live);
+                    return Task::none();
+                }
+                // A reply that ended and still waits for the stored rows, with a turn queued after
+                // it: carried over, it goes on waiting.
+                let mut ended = None;
+                if let Some(earlier) = self.chat.live.take() {
+                    if earlier.subscription_id != live.subscription_id {
+                        self.detach(&earlier);
+                    }
+                    ended = (self.chat.stream_done && !earlier.stream.is_empty()).then(|| earlier.stream.clone());
+                    live.keep_turn(earlier);
+                }
+                let waits = ended.is_some_and(|ended| live.stream == ended);
+                self.chat.stream = markdown::Content::parse(&live.stream);
+                self.chat.stream_done = waits;
+                if !waits {
+                    self.chat.stream_after = last_stored(&self.thread);
+                }
+                self.chat.stopping = false;
+                self.chat.follow(live, self.generation);
+                // The rows read before this subscription can no longer settle it: read again.
+                if waits {
+                    self.read_latest(&session, Fetch::Refresh);
+                }
+            }
+            Reply::Failed(reason) if current => {
+                self.chat.notice = Some(format!("会話に接続できないため、送信できません（{reason}）"));
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// An event for a conversation left while it ran.
+    fn on_parked(&mut self, event: &GatewayEvent) {
+        let Some(live) = self.chat.parked.get_mut(&event.session_id) else { return };
+        let change = live.apply(event);
+        // Its turn over (or events missed), nothing is left to follow: it is attached anew on return.
+        if change == Change::Resync || (change != Change::Ignored && !live.running) {
+            if let Some(live) = self.chat.parked.remove(&event.session_id) {
+                self.detach(&live);
+                self.read_list();
+            }
+        }
+    }
+
+    pub(super) fn on_notify(&mut self, event: &GatewayEvent) -> Task<Msg> {
+        if self.chat.parked.contains_key(&event.session_id) {
+            self.on_parked(event);
+            return Task::none();
+        }
+        let Some(live) = &mut self.chat.live else { return Task::none() };
+        match live.apply(event) {
+            Change::Ignored => {}
+            Change::Updated => {
+                if let (Some(thread), Some(title)) = (&mut self.thread, &live.title) {
+                    thread.title = title.clone();
+                }
+            }
+            Change::Started => {
+                self.chat.turns += 1;
+                self.chat.stream = markdown::Content::new();
+                self.chat.stream_done = false;
+                self.chat.stream_after = last_stored(&self.thread);
+                self.chat.stopping = false;
+                self.chat.notice = None;
+            }
+            Change::Streamed(added) => self.chat.stream.push_str(&added),
+            Change::Finished => {
+                let session = live.session_id.clone();
+                self.chat.stream_done = true;
+                self.chat.ended_since_send = true;
+                self.chat.stopping = false;
+                self.chat.sent = None;
+                self.read_latest(&session, Fetch::Refresh);
+                self.read_list();
+            }
+            Change::Resync => {
+                let session = live.session_id.clone();
+                self.attach(&session);
+                self.read_latest(&session, Fetch::Refresh);
+            }
+        }
+        Task::none()
+    }
+
+    /// The composer's main button: it steers a running turn, and sends otherwise.
+    pub(super) fn submit_primary(&mut self) {
+        if self.chat.live.as_ref().is_some_and(|l| l.running) {
+            self.steer();
+        } else {
+            self.submit(false);
+        }
+    }
+
+    /// Sends the composer's text as a turn: now, or (`queued`) after the running one.
+    pub(super) fn submit(&mut self, queued: bool) {
+        let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting && (queued || !l.running)) else { return };
+        if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
+            return;
+        }
+        let session = live.session_id.clone();
+        let subscription = live.subscription_id.clone();
+        let Some(text) = self.chat.text() else { return };
+        let mut params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text});
+        if queued {
+            params["queued"] = json!(true);
+        }
+        let call = Call::Submit { session: session.clone(), text, queued };
+        if self.call("prompt.submit", params, Decode::Value, call) {
+            self.chat.sending = Some(session);
+            self.chat.sent_on = Some(subscription);
+            self.chat.ended_since_send = false;
+            self.chat.notice = None;
+        }
+    }
+
+    fn steer(&mut self) {
+        let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !l.waiting) else { return };
+        if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
+            return;
+        }
+        let Some(text) = self.chat.text() else { return };
+        let session = live.session_id.clone();
+        let params = json!({"session_id": session, "execution_generation": live.execution_generation, "text": text});
+        if self.call("session.steer", params, Decode::Value, Call::Steer { session: session.clone(), text }) {
+            self.chat.steering.insert(session);
+            self.chat.notice = None;
+        }
+    }
+
+    pub(super) fn stop_turn(&mut self) {
+        let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !self.chat.stopping) else { return };
+        let session = live.session_id.clone();
+        let params = json!({"session_id": session, "execution_generation": live.execution_generation});
+        if self.call("session.interrupt", params, Decode::Value, Call::Interrupt { session, turn: self.chat.turns }) {
+            self.chat.stopping = true;
+        }
+    }
+
+    /// Empties the composer (or the draft) of `session` if it still holds just what was sent.
+    fn clear_sent(&mut self, session: &str, sent: &str) {
+        if self.selected.as_deref() == Some(session) {
+            if self.chat.composer.text() == sent {
+                self.chat.composer = text_editor::Content::new();
+            }
+        } else if self.chat.drafts.get(session).is_some_and(|d| d == sent) {
+            self.chat.drafts.remove(session);
+        }
+    }
+
+    pub(super) fn on_submitted(&mut self, session: String, text: String, queued: bool, reply: Reply) -> Task<Msg> {
+        if self.chat.sending.as_deref() == Some(session.as_str()) {
+            self.chat.sending = None;
+        }
+        let current = self.selected.as_deref() == Some(session.as_str());
+        match reply {
+            Reply::Value(receipt) => {
+                let admission = value_text(&receipt, "admission_id");
+                let status = value_text(&receipt, "status");
+                if admission.is_empty() || !matches!(status, "started" | "queued" | "terminal") {
+                    self.note(&session, UNCONFIRMED.into());
+                    if current {
+                        self.attach(&session);
+                    }
+                    return Task::none();
+                }
+                self.clear_sent(&session, &text);
+                self.read_list();
+                if !current {
+                    return Task::none();
+                }
+                // Over already: nothing is queued or running, and the rows have what it did.
+                if status == "terminal" {
+                    self.read_latest(&session, Fetch::Refresh);
+                    return Task::none();
+                }
+                if queued && status == "queued" {
+                    self.chat.notice = Some("次のターンに予約しました".into());
+                    return Task::none();
+                }
+                // The turn was seen to end, or the conversation was subscribed to anew since (its
+                // snapshot says what runs): the stored rows have what happened.
+                let sent_on = self.chat.sent_on.as_deref();
+                let followed = self.chat.live.as_ref().is_some_and(|l| sent_on == Some(l.subscription_id.as_str()));
+                if self.chat.ended_since_send || !followed {
+                    self.read_latest(&session, Fetch::Refresh);
+                    return Task::none();
+                }
+                self.chat.sent = Some(admission.to_string());
+                if let Some(live) = &mut self.chat.live {
+                    live.running = true;
+                    live.error = None;
+                }
+                if let Some(thread) = &mut self.thread {
+                    self.chat.local_rows += 1;
+                    let key = i64::MIN + self.chat.local_rows;
+                    thread.entries.push(Entry { key, role: Role::User, text, work: None });
+                }
+                self.window.from_bottom = 0.0;
+                return operation::snap_to(scroller_id(), scrollable::RelativeOffset::START);
+            }
+            // No answer is not a refusal: the Gateway may have it, so it is not sent again unasked.
+            Reply::Failed(reason) if reason == UNANSWERED => {
+                self.note(&session, UNCONFIRMED.into());
+                if current {
+                    self.attach(&session);
+                    self.read_latest(&session, Fetch::Refresh);
+                }
+            }
+            Reply::Failed(reason) => self.note(&session, format!("送信できませんでした（{reason}）")),
+            _ => {}
+        }
+        Task::none()
+    }
+
+    pub(super) fn on_steered(&mut self, session: &str, text: &str, reply: Reply) {
+        self.chat.steering.remove(session);
+        let notice = match reply {
+            Reply::Value(ack) if value_text(&ack, "status") != "rejected" => {
+                self.clear_sent(session, text);
+                // Nothing to act on: it is only said to whoever is still there.
+                if self.selected.as_deref() == Some(session) {
+                    self.chat.notice = Some("方針変更を送信しました".into());
+                }
+                return;
+            }
+            Reply::Failed(reason) if reason == UNANSWERED => STEER_UNCONFIRMED.to_string(),
+            Reply::Failed(reason) => format!("方針変更を送信できませんでした（{reason}）"),
+            _ => "方針変更を送信できませんでした".to_string(),
+        };
+        self.note(session, notice);
+    }
+
+    /// Says `notice` under the conversation it is about: now, or when it is next chosen.
+    fn note(&mut self, session: &str, notice: String) {
+        if self.selected.as_deref() == Some(session) {
+            self.chat.notice = Some(notice);
+        } else {
+            self.chat.notes.insert(session.to_string(), notice);
+        }
+    }
+
+    pub(super) fn on_interrupted(&mut self, session: &str, turn: u64, reply: Reply) {
+        // Its turn may be over and the next one running.
+        if self.selected.as_deref() != Some(session) || turn != self.chat.turns {
+            return;
+        }
+        match reply {
+            Reply::Value(handle) if value_text(&handle, "execution_state") == "idle" => {
+                self.chat.stopping = false;
+                if let Some(live) = &mut self.chat.live {
+                    live.running = !live.queued.is_empty();
+                }
+                self.chat.stream_done = true;
+                self.read_latest(session, Fetch::Refresh);
+            }
+            Reply::Failed(reason) => {
+                self.chat.stopping = false;
+                self.chat.notice = Some(format!("停止できませんでした（{reason}）"));
+            }
+            // The turn's end comes as an event.
+            _ => {}
+        }
+    }
+
+    /// Makes a conversation and opens it.
+    pub(super) fn new_chat(&mut self) -> Task<Msg> {
+        if self.chat.creating.is_some() || self.gateway.is_none() {
+            return Task::none();
+        }
+        let request_id = self.chat.new_id();
+        let kind = if self.opts.touch { "mobile" } else { "desktop" };
+        let params = json!({"source": "gui", "request_id": request_id, "client": {"name": "hermes-lite", "kind": kind}});
+        self.leave_conversation();
+        if let Some(previous) = self.thread.take() {
+            self.history.put(previous);
+        }
+        self.selected = None;
+        self.expanded.clear();
+        self.open_error = None;
+        self.older_pending = false;
+        self.awaiting_draw = false;
+        self.timing = None;
+        self.open_seq += 1;
+        self.thread_epoch += 1;
+        self.pane = Pane::Thread;
+        if self.call("session.create", params, Decode::Value, Call::Create { visit: self.open_seq }) {
+            self.chat.creating = Some(self.open_seq);
+            self.opening = true;
+            self.thread = Some(Thread { title: UNTITLED.into(), ..Thread::default() });
+        }
+        Task::none()
+    }
+
+    pub(super) fn on_created(&mut self, visit: u64, reply: Reply) -> Task<Msg> {
+        self.chat.creating = None;
+        match reply {
+            Reply::Value(snapshot) => {
+                let Some(live) = Live::from_snapshot(&snapshot) else {
+                    return self.create_failed(visit, "応答を読み取れませんでした");
+                };
+                if visit != self.open_seq {
+                    self.detach(&live);
+                    return Task::none();
+                }
+                let id = live.session_id.clone();
+                self.selected = Some(id.clone());
+                self.thread = Some(Thread { session_id: id.clone(), loaded: true, ..Thread::default() });
+                self.opening = false;
+                self.thread_epoch += 1;
+                self.chat.follow(live, self.generation);
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                let row = SessionRow { id, title: String::new(), preview: String::new(), messages: 0, running: false, last_active: now };
+                self.sessions.insert(0, row);
+                Task::none()
+            }
+            Reply::Failed(reason) => self.create_failed(visit, &reason),
+            _ => Task::none(),
+        }
+    }
+
+    fn create_failed(&mut self, visit: u64, reason: &str) -> Task<Msg> {
+        if visit == self.open_seq {
+            self.opening = false;
+            self.open_error = Some(format!("新しい会話を作れませんでした（{reason}）"));
+        }
+        Task::none()
+    }
+
+    /// The connection is gone: nothing on its way will answer.
+    pub(super) fn chat_disconnected(&mut self) {
+        if let Some(session) = self.chat.sending.take() {
+            self.note(&session, UNCONFIRMED.into());
+        }
+        for session in std::mem::take(&mut self.chat.steering) {
+            self.note(&session, STEER_UNCONFIRMED.into());
+        }
+        if self.chat.creating.take() == Some(self.open_seq) {
+            self.open_error = Some("接続が切れたため、新しい会話を作れませんでした".into());
+        }
+        self.chat.stopping = false;
+        // Their subscriptions went with the connection.
+        self.chat.parked.clear();
+    }
+
+    pub(super) fn reconnect(&mut self) -> Task<Msg> {
+        if self.opts.token_file.is_some() {
+            if self.connect_with_token() {
+                return self.retry_later();
+            }
+        } else if !self.resume_login() {
+            self.connection = None;
+            self.phase = Phase::SignIn(None);
+        }
+        Task::none()
+    }
+
+    /// After a lost connection, tries again by itself, waiting longer each time.
+    pub(super) fn retry_later(&mut self) -> Task<Msg> {
+        let can = self.opts.token_file.is_some() || self.login.as_ref().is_some_and(|l| !l.cookies.is_empty());
+        // One waiting try per connection: a reconnect by hand makes the earlier timer moot.
+        if !can || self.retry_pending == Some(self.generation) {
+            return Task::none();
+        }
+        self.retry_pending = Some(self.generation);
+        let delay = Duration::from_secs(1 << self.retries.min(5)).min(RETRY_MAX);
+        self.retries += 1;
+        let generation = self.generation;
+        // Made when polled: the timer needs the runtime, which tests do not have.
+        let timer = async move { tokio::time::sleep(delay).await };
+        Task::perform(timer, move |()| Msg::AutoReconnect(generation))
+    }
+
+    /// Whether anything is shown below the stored rows.
+    pub(super) fn has_tail(&self) -> bool {
+        self.chat.live.as_ref().is_some_and(|l| {
+            !l.stream.is_empty() || l.running || l.waiting || !l.queued.is_empty() || l.error.is_some()
+        })
+    }
+
+    pub(super) fn tail_height(&self) -> f32 {
+        if self.has_tail() { self.chat.tail_height } else { 0.0 }
+    }
+
+    /// The tail grew. Scrolled up, the rows being read stay where they are.
+    pub(super) fn stream_measured(&mut self, height: f32) -> Task<Msg> {
+        let grew = height - self.chat.tail_height;
+        self.chat.tail_height = height;
+        if grew > 0.5 && self.window.from_bottom > 40.0 {
+            return operation::scroll_by(scroller_id(), scrollable::AbsoluteOffset { x: 0.0, y: grew });
+        }
+        Task::none()
+    }
+
+    /// The reply being streamed, what the turn is doing, and the prompts waiting after it.
+    pub(super) fn tail_view(&self) -> Option<Element<'_, Msg>> {
+        let live = self.chat.live.as_ref().filter(|_| self.has_tail())?;
+        let mut parts = Column::new().spacing(6).width(Fill);
+        if live.partial && !live.stream.is_empty() {
+            parts = parts.push(text("…（一部が抜けています。返信が終わると全文を読み込みます）").size(12).style(text::secondary));
+        }
+        if !live.stream.is_empty() {
+            parts = parts.push(self.markdown_view(self.chat.stream.items()));
+        }
+        if live.running && !self.chat.stream_done {
+            let doing = match (&live.tool, live.status.as_str()) {
+                (Some(tool), _) => format!("ツールを実行中: {}", transcript::truncate(tool, 120)),
+                (None, "") => "応答中…".to_string(),
+                (None, status) => status.to_string(),
+            };
+            parts = parts.push(text(doing).size(12).style(text::secondary));
+        }
+        if live.waiting {
+            let note = "追加質問か承認の回答を待っています（このアプリではまだ回答できません）";
+            parts = parts.push(text(note).size(13).style(text::warning));
+        }
+        for queued in live.queued.iter().filter(|q| Some(&q.admission_id) != self.chat.sent.as_ref()) {
+            let label = format!("予約: {}", transcript::truncate(&queued.text, 200));
+            let bubble = container(text(label).size(13).style(text::secondary)).padding([6, 10]).style(container::bordered_box);
+            parts = parts.push(container(bubble).align_right(Fill));
+        }
+        if let Some(error) = &live.error {
+            parts = parts.push(text(error.as_str()).size(14).style(text::danger));
+        }
+        let tail = sensor(container(parts).padding([8, 16]).width(Fill))
+            .on_show(Msg::StreamMeasured)
+            .on_resize(Msg::StreamMeasured);
+        Some(tail.into())
+    }
+
+    /// A button of the composer, greyed and dead without a message.
+    fn command<'a>(&self, label: &'a str, msg: Option<Msg>, primary: bool) -> Element<'a, Msg> {
+        let label = text(label).size(14);
+        if !self.opts.touch {
+            let style = if primary { button::primary } else { button::secondary };
+            return button(label).style(style).padding([8, 14]).on_press_maybe(msg).into();
+        }
+        let enabled = msg.is_some();
+        let style = move |theme: &iced::Theme| {
+            let palette = theme.extended_palette();
+            let pair = match (enabled, primary) {
+                (false, _) => palette.background.weak,
+                (true, true) => palette.primary.base,
+                (true, false) => palette.background.strong,
+            };
+            container::Style {
+                background: Some(pair.color.into()),
+                text_color: Some(pair.text),
+                border: iced::border::rounded(4),
+                ..container::Style::default()
+            }
+        };
+        let face = container(label).padding([13, 16]).style(style);
+        match msg {
+            Some(msg) => mouse_area(face).on_release(Msg::Tap(Box::new(msg))).into(),
+            None => face.into(),
+        }
+    }
+
+    fn editor(&self, placeholder: &'static str) -> Element<'_, Msg> {
+        let touch = self.opts.touch;
+        let editor = text_editor::TextEditor::new(&self.chat.composer)
+            .id(composer_id())
+            .placeholder(placeholder)
+            .size(15)
+            .padding(if touch { 12 } else { 9 })
+            // One line to begin with; it grows with what is typed.
+            .min_height(20.0)
+            .max_height(140.0)
+            .on_action(Msg::Compose)
+            .key_binding(move |press| {
+                // On a keyboard of its own, Enter sends and Shift+Enter breaks the line; the
+                // on-screen keyboard's Enter breaks the line, and the button sends.
+                let focused = matches!(press.status, text_editor::Status::Focused { .. });
+                if !touch && focused && press.key == keyboard::Key::Named(Named::Enter) && !press.modifiers.shift() {
+                    Some(Binding::Custom(Msg::Submit))
+                } else {
+                    Binding::from_key_press(press)
+                }
+            });
+        // iced's editor answers only the mouse.
+        if touch { crate::touch::tap_as_click(editor) } else { editor.into() }
+    }
+
+    pub(super) fn composer_view(&self) -> Element<'_, Msg> {
+        if self.selected.is_none() {
+            return space::horizontal().into();
+        }
+        let live = self.chat.live.as_ref();
+        let online = self.gateway.is_some() && live.is_some();
+        let running = live.is_some_and(|l| l.running);
+        let waiting = live.is_some_and(|l| l.waiting);
+        let has_text = self.chat.text().is_some();
+        let steering = self.selected.as_ref().is_some_and(|s| self.chat.steering.contains(s));
+        let idle = online && self.chat.sending.is_none() && !steering && !waiting;
+
+        let placeholder = match (live, running) {
+            // The editor draws its placeholder under text still being composed.
+            _ if self.chat.composing => "",
+            _ if self.gateway.is_none() => "接続していません",
+            (None, _) => "会話の状態を確認中…",
+            (_, true) => "方針変更か次の依頼",
+            _ => "メッセージ",
+        };
+        let stop_label = if self.chat.stopping { "停止中…" } else { "■ 停止" };
+        let stop = (online && !self.chat.stopping).then_some(Msg::Stop);
+        let primary = if running && !has_text {
+            self.command(stop_label, stop.clone(), true)
+        } else {
+            let label = match (self.chat.sending.is_some() || steering, running) {
+                (true, _) => "送信中…",
+                (false, true) => "方針変更",
+                (false, false) => "送信",
+            };
+            self.command(label, (idle && has_text).then_some(Msg::Submit), true)
+        };
+        // Three places whatever they hold: the editor keeps its focus (and the keyboard) only
+        // while it stays at the same place. An empty column, not a space of no height, which iced
+        // would leave out of the column.
+        let note: Element<'_, Msg> = match (&self.phase, &self.chat.notice) {
+            // A narrow window shows no list: a lost connection is said here too.
+            (Phase::Offline(reason), notice) => {
+                let lost = text(format!("{reason}（自動で再接続します）")).size(12).style(text::danger);
+                let now = self.tappable(text("再接続").size(12), Msg::Reconnect, true, Length::Shrink, self.target([2, 8], [8, 12]));
+                let line = row![lost.width(Fill), now].spacing(8).align_y(iced::Alignment::Center);
+                match notice {
+                    Some(notice) => column![text(notice.as_str()).size(12).style(text::secondary), line].spacing(4).into(),
+                    None => line.into(),
+                }
+            }
+            (_, Some(note)) => text(note.as_str()).size(12).style(text::secondary).into(),
+            (_, None) => Column::new().into(),
+        };
+        let line = row![self.editor(placeholder), primary].spacing(8).align_y(iced::Alignment::End);
+        let more: Element<'_, Msg> = if running && has_text {
+            let queue = self.command("予約", idle.then_some(Msg::Queue), false);
+            let stop = self.command(stop_label, stop, false);
+            container(row![queue, stop].spacing(8)).align_right(Fill).into()
+        } else {
+            Column::new().into()
+        };
+        container(column![note, line, more].spacing(4)).padding([6, 10]).width(Fill).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermes_core::gateway::Command;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    struct Bench {
+        app: App,
+        sent: UnboundedReceiver<Command>,
+    }
+
+    impl Bench {
+        /// A connected app with nothing open.
+        fn new() -> Self {
+            let (mut app, _) = App::new(Options::default(), Instant::now());
+            let (handle, sent) = Handle::detached();
+            let _ = app.on_gateway(Event::Connected { handle, cookies: None });
+            let mut bench = Self { app, sent };
+            bench.drain();
+            bench.app.calls.clear();
+            bench
+        }
+
+        /// The calls made since the last look, as (id, method, params).
+        fn drain(&mut self) -> Vec<(u64, &'static str, serde_json::Value)> {
+            std::iter::from_fn(|| self.sent.try_recv().ok())
+                .map(|c| {
+                    let (id, method, params) = c.call();
+                    (id, method, params.clone())
+                })
+                .collect()
+        }
+
+        fn call(&mut self, method: &str) -> (u64, serde_json::Value) {
+            let calls = self.drain();
+            let found = calls.iter().find(|c| c.1 == method).unwrap_or_else(|| panic!("no {method} in {calls:?}"));
+            (found.0, found.2.clone())
+        }
+
+        fn answer(&mut self, id: u64, reply: Reply) {
+            let at = Instant::now();
+            let _ = self.app.on_gateway(Event::Reply { id, reply, received: at, decoded: at });
+        }
+
+        fn event(&mut self, seq: i64, kind: &str, payload: serde_json::Value) {
+            let event = GatewayEvent { kind: kind.into(), session_id: "s".into(), payload, seq: Some(seq), replay_epoch: "e".into(), execution_generation: Some(1) };
+            let _ = self.app.on_gateway(Event::Notify(Box::new(event)));
+        }
+
+        /// Opens conversation "s" and attaches it, idle.
+        fn open(&mut self) {
+            let _ = self.app.select("s".into());
+            let (id, _) = self.call("session.resume");
+            self.answer(id, Reply::Value(snapshot("s", "sub")));
+        }
+
+        fn type_text(&mut self, text: &str) {
+            self.app.chat.composer = text_editor::Content::with_text(text);
+        }
+
+        fn typed(&self) -> String {
+            self.app.chat.composer.text()
+        }
+
+        fn rows(&self) -> Vec<String> {
+            self.app.thread.as_ref().unwrap().entries.iter().map(|e| e.text.clone()).collect()
+        }
+    }
+
+    fn snapshot(session: &str, subscription: &str) -> serde_json::Value {
+        json!({"session_id": session, "subscription_id": subscription, "replay_epoch": "e", "last_sequence": 0,
+               "execution_generation": 1, "running": false, "pending": [], "prompts": []})
+    }
+
+    fn receipt(status: &str) -> Reply {
+        Reply::Value(json!({"admission_id": "a", "status": status}))
+    }
+
+    #[test]
+    fn a_prompt_leaves_the_composer_when_it_is_received() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("やって\nください");
+        let _ = t.app.update(Msg::Submit);
+        let (id, params) = t.call("prompt.submit");
+        assert_eq!(params["text"], "やって\nください");
+        assert_eq!(params["session_id"], "s");
+        assert!(params.get("queued").is_none());
+        assert_eq!(t.typed(), "やって\nください", "kept until the Gateway says it has it");
+        let _ = t.app.update(Msg::Submit);
+        assert!(t.drain().is_empty(), "not sent twice");
+        t.answer(id, receipt("queued"));
+        assert_eq!(t.typed(), "");
+        assert_eq!(t.rows(), vec!["やって\nください".to_string()]);
+        assert!(t.app.chat.live.as_ref().unwrap().running);
+    }
+
+    #[test]
+    fn a_prompt_not_known_to_be_received_stays_and_is_not_sent_again() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("once");
+        let _ = t.app.update(Msg::Submit);
+        t.drain();
+        let _ = t.app.on_gateway(Event::Disconnected { reason: "r".into(), sign_in: false });
+        assert_eq!(t.typed(), "once");
+        assert_eq!(t.app.chat.notice.as_deref(), Some(UNCONFIRMED));
+        assert!(t.app.chat.sending.is_none());
+        let (handle, sent) = Handle::detached();
+        t.sent = sent;
+        let _ = t.app.on_gateway(Event::Connected { handle, cookies: None });
+        let methods: Vec<_> = t.drain().iter().map(|c| c.1).collect();
+        assert!(methods.contains(&"session.resume") && !methods.contains(&"prompt.submit"), "{methods:?}");
+    }
+
+    #[test]
+    fn a_running_turn_takes_steering_queueing_and_stopping() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.type_text("別の案で");
+        let _ = t.app.update(Msg::Submit);
+        let (id, params) = t.call("session.steer");
+        assert_eq!((params["text"].as_str(), params["execution_generation"].as_i64()), (Some("別の案で"), Some(1)));
+        t.answer(id, Reply::Value(json!({"status": "queued"})));
+        assert_eq!(t.typed(), "");
+
+        t.type_text("次はこれ");
+        let _ = t.app.update(Msg::Queue);
+        let (id, params) = t.call("prompt.submit");
+        assert_eq!(params["queued"], true);
+        t.answer(id, receipt("queued"));
+        assert!(t.rows().is_empty(), "a queued prompt is not a row yet");
+
+        let _ = t.app.update(Msg::Stop);
+        let (_, params) = t.call("session.interrupt");
+        assert_eq!(params["session_id"], "s");
+        assert!(t.app.chat.stopping);
+        let _ = t.app.update(Msg::Stop);
+        assert!(t.drain().is_empty());
+    }
+
+    #[test]
+    fn a_streamed_reply_gives_way_to_the_stored_rows() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "**途中"}));
+        assert_eq!(t.app.chat.live.as_ref().unwrap().stream, "**途中");
+        assert!(t.app.has_tail());
+        t.drain();
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        let (id, _) = t.call("session.transcript");
+        assert!(t.app.has_tail(), "shown until the rows are read");
+        let rows = vec![Entry { key: 7, role: Role::Assistant, text: "**途中**".into(), work: None }];
+        let page = Page { session_id: "s".into(), rows: 1, entries: rows, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(id, Reply::Transcript(Box::new(page)));
+        assert_eq!(t.rows(), vec!["**途中**".to_string()]);
+        assert!(!t.app.has_tail());
+    }
+
+    #[test]
+    fn a_receipt_of_a_turn_already_over_starts_and_queues_nothing() {
+        let mut t = Bench::new();
+        t.open();
+        for queued in [false, true] {
+            t.type_text("x");
+            let _ = t.app.update(if queued { Msg::Queue } else { Msg::Submit });
+            let (id, _) = t.call("prompt.submit");
+            t.answer(id, receipt("terminal"));
+            assert!(!t.app.chat.live.as_ref().unwrap().running && t.app.chat.notice.is_none());
+            t.call("session.transcript");
+        }
+    }
+
+    #[test]
+    fn an_unanswered_prompt_is_still_unconfirmed_on_return() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("once");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        let _ = t.app.select("t".into());
+        t.answer(id, Reply::Failed(UNANSWERED.into()));
+        assert_eq!(t.app.chat.notice, None, "not about the conversation in front");
+        let _ = t.app.select("s".into());
+        assert_eq!((t.app.chat.notice.as_deref(), t.typed().as_str()), (Some(UNCONFIRMED), "once"));
+    }
+
+    #[test]
+    fn a_receipt_for_a_turn_that_ended_while_away_does_not_start_it_again() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("x");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        t.event(1, "message.start", json!({}));
+        let _ = t.app.select("t".into());
+        t.event(2, "message.complete", json!({"status": "complete"}));
+        t.drain();
+        let _ = t.app.select("s".into());
+        let (attach, _) = t.call("session.resume");
+        t.answer(attach, Reply::Value(snapshot("s", "again")));
+        t.drain();
+        let rows = t.rows();
+        t.answer(id, receipt("started"));
+        assert!(!t.app.chat.live.as_ref().unwrap().running);
+        assert_eq!(t.rows(), rows, "no row of its own beside the stored ones");
+        t.call("session.transcript");
+    }
+
+    #[test]
+    fn a_stop_answered_late_leaves_the_next_turn_alone() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.drain();
+        let _ = t.app.update(Msg::Stop);
+        let (stop, _) = t.call("session.interrupt");
+        t.event(2, "message.complete", json!({"status": "interrupted"}));
+        t.event(3, "message.start", json!({}));
+        t.answer(stop, Reply::Value(json!({"execution_state": "idle"})));
+        assert!(t.app.chat.live.as_ref().unwrap().running);
+    }
+
+    #[test]
+    fn a_subscription_of_a_lost_connection_is_not_kept() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        let _ = t.app.on_gateway(Event::Disconnected { reason: "r".into(), sign_in: false });
+        let _ = t.app.select("t".into());
+        let (handle, sent) = Handle::detached();
+        let _ = t.app.on_gateway(Event::Connected { handle, cookies: None });
+        t.sent = sent;
+        t.drain();
+        let _ = t.app.select("s".into());
+        t.call("session.resume");
+    }
+
+    #[test]
+    fn an_unsent_new_conversation_stays_listed_while_another_is_open() {
+        let mut t = Bench::new();
+        let _ = t.app.update(Msg::NewChat);
+        let (created, _) = t.call("session.create");
+        t.answer(created, Reply::Value(snapshot("new", "sub")));
+        t.type_text("下書き");
+        let _ = t.app.select("t".into());
+        t.app.show_list(Vec::new(), Vec::new());
+        assert!(t.app.sessions.iter().any(|s| s.id == "new"));
+    }
+
+    #[test]
+    fn an_earlier_turns_page_leaves_the_next_streamed_reply() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "一"}));
+        t.drain();
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        let (first, _) = t.call("session.transcript");
+        t.event(4, "message.start", json!({}));
+        t.event(5, "message.delta", json!({"text": "二"}));
+        t.event(6, "message.complete", json!({"status": "complete"}));
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "一".into(), work: None }];
+        let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(first, Reply::Transcript(Box::new(page)));
+        assert!(t.app.has_tail(), "the second reply is not in it");
+    }
+
+    #[test]
+    fn a_finished_reply_carried_over_a_new_subscription_still_gives_way_to_its_row() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "返信"}));
+        t.app.chat.live.as_mut().unwrap().queued.push(hermes_core::live::Queued { admission_id: "q".into(), text: "次".into() });
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        t.drain();
+        t.app.attach("s");
+        let (attach, _) = t.call("session.resume");
+        let mut again = snapshot("s", "again");
+        again["running"] = json!(true);
+        t.answer(attach, Reply::Value(again));
+        let (read, _) = t.call("session.transcript");
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None }];
+        let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(read, Reply::Transcript(Box::new(page)));
+        assert_eq!(t.app.chat.live.as_ref().unwrap().stream, "");
+    }
+
+    #[test]
+    fn a_page_asked_for_before_one_already_shown_is_dropped() {
+        let mut t = Bench::new();
+        t.open();
+        t.drain();
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (older, _) = t.call("session.transcript");
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (newer, _) = t.call("session.transcript");
+        let page = |text: &str| {
+            let entries = vec![Entry { key: 5, role: Role::Assistant, text: text.into(), work: None }];
+            Reply::Transcript(Box::new(Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() }))
+        };
+        t.answer(newer, page("新しい"));
+        t.answer(older, page("古い"));
+        assert_eq!(t.rows(), ["新しい"]);
+    }
+
+    #[test]
+    fn a_receipt_after_the_turns_end_does_not_start_it_again() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("x");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.complete", json!({"status": "complete"}));
+        let rows = t.rows();
+        t.answer(id, receipt("started"));
+        assert!(!t.app.chat.live.as_ref().unwrap().running);
+        assert_eq!(t.rows(), rows, "the stored rows have it already");
+    }
+
+    #[test]
+    fn a_prompt_given_no_answer_is_unconfirmed_not_refused() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("once");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        t.answer(id, Reply::Failed(UNANSWERED.into()));
+        assert_eq!((t.app.chat.notice.as_deref(), t.typed().as_str()), (Some(UNCONFIRMED), "once"));
+        t.call("session.resume");
+    }
+
+    #[test]
+    fn a_page_asked_for_before_the_end_leaves_the_streamed_reply() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "返信"}));
+        t.drain();
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (early, _) = t.call("session.transcript");
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        let (late, _) = t.call("session.transcript");
+        let page = |entries: Vec<Entry>| {
+            Reply::Transcript(Box::new(Page { session_id: "s".into(), rows: entries.len(), entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() }))
+        };
+        let user = Entry { key: 1, role: Role::User, text: "q".into(), work: None };
+        t.answer(early, page(vec![user.clone()]));
+        assert!(t.app.has_tail(), "read before the end");
+        t.answer(late, page(vec![user.clone()]));
+        assert!(t.app.has_tail(), "the reply is not in it yet");
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (next, _) = t.call("session.transcript");
+        t.answer(next, page(vec![user, Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None }]));
+        assert!(!t.app.has_tail());
+    }
+
+    #[test]
+    fn steering_one_conversation_does_not_unlock_another() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.type_text("a");
+        let _ = t.app.update(Msg::Submit);
+        let (first, _) = t.call("session.steer");
+        let _ = t.app.select("t".into());
+        let (attach, _) = t.call("session.resume");
+        let mut other = snapshot("t", "sub2");
+        other["running"] = json!(true);
+        t.answer(attach, Reply::Value(other));
+        t.type_text("b");
+        let _ = t.app.update(Msg::Submit);
+        t.call("session.steer");
+        t.answer(first, Reply::Value(json!({"status": "queued"})));
+        t.drain();
+        let _ = t.app.update(Msg::Submit);
+        assert!(t.drain().is_empty(), "t's own steering is still on its way");
+    }
+
+    #[test]
+    fn choosing_a_conversation_again_retries_a_subscription_that_failed() {
+        let mut t = Bench::new();
+        let _ = t.app.select("s".into());
+        let (attach, _) = t.call("session.resume");
+        t.app.thread.as_mut().unwrap().loaded = true;
+        let _ = t.app.select("s".into());
+        assert!(t.drain().iter().all(|c| c.1 != "session.resume"), "not while one is on its way");
+        t.answer(attach, Reply::Failed(UNANSWERED.into()));
+        t.type_text("下書き");
+        let _ = t.app.select("s".into());
+        t.call("session.resume");
+        assert_eq!(t.typed(), "下書き");
+    }
+
+    #[test]
+    fn drafts_stay_with_their_conversation_and_old_subscriptions_end() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("下書き");
+        let _ = t.app.select("t".into());
+        let calls = t.drain();
+        assert!(calls.iter().any(|c| c.1 == "session.detach" && c.2["subscription_id"] == "sub"), "{calls:?}");
+        assert_eq!(t.typed(), "");
+        let resume = calls.iter().find(|c| c.1 == "session.resume").unwrap().0;
+        let _ = t.app.select("s".into());
+        assert_eq!(t.typed(), "下書き");
+        // The attach of the conversation left since is dropped at once.
+        t.drain();
+        t.answer(resume, Reply::Value(snapshot("t", "late")));
+        let (_, params) = t.call("session.detach");
+        assert_eq!(params["subscription_id"], "late");
+        assert!(t.app.chat.live.is_none());
+    }
+
+    #[test]
+    fn the_editor_keeps_its_place_whatever_is_around_it() {
+        let mut t = Bench::new();
+        t.open();
+        // Moved, it would be a new widget without its focus, and the keyboard would go.
+        let places = |t: &Bench| t.app.composer_view().as_widget().children().len();
+        assert_eq!(places(&t), 3);
+        t.app.chat.notice = Some("次のターンに予約しました".into());
+        assert_eq!(places(&t), 3);
+        t.event(1, "message.start", json!({}));
+        t.type_text("x");
+        assert_eq!(places(&t), 3);
+    }
+
+    #[test]
+    fn a_running_conversation_left_keeps_its_reply() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "前半"}));
+        let _ = t.app.select("t".into());
+        assert!(t.drain().iter().all(|c| c.1 != "session.detach"), "still subscribed");
+        t.event(3, "message.delta", json!({"text": "後半"}));
+        let _ = t.app.select("s".into());
+        assert_eq!(t.app.chat.live.as_ref().unwrap().stream, "前半後半");
+        assert!(t.drain().iter().all(|c| c.1 != "session.resume" || c.2["session_id"] != "s"), "not attached again");
+        // Left again, its turn ends: the subscription goes.
+        let _ = t.app.select("t".into());
+        t.drain();
+        t.event(4, "message.complete", json!({"status": "complete"}));
+        let (_, params) = t.call("session.detach");
+        assert_eq!(params["session_id"], "s");
+    }
+
+    #[test]
+    fn a_parked_conversation_keeps_where_its_turn_began() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.chat.stream_after = 7;
+        t.event(1, "message.start", json!({}));
+        t.app.chat.stream_after = 7;
+        let _ = t.app.select("t".into());
+        t.app.chat.stream_after = 0;
+        let _ = t.app.select("s".into());
+        assert_eq!(t.app.chat.stream_after, 7);
+    }
+
+    #[test]
+    fn a_new_conversation_opens_attached() {
+        let mut t = Bench::new();
+        let _ = t.app.update(Msg::NewChat);
+        let (id, params) = t.call("session.create");
+        assert_eq!(params["source"], "gui");
+        t.answer(id, Reply::Value(snapshot("s", "sub")));
+        assert_eq!(t.app.selected.as_deref(), Some("s"));
+        assert_eq!(t.app.sessions.first().map(|r| r.id.as_str()), Some("s"));
+        assert!(t.app.chat.live.is_some() && !t.app.opening);
+        t.type_text("はじめまして");
+        let _ = t.app.update(Msg::Submit);
+        assert_eq!(t.call("prompt.submit").1["session_id"], "s");
+    }
+}

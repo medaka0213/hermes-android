@@ -15,8 +15,12 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc as cmd;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
+use crate::live::GatewayEvent;
 use crate::net::{self, Auth, Cookies, Endpoint, Refusal};
 use crate::transcript::{self, Page, SessionRow};
+
+/// Why a call failed that was given no answer: it may still have been carried out.
+pub const UNANSWERED: &str = "Gateway が時間内に応答しませんでした";
 
 /// A call the Gateway has not answered by then fails, though the socket stays open.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -25,6 +29,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 pub enum Decode {
     Sessions,
     Transcript,
+    /// The result as it came (a snapshot, a receipt, a status).
+    Value,
 }
 
 #[derive(Debug)]
@@ -33,6 +39,14 @@ pub struct Command {
     method: &'static str,
     params: Value,
     decode: Decode,
+}
+
+impl Command {
+    /// What was asked. For tests of a front end (see [`Handle::detached`]).
+    #[doc(hidden)]
+    pub fn call(&self) -> (u64, &'static str, &Value) {
+        (self.id, self.method, &self.params)
+    }
 }
 
 /// A call sent and not yet answered.
@@ -77,6 +91,7 @@ impl Handle {
 pub enum Reply<M = ()> {
     Sessions(Vec<SessionRow>),
     Transcript(Box<Page<M>>),
+    Value(Value),
     Failed(String),
 }
 
@@ -85,6 +100,8 @@ pub enum Event<M = ()> {
     /// With the session cookies to connect with next time (none for a token).
     Connected { handle: Handle, cookies: Option<Cookies> },
     Reply { id: u64, reply: Reply<M>, received: Instant, decoded: Instant },
+    /// Something that happened on the Gateway: the turn of an attached conversation, or the list.
+    Notify(Box<GatewayEvent>),
     /// `sign_in`: the server wants a password again, so the saved session is of no more use.
     Disconnected { reason: String, sign_in: bool },
 }
@@ -140,11 +157,13 @@ where
             frame = stream.next() => match frame {
                 Some(Ok(Ws::Text(text))) => {
                     let received = Instant::now();
-                    if let Some((id, reply)) = decode(text.as_str(), &mut pending, parse) {
-                        let decoded = Instant::now();
-                        if out.send(Event::Reply { id, reply, received, decoded }).await.is_err() {
-                            return;
-                        }
+                    let event = match decode(text.as_str(), &mut pending, parse) {
+                        Some(Decoded::Reply(id, reply)) => Event::Reply { id, reply, received, decoded: Instant::now() },
+                        Some(Decoded::Notify(event)) => Event::Notify(event),
+                        None => continue,
+                    };
+                    if out.send(event).await.is_err() {
+                        return;
                     }
                 }
                 Some(Ok(Ws::Close(_))) | None => break "Gateway が接続を閉じました",
@@ -160,7 +179,7 @@ where
                 // Its reply, if it comes later, no longer matches a pending call and is dropped.
                 for id in expire(&mut pending, tokio::time::Instant::now()) {
                     let at = Instant::now();
-                    let reply = Reply::Failed("Gateway が時間内に応答しませんでした".into());
+                    let reply = Reply::Failed(UNANSWERED.into());
                     if out.send(Event::Reply { id, reply, received: at, decoded: at }).await.is_err() {
                         return;
                     }
@@ -171,11 +190,19 @@ where
     let _ = out.send(Event::disconnected(reason)).await;
 }
 
-/// A reply to one of our calls, decoded. Gateway events are not used by this read-only client.
-fn decode<M>(text: &str, pending: &mut HashMap<u64, Pending>, parse: fn(&str) -> M) -> Option<(u64, Reply<M>)> {
+enum Decoded<M> {
+    Reply(u64, Reply<M>),
+    Notify(Box<GatewayEvent>),
+}
+
+/// A reply to one of our calls, or an event, decoded.
+fn decode<M>(text: &str, pending: &mut HashMap<u64, Pending>, parse: fn(&str) -> M) -> Option<Decoded<M>> {
     let packet: Value = serde_json::from_str(text).ok()?;
-    if packet.get("method").is_some() {
-        return None;
+    if let Some(method) = packet.get("method") {
+        if method != "event" {
+            return None;
+        }
+        return GatewayEvent::from_params(packet.get("params")?).map(|e| Decoded::Notify(Box::new(e)));
     }
     let id = match packet.get("id")? {
         Value::String(s) => s.parse().ok()?,
@@ -185,12 +212,13 @@ fn decode<M>(text: &str, pending: &mut HashMap<u64, Pending>, parse: fn(&str) ->
     let kind = pending.remove(&id)?.decode;
     if let Some(error) = packet.get("error") {
         let message = error.get("message").and_then(Value::as_str).unwrap_or("Gateway がエラーを返しました");
-        return Some((id, Reply::Failed(message.to_string())));
+        return Some(Decoded::Reply(id, Reply::Failed(message.to_string())));
     }
     let Some(result) = packet.get("result") else {
-        return Some((id, Reply::Failed("Gateway の応答に結果がありません".into())));
+        return Some(Decoded::Reply(id, Reply::Failed("Gateway の応答に結果がありません".into())));
     };
     let reply = match kind {
+        Decode::Value => Reply::Value(result.clone()),
         Decode::Sessions => match transcript::sessions(result) {
             Some(rows) => Reply::Sessions(rows),
             None => Reply::Failed("会話一覧の形式を読み取れませんでした".into()),
@@ -200,7 +228,7 @@ fn decode<M>(text: &str, pending: &mut HashMap<u64, Pending>, parse: fn(&str) ->
             None => Reply::Failed("履歴の形式を読み取れませんでした".into()),
         },
     };
-    Some((id, reply))
+    Some(Decoded::Reply(id, reply))
 }
 
 #[cfg(test)]
@@ -208,6 +236,13 @@ mod tests {
     use super::*;
 
     fn no_markdown(_: &str) {}
+
+    fn reply_of(decoded: Option<Decoded<()>>) -> Option<(u64, Reply<()>)> {
+        match decoded {
+            Some(Decoded::Reply(id, reply)) => Some((id, reply)),
+            _ => None,
+        }
+    }
 
     fn pending(calls: &[(u64, Decode, u64)]) -> (HashMap<u64, Pending>, tokio::time::Instant) {
         let start = tokio::time::Instant::now();
@@ -219,17 +254,22 @@ mod tests {
     }
 
     #[test]
-    fn replies_are_matched_to_calls_and_events_are_ignored() {
-        let (mut pending, _) = pending(&[(1, Decode::Sessions, 20), (2, Decode::Transcript, 20), (3, Decode::Sessions, 20)]);
+    fn replies_are_matched_to_calls_and_events_are_passed_on() {
+        let (mut pending, _) = pending(&[(1, Decode::Sessions, 20), (2, Decode::Transcript, 20), (3, Decode::Sessions, 20), (4, Decode::Value, 20)]);
         assert!(decode(r#"{"method":"event","params":{}}"#, &mut pending, no_markdown).is_none());
-        let (id, reply) = decode(r#"{"id":"1","result":{"sessions":[{"id":"a"}]}}"#, &mut pending, no_markdown).unwrap();
+        let event = decode(r#"{"method":"event","params":{"type":"message.delta","session_id":"s","seq":3,"payload":{"text":"a"}}}"#, &mut pending, no_markdown);
+        assert!(matches!(event, Some(Decoded::Notify(e)) if e.kind == "message.delta" && e.seq == Some(3)));
+        assert!(decode(r#"{"method":"approval","id":"x","params":{}}"#, &mut pending, no_markdown).is_none());
+        let (id, reply) = reply_of(decode(r#"{"id":"1","result":{"sessions":[{"id":"a"}]}}"#, &mut pending, no_markdown)).unwrap();
         assert_eq!(id, 1);
         assert!(matches!(reply, Reply::Sessions(rows) if rows.len() == 1));
-        let (_, reply) = decode(r#"{"id":"2","error":{"message":"not_found"}}"#, &mut pending, no_markdown).unwrap();
+        let (_, reply) = reply_of(decode(r#"{"id":"2","error":{"message":"not_found"}}"#, &mut pending, no_markdown)).unwrap();
         assert!(matches!(reply, Reply::Failed(m) if m == "not_found"));
         assert!(decode(r#"{"id":"2","result":{}}"#, &mut pending, no_markdown).is_none(), "already answered");
-        let (_, reply) = decode(r#"{"id":"3","result":null}"#, &mut pending, no_markdown).unwrap();
+        let (_, reply) = reply_of(decode(r#"{"id":"3","result":null}"#, &mut pending, no_markdown)).unwrap();
         assert!(matches!(reply, Reply::Failed(_)), "a null list is not an empty one");
+        let (_, reply) = reply_of(decode(r#"{"id":"4","result":{"status":"queued"}}"#, &mut pending, no_markdown)).unwrap();
+        assert!(matches!(reply, Reply::Value(v) if v["status"] == "queued"));
     }
 
     #[test]

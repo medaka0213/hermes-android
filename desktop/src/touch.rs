@@ -179,9 +179,10 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
     }
 }
 
-/// `content` (Markdown), which also gets a finger landing and lifting on it as a mouse button
-/// going down and up, so a tap on a link follows it. Only the messages of that come out: the
-/// touch itself is not taken, and still scrolls what is around it.
+/// `content` (Markdown, or a text editor), which also gets a finger landing on it and lifting as
+/// a mouse button going down and up, so a tap on a link follows it and a tap on an editor
+/// focuses it. Only the messages of that come out: the touch itself is not taken, and still
+/// scrolls what is around it.
 pub fn tap_as_click<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Renderer + 'a>(
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
 ) -> Element<'a, Message, Theme, Renderer> {
@@ -190,6 +191,19 @@ pub fn tap_as_click<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Render
 
 struct TapAsClick<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
+}
+
+/// Where a press at `at` lands in `bounds`, or nowhere. The cursor that comes with a batch of
+/// events is where the batch ended, so a finger that came down just inside and has slid less than
+/// a tap allows still pressed inside. (The touch's own position would not do: unlike the cursor,
+/// it is not moved by the scrolling around the widget.)
+fn pressed_at(bounds: Rectangle, at: Point) -> Option<Point> {
+    let near = at.x >= bounds.x - SLOP && at.x <= bounds.x + bounds.width + SLOP && at.y >= bounds.y - SLOP && at.y <= bounds.y + bounds.height + SLOP;
+    near.then(|| {
+        let x = at.x.clamp(bounds.x, bounds.x + (bounds.width - 1.0).max(0.0));
+        let y = at.y.clamp(bounds.y, bounds.y + (bounds.height - 1.0).max(0.0));
+        Point::new(x, y)
+    })
 }
 
 /// The mouse event a touch event stands for.
@@ -265,6 +279,13 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
             return;
         }
         let Some(click) = click_of(event) else { return };
+        // A press elsewhere would take the focus from a field, and hide the keyboard under it;
+        // a release is passed wherever it is, to end what a press began.
+        let mut cursor = cursor;
+        if matches!(click, Event::Mouse(mouse::Event::ButtonPressed(_))) {
+            let Some(at) = cursor.position().and_then(|at| pressed_at(layout.bounds(), at)) else { return };
+            cursor = mouse::Cursor::Available(at);
+        }
         let mut messages = Vec::new();
         let mut local = Shell::new(&mut messages);
         self.content.as_widget_mut().update(&mut tree.children[0], &click, layout, cursor, renderer, clipboard, &mut local, viewport);
@@ -465,4 +486,13 @@ mod tests {
         assert_eq!(decide(Lock::Idle, &press, None, Some(Point::ORIGIN)), (Lock::Idle, Pass::Nothing));
         assert_eq!(decide(Lock::Idle, &moved(50.0, 0.0), None, Some(Point::new(50.0, 0.0))), (Lock::Idle, Pass::Nothing));
     }
+
+    #[test]
+    fn a_press_just_past_the_edge_by_the_batch_s_end_is_still_a_press_inside() {
+        let field = Rectangle { x: 10.0, y: 10.0, width: 100.0, height: 40.0 };
+        assert_eq!(pressed_at(field, Point::new(50.0, 30.0)), Some(Point::new(50.0, 30.0)));
+        assert_eq!(pressed_at(field, Point::new(50.0, 52.0)), Some(Point::new(50.0, 49.0)));
+        assert_eq!(pressed_at(field, Point::new(50.0, 80.0)), None);
+    }
+
 }

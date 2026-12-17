@@ -2,14 +2,14 @@
 
 [![Android CI](https://github.com/medaka0213/hermes-android/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/medaka0213/hermes-android/actions/workflows/android.yml) · [APK とデスクトップ版を入手](https://github.com/medaka0213/hermes-android/releases) · [足りない機能と今後の順番](docs/rust-migration.md)
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) の非公式クライアント **Hermes Lite** です。Rust で書いた 1 つの画面（[iced](https://github.com/iced-rs/iced)）が、Android（9 以上、64 ビット ARM）と Windows・Linux で動きます。Hermes Gateway に直接つなぎ、会話一覧と会話履歴を表示します。Chrome、WebView、PC 側の中継は使いません。
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) の非公式クライアント **Hermes Lite** です。Rust で書いた 1 つの画面（[iced](https://github.com/iced-rs/iced)）が、Android（9 以上、64 ビット ARM）と Windows・Linux で動きます。Hermes Gateway に直接つなぎ、会話一覧と会話履歴の表示、送信と返信のストリーミングができます。Chrome、WebView、PC 側の中継は使いません。
 
-> **v0.6.0-trial から Rust 版だけになりました。** Java 版（パッケージ `io.github.medaka0213.hermes.trial`、v0.5.0-trial まで）はリポジトリから削除し、更新を終えました。Rust 版は別のアプリ（`io.github.medaka0213.hermes.lite`）として入るので、Java 版が上書きされることはありません。Rust 版はまだ読み取り専用です。送信や通知が要る間は Java 版を残し、不要になったらアンインストールしてください。
+> **v0.6.0-trial から Rust 版だけになりました。** Java 版（パッケージ `io.github.medaka0213.hermes.trial`、v0.5.0-trial まで）はリポジトリから削除し、更新を終えました。Rust 版は別のアプリ（`io.github.medaka0213.hermes.lite`）として入るので、Java 版が上書きされることはありません。Rust 版にはまだ通知などがありません。要る間は Java 版を残し、不要になったらアンインストールしてください。
 
 ## できること・まだできないこと
 
-- **できる**: Webapp のパスワードでのサインイン（ログイン状態を端末に保存し、次の起動は入力なし）、ログアウトと保存した接続先の削除、保存済みの会話の一覧、会話履歴の表示（Markdown・表・コード・ツール呼び出しの折りたたみ）、リンクをブラウザで開く、狭い画面では一覧と会話を 1 画面ずつ・広い画面では 2 ペイン、指でのスクロールと慣性、日本語入力、メッセージの長押しで本文をコピー
-- **まだできない**: **送信・停止**（読み取り専用）、通知、追加質問・承認、実行中の会話の表示、画像、テーマの切り替え
+- **できる**: Webapp のパスワードでのサインイン（ログイン状態を端末に保存し、次の起動は入力なし）、ログアウトと保存した接続先の削除、実行中と保存済みの会話の一覧、新しい会話、会話履歴の表示（Markdown・表・コード・ツール呼び出しの折りたたみ）、送信と返信のストリーミング、停止、実行中の方針変更（steer）と次のターンの予約、下書きの保持、切断時の自動再接続、リンクをブラウザで開く、狭い画面では一覧と会話を 1 画面ずつ・広い画面では 2 ペイン、指でのスクロールと慣性、日本語入力、メッセージの長押しで本文をコピー
+- **まだできない**: 通知、追加質問・承認への回答、画像、テーマの切り替え
 
 足りない機能の一覧と、入れていく順番は [docs/rust-migration.md](docs/rust-migration.md) にあります。Java 版の機能をすべて Rust 版に置き換える作業は [#34](https://github.com/medaka0213/hermes-android/issues/34) で進めます。
 
@@ -18,7 +18,8 @@
 1. [Releases](https://github.com/medaka0213/hermes-android/releases) から `hermes-lite-X.Y.Z-trial.apk` をダウンロードしてインストールします。Android 9 以上の 64 ビット ARM（arm64-v8a）端末が対象です。チェックサムは同じリリースの `SHA256SUMS` で確認できます。
 2. 起動するとサインイン画面です。**サーバーの URL**（例：`https://hermes.example.com`。ホスト名だけでも HTTPS になります）、Webapp の **ユーザー名** と **パスワード** を入力して **サインイン** を押します（キーボードの「完了」でも同じです）。パスワードは保存しません。サインインの状態（接続先・ユーザー名・セッションの Cookie）は、Android Keystore の鍵で暗号化してアプリの中に保存するので、次の起動では入力なしでつながります。サーバー側で期限が切れたら、もう一度パスワードを入力します。
 3. 会話一覧から会話を選びます。縦持ちでは会話の左上の「‹ 一覧」か戻るキーで一覧へ戻ります。メッセージを約 0.5 秒押し続けると本文をコピーします。返信の中のリンクはタップするとブラウザで開きます。
-4. 一覧の上の **ログアウト** でサインインを終わります（サーバー側のセッションも取り消し、接続先とユーザー名は残します）。サインイン画面の **保存した接続先を削除** で、接続先とユーザー名も消します。共有の端末ではログアウトしてください。
+4. 会話の下の欄に入力して **送信** します。改行はそのまま送れます（PC では Enter が送信、Shift+Enter が改行）。返信中は欄が空なら **停止**、入力すると **方針変更**（実行中の返信に伝える）と **予約**（次のターンに送る）が出ます。一覧の上の **＋ 新しい会話** で会話を作ります。送信できたか確認できないまま切断したときは、入力欄に文章が残るだけで自動では再送しません。
+5. 一覧の上の **ログアウト** でサインインを終わります（サーバー側のセッションも取り消し、接続先とユーザー名は残します）。サインイン画面の **保存した接続先を削除** で、接続先とユーザー名も消します。共有の端末ではログアウトしてください。
 
 画面と操作の詳細は [desktop/android/README.md](desktop/android/README.md) にあります。
 
@@ -40,7 +41,7 @@
 - `hermes-gateway-v1`（`/api/ws`）に対応した Gateway が必要です。サインインには `/auth/password-login`、`/api/webapp/socket-ticket`、`/api/ws` を同じ接続先で使います。
 - [公式の設定手順](https://hermesagent.com/docs/user-guide/features/webapp-auth) に従って、信頼できる LAN / VPN 内で HTTPS とパスワード認証（`basic`）を使ってください。パスワード認証だけの Webapp を直接インターネットに公開しないでください。SSO 専用、トークン専用、認証プロキシによる別サイトへの転送には対応していません。
 - HTTP は同じ PC（`127.0.0.1` など）の Gateway にだけ使えます。
-- 一覧に出るのは保存済みの会話（`session.list` の `scope: stored`）です。会話を開くと最新のページから読み、上へスクロールすると古いページを読みます。
+- 一覧には実行中（`scope: live`）と保存済み（`scope: stored`）の会話をそれぞれ最大 80 件、新しい順に出します。会話を開くと最新のページから読み、上へスクロールすると古いページを読みます。開いた会話は `session.resume` で購読し、返信を受信した部分から表示します。
 
 ## GitHub Releases から自動更新する（Obtainium）
 

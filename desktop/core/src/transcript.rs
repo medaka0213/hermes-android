@@ -118,6 +118,10 @@ pub struct SessionRow {
     pub title: String,
     pub preview: String,
     pub messages: u64,
+    /// A turn is running, or waits for the reader.
+    pub running: bool,
+    /// Seconds since 1970 of the last activity; 0 when the row has none.
+    pub last_active: f64,
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -331,6 +335,8 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
                 title: text(row, "title"),
                 preview: text(row, "preview"),
                 messages: row.get("message_count").and_then(Value::as_u64).unwrap_or(0),
+                running: row.get("running").and_then(Value::as_bool).unwrap_or(false),
+                last_active: ["last_active_at", "started_at"].iter().find_map(|k| row.get(k).and_then(Value::as_f64)).unwrap_or(0.0),
                 id,
             })
         })
@@ -431,7 +437,8 @@ mod tests {
     #[test]
     fn sessions_without_an_id_are_dropped() {
         let rows = sessions(&json!({"sessions": [{"id": "a", "title": "t", "message_count": 3}, {"title": "no id"}]}));
-        assert_eq!(rows, Some(vec![SessionRow { id: "a".into(), title: "t".into(), preview: String::new(), messages: 3 }]));
+        let expected = SessionRow { id: "a".into(), title: "t".into(), preview: String::new(), messages: 3, running: false, last_active: 0.0 };
+        assert_eq!(rows, Some(vec![expected]));
     }
 
     fn invocation(id: &str, name: &str, args: &str) -> Value {

@@ -24,12 +24,15 @@ use iced::{Element, Fill, Font, Length, Padding, Point, Size, Subscription, Task
 use serde_json::json;
 
 use hermes_core::cache::{HistoryCache, Thread};
+use hermes_core::live::Change;
 use hermes_core::net::{self, Auth, Cookies, Endpoint};
 use hermes_core::session::{SavedLogin, Vault};
 use hermes_core::transcript::{self, Entry, Role, SessionRow, Work};
 
 use crate::link::{self as gateway, Decode, Event, Handle, Markdown, Page, Reply};
 use crate::metrics::{Open, Record, Recorder};
+
+mod chat;
 
 type MarkdownCache = hermes_core::cache::MarkdownCache<Markdown>;
 
@@ -57,6 +60,8 @@ const FLING_STOP_SPEED: f32 = 40.0;
 const LONG_PRESS: Duration = Duration::from_millis(500);
 /// Room kept between a field being typed in and the edge of what is in view.
 const REVEAL_MARGIN: f32 = 8.0;
+/// Scrolled this far up from the newest row, the reader is reading, not following.
+const HOLD: f32 = 40.0;
 
 #[derive(Debug, Clone)]
 pub struct Bench {
@@ -197,12 +202,25 @@ enum Fetch {
 
 /// Why a call was made, so its reply lands in the right place.
 enum Call {
-    Sessions,
+    /// The running conversations; the saved ones are asked for next.
+    LiveSessions,
+    /// The saved conversations, to go after these running ones.
+    Sessions(Vec<SessionRow>),
     /// The newest page of `session` for the selection numbered `visit`; `carry` is work from newer
     /// tool-only pages already read.
-    Latest { session: String, visit: u64, skips: u32, carry: Work, fetch: Fetch },
+    /// `settles`: the turn that had ended when the page was asked for, so it can hold its reply.
+    Latest { session: String, visit: u64, skips: u32, carry: Work, fetch: Fetch, settles: Option<u64>, read: u64 },
     /// An older page for the rows shown as of `epoch`.
     Older { session: String, epoch: u64, skips: u32, carry: Work },
+    /// `session.resume` for the selection numbered `visit`.
+    Attach { session: String, visit: u64 },
+    Create { visit: u64 },
+    Submit { session: String, text: String, queued: bool },
+    Steer { session: String, text: String },
+    /// `turn`: the one it was asked to stop.
+    Interrupt { session: String, turn: u64 },
+    /// Nothing to do with the reply.
+    Ignore,
 }
 
 struct BenchRun {
@@ -243,6 +261,8 @@ pub struct App {
     calls: HashMap<u64, Call>,
     sessions: Vec<SessionRow>,
     list_error: Option<String>,
+    /// The list was asked for again while it was being read.
+    list_stale: bool,
     selected: Option<String>,
     thread: Option<Thread>,
     opening: bool,
@@ -284,6 +304,15 @@ pub struct App {
     /// The list's viewport and content sizes when it last reported, to tell a move by the reader
     /// from one that only follows a new size.
     list_sizes: Option<(Size, Size)>,
+    /// The attached conversation and the composer.
+    chat: chat::Chat,
+    /// Reconnects tried since the last connection, which sets how long the next one waits.
+    retries: u32,
+    /// A try to reconnect is waiting its turn.
+    retry_pending: Option<u64>,
+    /// Newest pages asked for, and the newest of those whose rows are shown.
+    reads: u64,
+    applied_read: u64,
 }
 
 /// Where the list's scroller is, and the sizes that bound it.
@@ -331,6 +360,17 @@ pub enum Msg {
     ToggleWork(i64),
     Frame,
     OpenLink(String),
+    Compose(iced::widget::text_editor::Action),
+    /// The composer's main button: send, or steer the running turn.
+    Submit,
+    /// Sends what is in the composer as the next turn.
+    Queue,
+    Stop,
+    NewChat,
+    StreamMeasured(Size),
+    AutoReconnect(u64),
+    /// Whether the keyboard is composing text.
+    Composing(bool),
     BenchNext,
     BenchTimeout(u64),
 }
@@ -360,6 +400,10 @@ fn platform_event(event: iced::Event, status: iced::event::Status, window: windo
             Some(Msg::Back)
         }
         iced::Event::Touch(event) => Some(Msg::Touch(event)),
+        iced::Event::InputMethod(event) => Some(Msg::Composing(matches!(
+            event,
+            iced::advanced::input_method::Event::Preedit(text, _) if !text.is_empty()
+        ))),
         _ => None,
     }
 }
@@ -412,18 +456,25 @@ impl App {
             insets_until: None,
             list_offset: 0.0,
             list_sizes: None,
+            chat: chat::Chat::default(),
+            retries: 0,
+            retry_pending: None,
+            reads: 0,
+            applied_read: 0,
+            list_stale: false,
             opts,
         };
         app.watch_insets();
         app.login = app.opts.vault.as_ref().and_then(|v| v.load()).and_then(|data| SavedLogin::from_bytes(&data));
+        let mut task = Task::none();
         if app.opts.token_file.is_some() {
-            if app.opts.url.is_some() {
-                app.connect_with_token();
+            if app.opts.url.is_some() && app.connect_with_token() {
+                task = app.retry_later();
             }
         } else {
             app.resume_saved_login();
         }
-        (app, Task::none())
+        (app, task)
     }
 
     /// At start: connects with the saved session, unless the command line names another server or
@@ -535,6 +586,7 @@ impl App {
     }
 
     fn forget_conversations(&mut self) {
+        self.chat = chat::Chat::default();
         self.pane = Pane::List;
         self.sessions.clear();
         self.list_error = None;
@@ -553,19 +605,20 @@ impl App {
         self.last_record = None;
     }
 
-    fn connect_with_token(&mut self) {
+    /// `true` when it did not connect for a reason that may pass.
+    fn connect_with_token(&mut self) -> bool {
         let endpoint = match Endpoint::parse(&self.url_input) {
             Ok(e) => e,
             Err(reason) => {
                 self.phase = Phase::Offline(reason);
-                return;
+                return false;
             }
         };
         if !endpoint.is_loopback() {
             self.phase = Phase::Offline(net::TOKEN_LOOPBACK_ONLY.into());
-            return;
+            return false;
         }
-        let Some(path) = self.opts.token_file.clone() else { return };
+        let Some(path) = self.opts.token_file.clone() else { return false };
         // Read at each connect: a rotated token is picked up, and it is not held between connections.
         match std::fs::read_to_string(&path) {
             Ok(token) if !token.trim().is_empty() => {
@@ -574,8 +627,12 @@ impl App {
                 self.typed_password = false;
                 self.connect(endpoint, Auth::Token(token.trim().to_string()), context);
             }
-            _ => self.phase = Phase::Offline("トークンファイルを読めませんでした".into()),
+            _ => {
+                self.phase = Phase::Offline("トークンファイルを読めませんでした".into());
+                return true;
+            }
         }
+        false
     }
 
     pub fn subscription(&self) -> Subscription<Msg> {
@@ -784,23 +841,59 @@ impl App {
     }
 
     fn read_list(&mut self) {
-        // One list read at a time: a click while one is on its way adds nothing.
-        if self.calls.values().any(|c| matches!(c, Call::Sessions)) {
+        // One list read at a time: asked for again while one is on its way, it is read once more.
+        if self.calls.values().any(|c| matches!(c, Call::LiveSessions | Call::Sessions(_))) {
+            self.list_stale = true;
             return;
         }
+        self.list_stale = false;
         self.list_error = None;
-        // `scope` defaults to the conversations running now; the saved ones are what a reader opens.
-        self.call("session.list", json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::Sessions);
+        // Running conversations are not among the saved ones until they end: both are read.
+        self.call("session.list", json!({"scope": "live", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::LiveSessions);
+    }
+
+    /// The running and the saved conversations as one list, the most recently active first.
+    fn show_list(&mut self, running: Vec<SessionRow>, saved: Vec<SessionRow>) {
+        let mut rows = running;
+        for row in saved {
+            match rows.iter_mut().find(|r| r.id == row.id) {
+                None => rows.push(row),
+                // It ended between the two reads: the later news wins; level, the running
+                // list's.
+                Some(known) if row.last_active > known.last_active => *known = row,
+                Some(_) => {}
+            }
+        }
+        rows.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+        // A conversation just made is not listed until its first prompt: it stays on top while it
+        // is open, or while what was typed in it is not sent.
+        let unlisted: Vec<SessionRow> = self
+            .sessions
+            .iter()
+            .filter(|s| !rows.iter().any(|r| r.id == s.id))
+            .filter(|s| self.selected.as_deref() == Some(&s.id) || (s.messages == 0 && self.chat.has_draft(&s.id)))
+            .cloned()
+            .collect();
+        rows.splice(0..0, unlisted);
+        self.sessions = rows;
+        if let Some(thread) = &mut self.thread {
+            if let Some(row) = self.sessions.iter().find(|s| s.id == thread.session_id && !s.title.is_empty()) {
+                thread.title = row.title.clone();
+            }
+        }
     }
 
     /// Reads the newest page of `session` for the current selection.
     fn read_latest(&mut self, session: &str, fetch: Fetch) -> bool {
+        self.reads += 1;
         let call = Call::Latest {
             session: session.to_string(),
             visit: self.open_seq,
             skips: transcript::TOOL_ONLY_SKIPS,
             carry: Work::default(),
             fetch,
+            settles: self.chat.ended_turn(),
+            read: self.reads,
         };
         self.read_page(session, None, call)
     }
@@ -892,14 +985,23 @@ impl App {
                 }
                 self.connect_account(endpoint, user.clone(), Auth::Password { user, password });
             }
-            Msg::Reconnect => {
-                if self.opts.token_file.is_some() {
-                    self.connect_with_token();
-                } else if !self.resume_login() {
-                    self.connection = None;
-                    self.phase = Phase::SignIn(None);
+            Msg::Reconnect => return self.reconnect(),
+            Msg::AutoReconnect(generation) => {
+                // A timer of an earlier connection says nothing about the one waiting now.
+                if self.retry_pending == Some(generation) {
+                    self.retry_pending = None;
+                }
+                if generation == self.generation && matches!(self.phase, Phase::Offline(_)) {
+                    return self.reconnect();
                 }
             }
+            Msg::Compose(action) => self.chat.composer.perform(action),
+            Msg::Composing(composing) => self.chat.composing = composing,
+            Msg::Submit => self.submit_primary(),
+            Msg::Queue => self.submit(true),
+            Msg::Stop => self.stop_turn(),
+            Msg::NewChat => return self.new_chat(),
+            Msg::StreamMeasured(size) => return self.stream_measured(size.height),
             Msg::SignOut => return self.sign_out(),
             Msg::SignedOut(result) => {
                 if let (Err(reason), Phase::SignIn(None)) = (result, &self.phase) {
@@ -983,6 +1085,7 @@ impl App {
                     self.keep_login(login);
                 }
                 self.typed_password = false;
+                self.retries = 0;
                 self.gateway = Some(handle);
                 self.phase = Phase::Online;
                 self.read_list();
@@ -995,14 +1098,17 @@ impl App {
                         self.open_error = None;
                     }
                     self.read_latest(&id, if loaded { Fetch::Refresh } else { Fetch::Open });
+                    self.attach(&id);
                 }
             }
+            Event::Notify(event) => return self.on_notify(&event),
             Event::Disconnected { reason, sign_in } => {
                 self.recorder.note(&format!("disconnected reason={reason}"));
                 self.gateway = None;
                 self.calls.clear();
                 self.opening = false;
                 self.older_pending = false;
+                self.chat_disconnected();
                 if sign_in && self.account.is_some() {
                     // A refused password leaves the saved session of another sign-in alone.
                     if !self.typed_password {
@@ -1015,6 +1121,7 @@ impl App {
                     self.phase = Phase::SignIn(Some(reason));
                 } else {
                     self.phase = Phase::Offline(reason);
+                    return Task::batch([self.bench_fail(), self.retry_later()]);
                 }
                 return self.bench_fail();
             }
@@ -1028,9 +1135,16 @@ impl App {
 
     fn on_reply(&mut self, purpose: Call, reply: Reply, received: Instant, decoded: Instant) -> Task<Msg> {
         match (purpose, reply) {
-            (Call::Sessions, Reply::Sessions(rows)) => {
+            (Call::LiveSessions, Reply::Sessions(rows)) => {
+                let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true});
+                self.call("session.list", params, Decode::Sessions, Call::Sessions(rows));
+            }
+            (Call::Sessions(running), Reply::Sessions(rows)) => {
                 let first = self.sessions.is_empty();
-                self.sessions = rows;
+                self.show_list(running, rows);
+                if self.list_stale {
+                    self.read_list();
+                }
                 if first && !self.startup_reported {
                     self.list_pending_draw = true;
                 }
@@ -1039,16 +1153,32 @@ impl App {
                     return Task::perform(tokio::time::sleep(Duration::from_millis(500)), |_| Msg::BenchNext);
                 }
             }
-            (Call::Sessions, Reply::Failed(reason)) => self.list_error = Some(reason),
+            (Call::LiveSessions | Call::Sessions(_), Reply::Failed(reason)) => {
+                // Not asked again by itself: it would fail as fast as it was answered.
+                self.list_stale = false;
+                self.list_error = Some(reason);
+            }
+            (Call::Attach { session, visit }, reply) => return self.on_attached(session, visit, reply),
+            (Call::Create { visit }, reply) => return self.on_created(visit, reply),
+            (Call::Submit { session, text, queued }, reply) => return self.on_submitted(session, text, queued, reply),
+            (Call::Steer { session, text }, reply) => self.on_steered(&session, &text, reply),
+            (Call::Interrupt { session, turn }, reply) => self.on_interrupted(&session, turn, reply),
             // Replies for a conversation left since, or for rows replaced since, change nothing: not
             // what is shown, not the loading state, not the timing.
             (Call::Latest { visit, .. }, _) if visit != self.open_seq => {}
+            // Asked for before rows already shown: it holds less than they do. A read after a
+            // reset dropped here is asked for again by the earlier-messages control.
+            (Call::Latest { read, fetch, .. }, _) if read < self.applied_read => {
+                if fetch == Fetch::Reset {
+                    self.older_pending = false;
+                }
+            }
             (Call::Older { epoch, .. }, _) if epoch != self.thread_epoch => {}
             (Call::Latest { session, fetch, .. }, Reply::Transcript(page)) if page.session_id != session => {
                 return self.open_failed(fetch, "別の会話の履歴が届きました".into());
             }
             (Call::Older { session, .. }, Reply::Transcript(page)) if page.session_id != session => self.older_pending = false,
-            (Call::Latest { session, visit, skips, mut carry, fetch }, Reply::Transcript(page)) => {
+            (Call::Latest { session, visit, skips, mut carry, fetch, settles, read }, Reply::Transcript(page)) => {
                 if let Some(open) = self.timing.as_mut().filter(|_| fetch == Fetch::Open) {
                     open.pages += 1;
                     open.rows += page.rows;
@@ -1058,20 +1188,29 @@ impl App {
                 if page.entries.is_empty() && skips > 0 && page.next_cursor.is_some() {
                     carry.prepend(page.trailing.clone());
                     let cursor = page.next_cursor.clone();
-                    let call = Call::Latest { session: session.clone(), visit, skips: skips - 1, carry, fetch };
+                    let call = Call::Latest { session: session.clone(), visit, skips: skips - 1, carry, fetch, settles, read };
                     self.read_page(&session, cursor.as_deref(), call);
                     return Task::none();
                 }
+                self.applied_read = read;
                 let Page { entries, trailing, next_cursor, markdown, .. } = *page;
                 let entries = with_trailing(entries, trailing, carry);
+                // A reader scrolled up stays on the row being read while what is below changes.
+                let held = (fetch == Fetch::Refresh && self.window.from_bottom > HOLD).then(|| self.below_height());
+                // The stored rows carry the finished reply now.
+                // Only for that turn: a later one may have ended since, with a reply not in this page.
+                if settles.is_some() && settles == self.chat.ended_turn() && self.chat.holds_reply(&entries) {
+                    self.chat.drop_finished_stream();
+                }
                 if fetch == Fetch::Refresh && self.thread.as_ref().is_some_and(|t| t.entries.last() == entries.last()) {
-                    return Task::none();
+                    return self.hold_position(held);
                 }
                 if let Some(open) = self.timing.as_mut().filter(|_| fetch == Fetch::Open) {
                     open.received = Some(received);
                     open.decoded = Some(decoded);
                 }
-                return self.show_latest(session, entries, markdown, next_cursor, fetch);
+                let shown = self.show_latest(session, entries, markdown, next_cursor, fetch);
+                return Task::batch([shown, self.hold_position(held)]);
             }
             (Call::Latest { fetch, .. }, Reply::Failed(reason)) => return self.open_failed(fetch, reason),
             (Call::Older { session, skips, mut carry, .. }, Reply::Transcript(page)) => {
@@ -1122,9 +1261,17 @@ impl App {
         // Shown, or on its way: nothing to do. A first read that failed is tried again.
         let settled = self.thread.as_ref().is_some_and(|t| t.loaded) || self.opening;
         if self.selected.as_deref() == Some(&id) && self.thread.is_some() && settled {
+            // The rows are there but the subscription failed or timed out: it is asked for
+            // again, with the rows and the draft as they are.
+            let attaching = self.calls.values().any(|c| matches!(c, Call::Attach { visit, .. } if *visit == self.open_seq));
+            if self.chat.live.is_none() && !attaching && self.gateway.is_some() {
+                self.chat.notice = None;
+                self.attach(&id);
+            }
             // Back in front of a narrow window, its scroller is a new one: put it where it was.
             return self.restore(returning.then_some(Scroller::Thread));
         }
+        self.leave_conversation();
         if let Some(previous) = self.thread.take() {
             self.history.put(previous);
         }
@@ -1160,6 +1307,7 @@ impl App {
                 self.open_error = Some("Gateway に接続していません".into());
             }
         }
+        self.enter_conversation(&id);
         let mut tasks = vec![snap];
         if let Some(bench) = &mut self.bench {
             bench.seq += 1;
@@ -1217,7 +1365,28 @@ impl App {
             }
         }
         self.fill_screen();
-        if merged { Task::none() } else { operation::snap_to(scroller_id(), scrollable::RelativeOffset::START) }
+        let reading_above = fetch == Fetch::Refresh && self.window.from_bottom > HOLD;
+        if merged || reading_above { Task::none() } else { operation::snap_to(scroller_id(), scrollable::RelativeOffset::START) }
+    }
+
+    /// The height of the rows and of what is below them, measured or estimated.
+    fn below_height(&self) -> f32 {
+        let width = self.window.width;
+        let rows = self.thread.as_ref().map_or(0.0, |t| {
+            t.entries.iter().map(|e| t.heights.get(&e.key).copied().unwrap_or_else(|| estimate(e, width))).sum()
+        });
+        rows + self.tail_height()
+    }
+
+    /// The list is anchored to its bottom: moved by as much as what is below `held` grew or shrank,
+    /// the row being read stays where it is.
+    fn hold_position(&mut self, held: Option<f32>) -> Task<Msg> {
+        let Some(before) = held else { return Task::none() };
+        let moved = self.below_height() - before;
+        if moved.abs() < 0.5 {
+            return Task::none();
+        }
+        operation::scroll_by(scroller_id(), scrollable::AbsoluteOffset { x: 0.0, y: moved })
     }
 
     /// A newest page that is mostly tool output can leave the screen half empty, and an unscrolled list
@@ -1374,10 +1543,15 @@ impl App {
         self.select(id)
     }
 
+    /// What of the rows is in view: the streamed reply and the queued prompts are below them.
+    fn rows_window(&self) -> ViewWindow {
+        ViewWindow { from_bottom: (self.window.from_bottom - self.tail_height()).max(0.0), ..self.window }
+    }
+
     /// Parses Markdown for the rows about to be built, so `view` only reads the cache.
     fn prepare_markdown(&mut self) {
         let Some(thread) = &self.thread else { return };
-        let (first, end, _, _) = visible_range(thread, &self.window);
+        let (first, end, _, _) = visible_range(thread, &self.rows_window());
         let wanted: Vec<(i64, String)> = thread.entries[first..end]
             .iter()
             .filter(|e| e.is_markdown())
@@ -1507,14 +1681,19 @@ impl App {
         if let Some(error) = &self.save_error {
             top = top.push(text(error.as_str()).size(11).style(text::danger));
         }
+        if self.gateway.is_some() {
+            top = top.push(self.action(text("＋ 新しい会話").size(13), Msg::NewChat, [5, 10]));
+        }
         let mut list = Column::new().spacing(2);
         let padding = self.target([6, 10], [12, 12]);
         for session in &self.sessions {
             let selected = self.selected.as_deref() == Some(session.id.as_str());
             let title = if session.title.is_empty() { session.preview.as_str() } else { session.title.as_str() };
+            let title = if title.is_empty() { "新しい会話" } else { title };
+            let detail = if session.running { format!("実行中 · {} 件", session.messages) } else { format!("{} 件", session.messages) };
             let label = column![
                 text(transcript::truncate(title, 120)).size(14),
-                text(format!("{} 件", session.messages)).size(11).style(text::secondary),
+                text(detail).size(11).style(text::secondary),
             ]
             .spacing(2);
             list = list.push(self.tappable(label, Msg::Select(session.id.clone()), selected, Fill, padding));
@@ -1554,7 +1733,7 @@ impl App {
         let Some(thread) = &self.thread else {
             return container(text("左の一覧から会話を選んでください").style(text::secondary)).center(Fill).into();
         };
-        let name = if thread.title.is_empty() { thread.session_id.as_str() } else { thread.title.as_str() };
+        let name = if thread.title.is_empty() { chat::UNTITLED } else { thread.title.as_str() };
         let title = text(transcript::truncate(name, 160)).size(16);
         // A narrow window shows one pane: the way back to the list is on screen too.
         let header: Element<'_, Msg> = if self.narrow() {
@@ -1569,14 +1748,14 @@ impl App {
             title.into()
         };
         let header = container(header).padding(if self.narrow() { [2, 4] } else { [10, 16] }).width(Fill);
-        column![header, self.thread_body(thread)].width(Fill).into()
+        column![header, self.thread_body(thread), self.composer_view()].width(Fill).into()
     }
 
     fn thread_body<'a>(&'a self, thread: &'a Thread) -> Element<'a, Msg> {
         if let Some(error) = &self.open_error {
             return container(text(error.as_str()).style(text::danger)).center(Fill).into();
         }
-        if thread.entries.is_empty() {
+        if thread.entries.is_empty() && !self.has_tail() {
             // Only tool traces so far: what was said is further back, behind the cursor.
             let body: Element<'_, Msg> = if self.opening || self.older_pending {
                 text("読み込み中…").style(text::secondary).into()
@@ -1592,11 +1771,13 @@ impl App {
                 .align_x(iced::Alignment::Center)
                 .into()
             } else {
-                text("表示できるメッセージがありません").style(text::secondary).into()
+                let fresh = self.chat.live.is_some() && thread.entries.is_empty();
+                let note = if fresh { "最初のメッセージを送ってください" } else { "表示できるメッセージがありません" };
+                text(note).style(text::secondary).into()
             };
             return container(body).center(Fill).into();
         }
-        let (first, end, above, below) = visible_range(thread, &self.window);
+        let (first, end, above, below) = visible_range(thread, &self.rows_window());
         let mut items = Column::new().width(Fill);
         if thread.has_older() {
             let label = text(if self.older_pending { "読み込み中…" } else { "以前のメッセージを表示" }).size(13);
@@ -1618,6 +1799,9 @@ impl App {
             );
         }
         items = items.push(space::vertical().height(below));
+        if let Some(tail) = self.tail_view() {
+            items = items.push(tail);
+        }
         scrollable(items).id(scroller_id()).anchor_bottom().on_scroll(Msg::Scrolled).height(Fill).width(Fill).into()
     }
 
@@ -1635,17 +1819,7 @@ impl App {
                 }
                 if !entry.text.is_empty() {
                     let content: Element<'a, Msg> = match self.md.get(session, entry.key) {
-                        Some(items) => {
-                            let settings = markdown::Settings::with_text_size(15, &self.theme());
-                            if self.opts.touch {
-                                // A link is followed on a tap only: not by a drag that starts on it.
-                                let md = markdown::view_with(items, settings, &crate::touch::Viewer)
-                                    .map(|url| Msg::Tap(Box::new(Msg::OpenLink(url))));
-                                crate::touch::tap_as_click(md)
-                            } else {
-                                markdown::view(items, settings).map(Msg::OpenLink)
-                            }
-                        }
+                        Some(items) => self.markdown_view(items),
                         None => text(entry.text.as_str()).size(15).into(),
                     };
                     parts = parts.push(content);
@@ -1661,6 +1835,19 @@ impl App {
             crate::touch::on_hold(row, Msg::Hold(Box::new(Msg::CopyEntry(entry.key))))
         } else {
             row.into()
+        }
+    }
+
+    /// A reply body, with links that open in the browser.
+    fn markdown_view<'a>(&'a self, items: &'a [markdown::Item]) -> Element<'a, Msg> {
+        let settings = markdown::Settings::with_text_size(15, &self.theme());
+        if self.opts.touch {
+            // A link is followed on a tap only: not by a drag that starts on it.
+            let md = markdown::view_with(items, settings, &crate::touch::Viewer)
+                .map(|url| Msg::Tap(Box::new(Msg::OpenLink(url))));
+            crate::touch::tap_as_click(md)
+        } else {
+            markdown::view(items, settings).map(Msg::OpenLink)
         }
     }
 
@@ -1905,7 +2092,7 @@ mod tests {
     }
 
     fn latest(app: &App, fetch: Fetch) -> Call {
-        Call::Latest { session: "s".into(), visit: app.open_seq, skips: 0, carry: Work::default(), fetch }
+        Call::Latest { session: "s".into(), visit: app.open_seq, skips: 0, carry: Work::default(), fetch, settles: app.chat.ended_turn(), read: app.reads }
     }
 
     #[test]
@@ -2017,7 +2204,7 @@ mod tests {
         let mut app = showing(1..=3, None);
         let ep = || Endpoint::parse("http://127.0.0.1:9321").unwrap();
         let token = || Auth::Token("t".into());
-        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 3 });
+        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 3, running: false, last_active: 0.0 });
         app.connect(ep(), token(), "a".into());
         assert!(app.thread.is_none() && app.sessions.is_empty());
         app.thread = Some(Thread { session_id: "s".into(), loaded: true, ..Thread::default() });
@@ -2125,6 +2312,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnect_by_hand_that_fails_is_still_tried_again() {
+        let (mut app, _) = started_with(&saved_login(), Options::default());
+        disconnect(&mut app, false);
+        let first = app.generation;
+        assert_eq!(app.retry_pending, Some(first));
+        let _ = app.update(Msg::Reconnect);
+        disconnect(&mut app, false);
+        let second = app.generation;
+        assert_eq!(app.retry_pending, Some(second), "the earlier timer no longer counts");
+        let _ = app.update(Msg::AutoReconnect(first));
+        assert_eq!((app.retry_pending, app.generation), (Some(second), second));
+        let _ = app.update(Msg::AutoReconnect(second));
+        assert!(app.retry_pending.is_none() && app.generation > second);
+    }
+
+    #[test]
     fn a_lost_connection_keeps_the_session_and_reconnects_with_it() {
         let (mut app, vault) = started_with(&saved_login(), Options::default());
         disconnect(&mut app, false);
@@ -2155,7 +2358,7 @@ mod tests {
     #[test]
     fn signing_out_ends_the_session_and_forgetting_removes_the_account() {
         let (mut app, vault) = started_with(&saved_login(), Options::default());
-        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 1 });
+        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 1, running: false, last_active: 0.0 });
         let _ = app.update(Msg::SignOut);
         assert_eq!(app.phase, Phase::SignIn(None));
         assert!(app.sessions.is_empty() && app.connection.is_none() && app.account.is_none());
@@ -2246,6 +2449,24 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_read_overtaken_by_a_newer_one_can_be_asked_again() {
+        let mut app = showing(1..=10, Some("older"));
+        let (handle, _sent) = Handle::detached();
+        app.gateway = Some(handle);
+        app.calls.insert(100, Call::Older { session: "s".into(), epoch: app.thread_epoch, skips: 0, carry: Work::default() });
+        let mut reset = page("s", Vec::new(), None);
+        reset.reset = true;
+        reply(&mut app, 100, Reply::Transcript(reset));
+        let id = *app.calls.keys().next().unwrap();
+        // A newer read of the newest page is applied first: the reset's page is then stale.
+        app.applied_read = app.reads + 1;
+        reply(&mut app, id, Reply::Transcript(page("s", rows(5..=10), Some("stale"))));
+        assert!(!app.older_pending);
+        let _ = app.update(Msg::LoadOlder);
+        assert!(app.calls.values().any(|c| matches!(c, Call::Latest { fetch: Fetch::Reset, .. })));
+    }
+
+    #[test]
     fn a_list_that_failed_can_be_read_again_while_connected() {
         let (mut app, _) = App::new(Options::default(), Instant::now());
         let (handle, _sent) = Handle::detached();
@@ -2258,8 +2479,19 @@ mod tests {
         assert_eq!(app.calls.len(), 1, "one list read at a time");
         assert!(app.list_error.is_none());
         let id = *app.calls.keys().next().unwrap();
-        reply(&mut app, id, Reply::Sessions(vec![SessionRow { id: "s".into(), title: "t".into(), preview: String::new(), messages: 1 }]));
-        assert_eq!(app.sessions.len(), 1);
+        reply(&mut app, id, Reply::Sessions(vec![list_row("s", 1.0)]));
+        // The saved ones are asked for after the running ones, and merged.
+        let id = *app.calls.keys().next().unwrap();
+        reply(&mut app, id, Reply::Sessions(vec![list_row("s", 1.0), list_row("t", 2.0)]));
+        assert_eq!(app.sessions.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["t", "s"], "newest first, once each");
+    }
+
+    #[test]
+    fn a_conversation_listed_twice_keeps_the_later_news() {
+        let (mut app, _) = App::new(Options::default(), Instant::now());
+        let running = SessionRow { running: true, ..list_row("s", 100.0) };
+        app.show_list(vec![running], vec![list_row("s", 300.0), list_row("t", 200.0)]);
+        assert_eq!(app.sessions.iter().map(|r| (r.id.as_str(), r.running)).collect::<Vec<_>>(), vec![("s", false), ("t", false)]);
     }
 
     #[test]
@@ -2274,10 +2506,16 @@ mod tests {
         assert!(app.open_error.is_some() && !app.opening);
         let _ = app.select("s".into());
         assert!(app.open_error.is_none() && app.opening);
-        assert!(matches!(app.calls.values().next(), Some(Call::Latest { fetch: Fetch::Open, .. })));
+        assert!(app.calls.values().any(|c| matches!(c, Call::Latest { fetch: Fetch::Open, .. })));
+        assert!(app.calls.values().any(|c| matches!(c, Call::Attach { .. })), "and it is subscribed to");
         // While that read is on its way, choosing it again sends nothing more.
+        let calls = app.calls.len();
         let _ = app.select("s".into());
-        assert_eq!(app.calls.len(), 1);
+        assert_eq!(app.calls.len(), calls);
+    }
+
+    fn list_row(id: &str, last_active: f64) -> SessionRow {
+        SessionRow { id: id.into(), title: "t".into(), preview: String::new(), messages: 1, running: false, last_active }
     }
 
     /// The one call waiting for a reply, with the tool-only pages it may still pass over.

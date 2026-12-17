@@ -4,7 +4,7 @@ Rust 版クライアント（[`desktop/`](../README.md)）の画面を、その�
 UI は PC 版と同じ iced のコード（`hermes-desktop`）で、この crate は GameActivity の入口（`android_main`）と、Android でしか要らないもの（フォント、画面の余白、クリップボード、リンクを開く、サインインの保存、引数の読み方）だけを持ちます。Java 側は `apk/` の `HermesActivity`（GameActivity を継承し、余白の通知、クリップボード、リンク、Android Keystore だけを受け持つ）です。
 
 - パッケージ名は `io.github.medaka0213.hermes.lite`。Java 版（`io.github.medaka0213.hermes.trial`）とは別のアプリなので、並べて入れられます
-- 読み取り専用です（会話一覧と履歴の表示）。送信・承認・通知はありません。Java 版との差は [docs/rust-migration.md](../../docs/rust-migration.md) にまとめています
+- 会話一覧と履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約ができます。承認への回答と通知はまだありません。Java 版との差は [docs/rust-migration.md](../../docs/rust-migration.md) にまとめています
 - 対応 ABI は arm64-v8a のみです
 - 配布版は `vX.Y.Z-trial` タグで CI が作ります（[README の「配布」](../../README.md#配布)）。`apk/build.gradle` の `versionName` をタグに合わせます
 
@@ -45,6 +45,7 @@ adb shell am start -n io.github.medaka0213.hermes.lite/.HermesActivity
 - サインイン画面は、キーボードで狭くなる（横持ちなど）とスクロールし、入力中の欄をキーボードの上に出します
 - メッセージを長押し（約 0.5 秒、指を 10 dp 以上動かさない）すると本文をクリップボードにコピーします。長押しのあとに指を離してもタップにはなりません
 - 返信の中の `http` / `https` / `mailto` のリンクは、タップ（指を 10 dp 以上動かさない）するとほかのアプリで開きます
+- 入力欄は改行できます（キーボードの Enter は改行、送るのは **送信** ボタン）。キーボードが出ている間も、欄と返信はキーボードの上に出ます。下書きは会話ごとにメモリに持ち、端末には保存しません
 - サインインの状態は `files/login` に、Android Keystore の AES-GCM の鍵で暗号化して保存します（`android:allowBackup="false"`）。パスワードは保存しません。ログアウトするとセッションの Cookie を消し、「保存した接続先を削除」でファイルごと消します
 
 ## Android で足りないもの（winit 0.30 / iced 0.14 の制約）
