@@ -178,6 +178,9 @@ pub struct Watcher {
     /// Conversations whose unseen events are being read.
     catching: HashSet<String>,
     titles: HashMap<String, String>,
+    /// The newest turn end alerted from a subscription on this connection, as (epoch, sequence):
+    /// a replay that answers later must not put an older one in its notification's place.
+    told: HashMap<String, (String, i64)>,
     listing: bool,
     /// Asked to compare again while comparing.
     again: bool,
@@ -219,6 +222,7 @@ impl Watcher {
     pub fn connected(&mut self) -> Vec<Step> {
         self.attached.clear();
         self.catching.clear();
+        self.told.clear();
         self.listing = false;
         self.again = false;
         self.reconcile()
@@ -392,9 +396,10 @@ impl Watcher {
         // A question it asks now is newer than anything that was missed, and keeps its alert.
         if self.attached.contains_key(&row.id) && known.as_ref().is_some_and(|k| k.asking.is_some()) {
         } else if missing {
-            // The events are gone: the list's own words are all there is.
+            // The events are gone: the list's own words are all there is, and they are not newer
+            // than an end already heard.
             let grew = known.as_ref().is_none_or(|k| row.messages > k.messages);
-            if grew && !row.last_reply.is_empty() {
+            if grew && !row.last_reply.is_empty() && !self.told.contains_key(&row.id) {
                 let stamp = format!("count:{}", row.messages);
                 steps.extend(self.alert(&row.id, stamp, Kind::Reply, plain(&row.last_reply)));
             }
@@ -402,7 +407,8 @@ impl Watcher {
             let after = if seen.0 == epoch { seen.1 } else { 0 };
             let frames = result.get("events").and_then(Value::as_array).into_iter().flatten();
             let missed = frames.filter_map(GatewayEvent::from_params).filter(|e| e.seq.is_some_and(|s| s > after));
-            match last_news(missed) {
+            let newer = self.told.get(&row.id).filter(|told| told.0 == epoch).map_or(i64::MIN, |told| told.1);
+            match last_news(missed).filter(|end| end.seq.unwrap_or_default() > newer) {
                 Some(end) if end.kind == "error" => steps.extend(self.broke(&row.id, &end)),
                 Some(end) => steps.extend(self.ended(&row.id, &end, "")),
                 None => {}
@@ -503,7 +509,10 @@ impl Watcher {
             "message.complete" => {
                 let streamed = std::mem::take(&mut sub.streamed);
                 if !(std::mem::take(&mut sub.erred) && news(event) == Some(Kind::Failed)) {
-                    steps.extend(self.ended(&id, event, &streamed));
+                    if let Some(step) = self.ended(&id, event, &streamed) {
+                        self.told_of(&id, event);
+                        steps.push(step);
+                    }
                 }
                 steps.extend(self.detach(&id));
                 self.dirty = true;
@@ -511,7 +520,10 @@ impl Watcher {
             // A turn that failed without a completion, or before it.
             "error" => {
                 sub.erred = true;
-                steps.extend(self.broke(&id, event));
+                if let Some(step) = self.broke(&id, event) {
+                    self.told_of(&id, event);
+                    steps.push(step);
+                }
                 self.dirty = true;
             }
             "approval.request" | "clarify.request" => {
@@ -532,6 +544,10 @@ impl Watcher {
             _ => {}
         }
         steps
+    }
+
+    fn told_of(&mut self, session: &str, event: &GatewayEvent) {
+        self.told.insert(session.to_string(), (event.replay_epoch.clone(), event.seq.unwrap_or_default()));
     }
 
     /// The alert for a turn's end; a turn the reader stopped says nothing.
@@ -991,6 +1007,19 @@ mod tests {
         let events = vec![frame(2, "message.complete", json!({"status": "complete", "admission_id": "old"})), frame(6, "message.complete", done), frame(8, "message.complete", stopped)];
         let told = alerts(&watcher.reply(called[0].2.clone(), since(events)));
         assert_eq!((told.len(), told[0].body.as_str()), (1, "できました"));
+    }
+
+    #[test]
+    fn a_late_replay_does_not_take_a_newer_alerts_place() {
+        let (mut watcher, _) = following(json!([]));
+        watcher.connected();
+        let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
+        let called = calls(&steps);
+        watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
+        let newer = event(9, "message.complete", "s", json!({"status": "complete", "admission_id": "new", "text": "新しい返信"}));
+        assert_eq!(alerts(&watcher.event(&newer)).len(), 1);
+        let older = frame(6, "message.complete", json!({"status": "complete", "admission_id": "old", "text": "前の返信"}));
+        assert!(alerts(&watcher.reply(called[0].2.clone(), since(vec![older]))).is_empty());
     }
 
     #[test]
