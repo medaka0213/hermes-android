@@ -117,7 +117,7 @@ impl App {
         // answered to its conversation; the lists and pages of the profile left are not used.
         let old = self.profiles.chosen.clone();
         for call in self.calls.values_mut() {
-            if let Call::Attach { .. } = call {
+            if matches!(call, Call::Attach { .. } | Call::Create { .. }) {
                 *call = Call::Leaving { profile: old.clone() };
             }
         }
