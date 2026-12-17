@@ -216,7 +216,8 @@ enum Call {
     Create { visit: u64 },
     Submit { session: String, text: String, queued: bool },
     Steer { session: String, text: String },
-    Interrupt { session: String },
+    /// `turn`: the one it was asked to stop.
+    Interrupt { session: String, turn: u64 },
     /// Nothing to do with the reply.
     Ignore,
 }
@@ -858,12 +859,16 @@ impl App {
             }
         }
         rows.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
-        // A conversation just made is not listed until its first prompt: it stays on top.
-        if let Some(open) = self.selected.as_deref().filter(|id| !rows.iter().any(|r| r.id == *id)) {
-            if let Some(known) = self.sessions.iter().find(|s| s.id == open) {
-                rows.insert(0, known.clone());
-            }
-        }
+        // A conversation just made is not listed until its first prompt: it stays on top while it
+        // is open, or while what was typed in it is not sent.
+        let unlisted: Vec<SessionRow> = self
+            .sessions
+            .iter()
+            .filter(|s| !rows.iter().any(|r| r.id == s.id))
+            .filter(|s| self.selected.as_deref() == Some(&s.id) || (s.messages == 0 && self.chat.has_draft(&s.id)))
+            .cloned()
+            .collect();
+        rows.splice(0..0, unlisted);
         self.sessions = rows;
         if let Some(thread) = &mut self.thread {
             if let Some(row) = self.sessions.iter().find(|s| s.id == thread.session_id && !s.title.is_empty()) {
@@ -1150,7 +1155,7 @@ impl App {
             (Call::Create { visit }, reply) => return self.on_created(visit, reply),
             (Call::Submit { session, text, queued }, reply) => return self.on_submitted(session, text, queued, reply),
             (Call::Steer { session, text }, reply) => self.on_steered(&session, &text, reply),
-            (Call::Interrupt { session }, reply) => self.on_interrupted(&session, reply),
+            (Call::Interrupt { session, turn }, reply) => self.on_interrupted(&session, turn, reply),
             // Replies for a conversation left since, or for rows replaced since, change nothing: not
             // what is shown, not the loading state, not the timing.
             (Call::Latest { visit, .. }, _) if visit != self.open_seq => {}
