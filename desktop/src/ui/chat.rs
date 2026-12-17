@@ -91,8 +91,9 @@ impl Chat {
         }
     }
 
-    pub fn stream_done(&self) -> bool {
-        self.stream_done
+    /// The turn whose streamed reply waits for the stored rows, if one does.
+    pub fn ended_turn(&self) -> Option<u64> {
+        self.stream_done.then_some(self.turns)
     }
 
     /// Whether these stored rows hold what the turn that ended said.
@@ -979,6 +980,24 @@ mod tests {
         let _ = t.app.select("t".into());
         t.app.show_list(Vec::new(), Vec::new());
         assert!(t.app.sessions.iter().any(|s| s.id == "new"));
+    }
+
+    #[test]
+    fn an_earlier_turns_page_leaves_the_next_streamed_reply() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "一"}));
+        t.drain();
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        let (first, _) = t.call("session.transcript");
+        t.event(4, "message.start", json!({}));
+        t.event(5, "message.delta", json!({"text": "二"}));
+        t.event(6, "message.complete", json!({"status": "complete"}));
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "一".into(), work: None }];
+        let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(first, Reply::Transcript(Box::new(page)));
+        assert!(t.app.has_tail(), "the second reply is not in it");
     }
 
     #[test]

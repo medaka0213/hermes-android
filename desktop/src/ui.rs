@@ -208,7 +208,8 @@ enum Call {
     Sessions(Vec<SessionRow>),
     /// The newest page of `session` for the selection numbered `visit`; `carry` is work from newer
     /// tool-only pages already read.
-    Latest { session: String, visit: u64, skips: u32, carry: Work, fetch: Fetch, settles: bool },
+    /// `settles`: the turn that had ended when the page was asked for, so it can hold its reply.
+    Latest { session: String, visit: u64, skips: u32, carry: Work, fetch: Fetch, settles: Option<u64> },
     /// An older page for the rows shown as of `epoch`.
     Older { session: String, epoch: u64, skips: u32, carry: Work },
     /// `session.resume` for the selection numbered `visit`.
@@ -885,8 +886,7 @@ impl App {
             skips: transcript::TOOL_ONLY_SKIPS,
             carry: Work::default(),
             fetch,
-            // Asked for once the turn had ended, so it can hold the reply.
-            settles: self.chat.stream_done(),
+            settles: self.chat.ended_turn(),
         };
         self.read_page(session, None, call)
     }
@@ -1183,7 +1183,8 @@ impl App {
                 // A reader scrolled up stays on the row being read while what is below changes.
                 let held = (fetch == Fetch::Refresh && self.window.from_bottom > HOLD).then(|| self.below_height());
                 // The stored rows carry the finished reply now.
-                if settles && self.chat.holds_reply(&entries) {
+                // Only for that turn: a later one may have ended since, with a reply not in this page.
+                if settles.is_some() && settles == self.chat.ended_turn() && self.chat.holds_reply(&entries) {
                     self.chat.drop_finished_stream();
                 }
                 if fetch == Fetch::Refresh && self.thread.as_ref().is_some_and(|t| t.entries.last() == entries.last()) {
@@ -2076,7 +2077,7 @@ mod tests {
     }
 
     fn latest(app: &App, fetch: Fetch) -> Call {
-        Call::Latest { session: "s".into(), visit: app.open_seq, skips: 0, carry: Work::default(), fetch, settles: app.chat.stream_done() }
+        Call::Latest { session: "s".into(), visit: app.open_seq, skips: 0, carry: Work::default(), fetch, settles: app.chat.ended_turn() }
     }
 
     #[test]
