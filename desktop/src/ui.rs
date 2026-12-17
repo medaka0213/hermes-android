@@ -1533,10 +1533,15 @@ impl App {
         self.select(id)
     }
 
+    /// What of the rows is in view: the streamed reply and the queued prompts are below them.
+    fn rows_window(&self) -> ViewWindow {
+        ViewWindow { from_bottom: (self.window.from_bottom - self.tail_height()).max(0.0), ..self.window }
+    }
+
     /// Parses Markdown for the rows about to be built, so `view` only reads the cache.
     fn prepare_markdown(&mut self) {
         let Some(thread) = &self.thread else { return };
-        let (first, end, _, _) = visible_range(thread, &self.window);
+        let (first, end, _, _) = visible_range(thread, &self.rows_window());
         let wanted: Vec<(i64, String)> = thread.entries[first..end]
             .iter()
             .filter(|e| e.is_markdown())
@@ -1762,9 +1767,7 @@ impl App {
             };
             return container(body).center(Fill).into();
         }
-        // The streamed reply and the queued prompts are below the rows.
-        let window = ViewWindow { from_bottom: (self.window.from_bottom - self.tail_height()).max(0.0), ..self.window };
-        let (first, end, above, below) = visible_range(thread, &window);
+        let (first, end, above, below) = visible_range(thread, &self.rows_window());
         let mut items = Column::new().width(Fill);
         if thread.has_older() {
             let label = text(if self.older_pending { "読み込み中…" } else { "以前のメッセージを表示" }).size(13);
