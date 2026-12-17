@@ -140,6 +140,8 @@ pub struct Insets {
 /// slide in after the touch that brings them.
 const INSETS_SETTLE: Duration = Duration::from_millis(1200);
 const INSETS_POLL: Duration = Duration::from_millis(150);
+/// How often a desktop that does not announce its theme changes is asked for it again.
+const NIGHT_POLL: Duration = Duration::from_secs(5);
 
 /// Which of the two fills a narrow window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -463,6 +465,9 @@ pub enum Msg {
     Settings(settings::SettingsMsg),
     /// The system went dark or light.
     SystemTheme(iced::theme::Mode),
+    /// Time to ask the desktop whether it is dark, and the answer.
+    Night,
+    NightRead(bool),
     /// The notification settings.
     Notify(notices::NoticeMsg),
     /// A notification of this conversation was tapped.
@@ -812,6 +817,10 @@ impl App {
         }
         if self.opts.night.is_none() {
             subs.push(iced::system::theme_changes().map(Msg::SystemTheme));
+        }
+        // A desktop whose changes the window does not hear (Linux, see main.rs) is asked again.
+        if self.opts.night.is_some() && !self.opts.touch {
+            subs.push(iced::time::every(NIGHT_POLL).map(|_| Msg::Night));
         }
         Subscription::batch(subs)
     }
@@ -1222,6 +1231,13 @@ impl App {
             Msg::Notify(msg) => self.notice_update(msg),
             Msg::Settings(msg) => return self.settings_update(msg),
             Msg::SystemTheme(mode) => self.system_theme(mode),
+            // Read off the interface's thread: asking the desktop may take a moment.
+            Msg::Night => {
+                if let Some(night) = self.opts.night {
+                    return Task::perform(async move { night() }, Msg::NightRead);
+                }
+            }
+            Msg::NightRead(dark) => self.system_theme(if dark { iced::theme::Mode::Dark } else { iced::theme::Mode::Light }),
             Msg::OpenConversation(session) => return self.open_conversation(session),
             Msg::Shared(said) => return self.receive_shared(said),
             Msg::DropShared => self.shared = None,
