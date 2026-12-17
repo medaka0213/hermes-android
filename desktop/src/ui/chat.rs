@@ -106,8 +106,9 @@ impl Chat {
         self.parked.get(session)
     }
 
-    pub fn stream_done(&self) -> bool {
-        self.stream_done
+    /// The turn whose streamed reply waits for the stored rows, if one does.
+    pub fn ended_turn(&self) -> Option<u64> {
+        self.stream_done.then_some(self.turns)
     }
 
     /// Whether these stored rows hold what the turn that ended said.
@@ -335,18 +336,29 @@ impl App {
                     self.detach(&live);
                     return Task::none();
                 }
+                // A reply that ended and still waits for the stored rows, with a turn queued after
+                // it: carried over, it goes on waiting.
+                let mut ended = None;
                 if let Some(earlier) = self.chat.live.take() {
                     if earlier.subscription_id != live.subscription_id {
                         self.detach(&earlier);
                     }
+                    ended = (self.chat.stream_done && !earlier.stream.is_empty()).then(|| earlier.stream.clone());
                     live.keep_turn(earlier);
                 }
+                let waits = ended.is_some_and(|ended| live.stream == ended);
                 self.chat.stream = markdown::Content::parse(&live.stream);
-                self.chat.stream_done = false;
-                self.chat.stream_after = last_stored(&self.thread);
+                self.chat.stream_done = waits;
+                if !waits {
+                    self.chat.stream_after = last_stored(&self.thread);
+                }
                 self.chat.stopping = false;
                 self.chat.follow(live, self.generation);
                 self.follow_question();
+                // The rows read before this subscription can no longer settle it: read again.
+                if waits {
+                    self.read_latest(&session, Fetch::Refresh);
+                }
             }
             Reply::Failed(reason) if current => {
                 self.chat.notice = Some(format!("会話に接続できないため、送信できません（{reason}）"));
@@ -1231,6 +1243,63 @@ mod tests {
         let _ = t.app.select("t".into());
         t.app.show_list(Vec::new(), Vec::new());
         assert!(t.app.sessions.iter().any(|s| s.id == "new"));
+    }
+
+    #[test]
+    fn an_earlier_turns_page_leaves_the_next_streamed_reply() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "一"}));
+        t.drain();
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        let (first, _) = t.call("session.transcript");
+        t.event(4, "message.start", json!({}));
+        t.event(5, "message.delta", json!({"text": "二"}));
+        t.event(6, "message.complete", json!({"status": "complete"}));
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "一".into(), work: None }];
+        let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(first, Reply::Transcript(Box::new(page)));
+        assert!(t.app.has_tail(), "the second reply is not in it");
+    }
+
+    #[test]
+    fn a_finished_reply_carried_over_a_new_subscription_still_gives_way_to_its_row() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "返信"}));
+        t.app.chat.live.as_mut().unwrap().queued.push(hermes_core::live::Queued { admission_id: "q".into(), text: "次".into() });
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        t.drain();
+        t.app.attach("s");
+        let (attach, _) = t.call("session.resume");
+        let mut again = snapshot("s", "again");
+        again["running"] = json!(true);
+        t.answer(attach, Reply::Value(again));
+        let (read, _) = t.call("session.transcript");
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None }];
+        let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(read, Reply::Transcript(Box::new(page)));
+        assert_eq!(t.app.chat.live.as_ref().unwrap().stream, "");
+    }
+
+    #[test]
+    fn a_page_asked_for_before_one_already_shown_is_dropped() {
+        let mut t = Bench::new();
+        t.open();
+        t.drain();
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (older, _) = t.call("session.transcript");
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (newer, _) = t.call("session.transcript");
+        let page = |text: &str| {
+            let entries = vec![Entry { key: 5, role: Role::Assistant, text: text.into(), work: None }];
+            Reply::Transcript(Box::new(Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() }))
+        };
+        t.answer(newer, page("新しい"));
+        t.answer(older, page("古い"));
+        assert_eq!(t.rows(), ["新しい"]);
     }
 
     #[test]
