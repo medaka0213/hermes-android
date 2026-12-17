@@ -787,7 +787,13 @@ fn pictures(text: &str) -> String {
         out.push_str(before);
         let line = named.lines().next().unwrap_or_default();
         let lower = line.to_ascii_lowercase();
-        let end = [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().filter_map(|kind| lower.find(kind).map(|i| i + kind.len())).min();
+        // The path ends with an image's extension that stands at the end of the line or before a
+        // space: one earlier in a folder or file name is part of the path.
+        let end = [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+            .iter()
+            .flat_map(|kind| lower.match_indices(kind).map(move |(i, _)| i + kind.len()))
+            .filter(|&end| end == line.len() || line[end..].starts_with(char::is_whitespace))
+            .min();
         // The server shortens what a list shows, which can cut a path before its ending.
         let cut = line.ends_with("...") || line.ends_with('…');
         let path = &line["MEDIA:".len()..];
@@ -1360,6 +1366,7 @@ mod tests {
         assert_eq!(plain("[未完"), "[未完");
         assert_eq!(plain("作りました。 MEDIA:C:\\Users\\a\\AppData\\Loc..."), "作りました。 [画像]");
         assert_eq!(plain("できました。  MEDIA:C:\\h\\a b.PNG 次へ"), "できました。  [画像] 次へ");
+        assert_eq!(plain("MEDIA:/home/a.png/private/result.jpg 次へ"), "[画像] 次へ");
         let long = plain(&"あ".repeat(500));
         assert_eq!((long.chars().count(), long.ends_with('…')), (BODY_CHARS, true));
     }
