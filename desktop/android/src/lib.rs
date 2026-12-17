@@ -1,5 +1,5 @@
-//! The Hermes client on Android: a NativeActivity whose `android_main` runs the same iced UI as
-//! the desktop program (issue #29).
+//! The Hermes client on Android: a GameActivity (`HermesActivity` in `apk/`) whose
+//! `android_main` runs the same iced UI as the desktop program (issues #29 and #31).
 //!
 //! Arguments come from `files/args` in the app's own storage, one per line, as the desktop
 //! program takes them on its command line (`--url`, `--token-file`, `--bench` ...). Without it the
@@ -8,10 +8,12 @@
 
 #![cfg(target_os = "android")]
 
+use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -82,26 +84,61 @@ fn options(files: Option<&Path>) -> Options {
     }
     opts.touch = true;
     opts.insets = Some(insets);
+    opts.copy = Some(copy);
     opts
 }
 
-/// What the status bar, the navigation bar and the keyboard cover: the window outside
-/// NativeActivity's content rect, which `adjustResize` also shrinks for the keyboard. winit hands
-/// the app the whole window and does not pass on changes to the rect, so it is read when asked.
+/// Where the system bars, the display cutout and the keyboard cover the window, in pixels: left,
+/// top, right, bottom. Set by `HermesActivity` on Android's main thread.
+static COVERED: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
+
+/// `HermesActivity.onInsets`: called whenever the insets change, before the activity tells the
+/// native side (which the patched winit passes on as a resize, so that the app asks again).
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onInsets(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+) {
+    for (edge, px) in COVERED.iter().zip([left, top, right, bottom]) {
+        edge.store(px, Ordering::Relaxed);
+    }
+}
+
+/// What the status bar, the navigation bar, the cutout and the keyboard cover, in logical
+/// pixels. GameActivity gives the app the whole window and draws nothing there itself.
 fn insets() -> Insets {
     let Some(app) = APP.get() else { return Insets::default() };
-    let Some(window) = app.native_window() else { return Insets::default() };
-    let rect = app.content_rect();
-    if rect.right <= rect.left || rect.bottom <= rect.top {
-        return Insets::default();
-    }
     let scale = app.config().density().map_or(1.0, |dpi| dpi as f32 / 160.0);
-    let logical = |px: i32| px.max(0) as f32 / scale;
-    Insets {
-        top: logical(rect.top),
-        right: logical(window.width() - rect.right),
-        bottom: logical(window.height() - rect.bottom),
-        left: logical(rect.left),
+    let [left, top, right, bottom] = COVERED.each_ref().map(|px| px.load(Ordering::Relaxed).max(0) as f32 / scale);
+    Insets { top, right, bottom, left }
+}
+
+/// Puts `text` on the clipboard, through `HermesActivity.copyText` (window_clipboard has no
+/// Android support).
+fn copy(text: String) {
+    let Some(app) = APP.get() else { return };
+    // SAFETY: the VM pointer is the process's own, valid for as long as it runs.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let activity = app.activity_as_ptr();
+    let copied = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let text = env.new_string(&text)?;
+        // SAFETY: a global reference android-activity holds for as long as `app` lives; it is
+        // only borrowed here, never deleted.
+        let activity = unsafe { jni::objects::JObject::from_raw(env, activity.cast()) };
+        env.call_method(
+            &activity,
+            jni::jni_str!("copyText"),
+            jni::jni_sig!("(Ljava/lang/String;)V"),
+            &[jni::JValue::Object(&text)],
+        )?;
+        Ok(())
+    });
+    if let Err(error) = copied {
+        log::warn!("copy: {error}");
     }
 }
 

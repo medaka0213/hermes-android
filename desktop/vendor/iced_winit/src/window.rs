@@ -97,6 +97,8 @@ where
                 redraw_at: None,
                 preedit: None,
                 ime_state: None,
+                #[cfg(target_os = "android")]
+                touched: false,
             },
         );
 
@@ -193,6 +195,9 @@ where
     pub redraw_at: Option<Instant>,
     preedit: Option<Preedit<P::Renderer>>,
     ime_state: Option<(Rectangle, input_method::Purpose)>,
+    // PATCH (hermes-android): a finger came down since the input method was last asked for.
+    #[cfg(target_os = "android")]
+    pub(crate) touched: bool,
 }
 
 impl<P, C> Window<P, C>
@@ -299,7 +304,14 @@ where
         cursor: Rectangle,
         purpose: input_method::Purpose,
     ) {
-        if self.ime_state.is_none() {
+        // PATCH (hermes-android): a field that still takes text after a touch asks for the
+        // soft keyboard again, which Back may have put away while the field kept its focus.
+        #[cfg(target_os = "android")]
+        let touched = std::mem::take(&mut self.touched);
+        #[cfg(not(target_os = "android"))]
+        let touched = false;
+
+        if self.ime_state.is_none() || touched {
             self.raw.set_ime_allowed(true);
         }
 
@@ -315,6 +327,12 @@ where
     }
 
     fn disable_ime(&mut self) {
+        // PATCH (hermes-android): see `enable_ime`.
+        #[cfg(target_os = "android")]
+        {
+            self.touched = false;
+        }
+
         if self.ime_state.is_some() {
             self.raw.set_ime_allowed(false);
             self.ime_state = None;
