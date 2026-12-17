@@ -135,6 +135,11 @@ impl Chat {
     }
 
     /// What was typed and left behind, by conversation, to carry over what forgets the rest.
+    /// A warning for a conversation, kept until it is chosen again.
+    pub(super) fn keep_note(&mut self, session: &str, note: String) {
+        self.notes.insert(session.to_string(), note);
+    }
+
     pub(super) fn take_unsent(&mut self) -> (HashMap<String, String>, HashMap<String, String>) {
         (std::mem::take(&mut self.drafts), std::mem::take(&mut self.notes))
     }
