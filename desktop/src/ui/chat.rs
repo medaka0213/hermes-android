@@ -1517,6 +1517,17 @@ mod tests {
     }
 
     #[test]
+    fn a_command_cut_off_says_it_is_unconfirmed() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("/review");
+        let _ = t.app.update(Msg::Submit);
+        t.call("slash.exec");
+        let _ = t.app.on_gateway(Event::Disconnected { reason: "reset".into(), sign_in: false });
+        assert_eq!(t.app.chat.notice.as_deref(), Some("結果を確認できませんでした。会話を確かめてください"));
+    }
+
+    #[test]
     fn a_commands_prompt_leaves_the_composers_send_waiting() {
         let mut t = Bench::new();
         t.open();
