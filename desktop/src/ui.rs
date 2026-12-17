@@ -504,9 +504,14 @@ impl App {
 
     /// The session is over (signed out, or refused): its cookies go, the server and user stay.
     fn end_session(&mut self) {
-        if let Some(mut login) = self.login.take() {
-            login.cookies = Cookies::default();
-            self.keep_login(login);
+        let Some(mut login) = self.login.take() else { return };
+        login.cookies = Cookies::default();
+        // The old cookies are removed first, so a write that fails cannot leave them for the next
+        // start.
+        let removed = self.opts.vault.as_ref().map_or(Ok(()), |v| v.clear());
+        self.keep_login(login);
+        if let (Err(error), true) = (removed, self.save_error.is_some()) {
+            self.save_error = Some(format!("{error}。「保存した接続先を削除」でもう一度消してください"));
         }
     }
 
@@ -966,8 +971,10 @@ impl App {
                 }
             }
             Msg::ForgetLogin => {
-                if let Some(vault) = &self.opts.vault {
-                    vault.clear();
+                let removed = self.opts.vault.as_ref().map_or(Ok(()), |v| v.clear());
+                self.save_error = removed.err();
+                if self.save_error.is_some() {
+                    return Task::none();
                 }
                 self.login = None;
                 self.account = None;
@@ -2131,9 +2138,36 @@ mod tests {
             *self.0.lock().unwrap() = Some(data.to_vec());
             Ok(())
         }
-        fn clear(&self) {
+        fn clear(&self) -> Result<(), String> {
             *self.0.lock().unwrap() = None;
+            Ok(())
         }
+    }
+
+    /// Reads and removes, but no longer writes.
+    #[derive(Debug, Default)]
+    struct ReadOnlyVault(MemoryVault);
+
+    impl Vault for ReadOnlyVault {
+        fn load(&self) -> Option<Vec<u8>> {
+            self.0.load()
+        }
+        fn store(&self, _: &[u8]) -> Result<(), String> {
+            Err("full".into())
+        }
+        fn clear(&self) -> Result<(), String> {
+            self.0.clear()
+        }
+    }
+
+    #[test]
+    fn signing_out_leaves_no_cookies_even_when_nothing_can_be_written() {
+        let vault = Arc::new(ReadOnlyVault::default());
+        vault.0.store(&saved_login().to_bytes()).unwrap();
+        let (mut app, _) = App::new(Options { vault: Some(vault.clone()), ..Options::default() }, Instant::now());
+        let _ = app.update(Msg::SignOut);
+        assert_eq!(vault.load(), None);
+        assert_eq!(app.save_error.as_deref(), Some("full"));
     }
 
     const ORIGIN: &str = "http://127.0.0.1:9321";

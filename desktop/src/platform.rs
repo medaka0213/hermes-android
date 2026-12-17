@@ -46,8 +46,8 @@ impl Vault for FileVault {
         fs::rename(&part, &self.path).map_err(failed)
     }
 
-    fn clear(&self) {
-        let _ = fs::remove_file(&self.path);
+    fn clear(&self) -> Result<(), String> {
+        hermes_core::session::remove_file(&self.path)
     }
 }
 
@@ -204,8 +204,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&vault.path).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        vault.clear();
+        vault.clear().unwrap();
         assert_eq!(vault.load(), None);
+        vault.clear().unwrap();
         let _ = fs::remove_dir_all(dir);
     }
 }

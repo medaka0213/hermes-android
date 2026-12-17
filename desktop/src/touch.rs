@@ -255,6 +255,16 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         viewport: &Rectangle,
     ) {
         self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+        if matches!(event, Event::Touch(touch::Event::FingerLost { .. })) {
+            // A cancelled touch ends the press it began without a click: the release goes with
+            // the cursor nowhere, and what it says is dropped.
+            let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+            let mut dropped = Vec::new();
+            let mut local = Shell::new(&mut dropped);
+            let nowhere = mouse::Cursor::Unavailable;
+            self.content.as_widget_mut().update(&mut tree.children[0], &release, layout, nowhere, renderer, clipboard, &mut local, viewport);
+            return;
+        }
         let Some(click) = click_of(event) else { return };
         // A press elsewhere would take the focus from a field, and hide the keyboard under it;
         // a release is passed wherever it is, to end what a press began.

@@ -44,7 +44,16 @@ pub trait Vault: std::fmt::Debug + Send + Sync {
     /// What [`Self::store`] kept last, or `None` when there is nothing or it cannot be read.
     fn load(&self) -> Option<Vec<u8>>;
     fn store(&self, data: &[u8]) -> Result<(), String>;
-    fn clear(&self);
+    /// Removes what is kept. Nothing kept is not an error.
+    fn clear(&self) -> Result<(), String>;
+}
+
+/// [`Vault::clear`] for a file.
+pub fn remove_file(path: &std::path::Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("保存した状態を消せませんでした（{}）", e.kind())),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
