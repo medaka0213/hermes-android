@@ -209,6 +209,41 @@ fn text(value: &Value, key: &str) -> String {
 }
 
 /// Cuts at a character boundary at most `max` bytes in.
+/// The image a line of a reply names, when it is a `MEDIA:` line: an absolute path on the
+/// Gateway's machine to a picture. Links and other files are not ones.
+fn media_line(line: &str) -> Option<&str> {
+    let path = line.trim_end_matches('\r').strip_prefix("MEDIA:")?;
+    let drive = path.as_bytes().get(1) == Some(&b':') && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+    let absolute = path.starts_with('/') || (drive && matches!(path.as_bytes().get(2), Some(b'\\' | b'/')));
+    let picture = [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|kind| {
+        path.len() > kind.len() && path.as_bytes()[path.len() - kind.len()..].eq_ignore_ascii_case(kind.as_bytes())
+    });
+    (absolute && picture && path.len() <= 1024 && !path.chars().any(char::is_control)).then_some(path)
+}
+
+/// The images a reply names, in order.
+pub fn media(text: &str) -> Vec<&str> {
+    text.split('\n').filter_map(media_line).collect()
+}
+
+/// The file's name, of a path written with either separator.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// A reply as it is shown: each `MEDIA:` line says which image it is instead of where.
+pub fn without_media(text: &str) -> std::borrow::Cow<'_, str> {
+    if media(text).is_empty() {
+        return text.into();
+    }
+    let lines = text.split('\n').map(|line| match media_line(line) {
+        // In a code span, so that the name's marks are not Markdown's.
+        Some(path) => format!("［画像: `{}`］", file_name(path).replace('`', "'")),
+        None => line.to_string(),
+    });
+    lines.collect::<Vec<_>>().join("\n").into()
+}
+
 pub fn truncate(value: &str, max: usize) -> &str {
     if value.len() <= max {
         return value;
@@ -484,6 +519,14 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn media_lines_name_pictures_by_absolute_path() {
+        let text = "できました。\nMEDIA:/home/a/cache/図.PNG\r\nMEDIA:C:\\x\\y_1.jpg\nMEDIA:cache/a.png\nMEDIA:/etc/passwd\n  MEDIA:/a.png";
+        assert_eq!(media(text), ["/home/a/cache/図.PNG", "C:\\x\\y_1.jpg"]);
+        assert!(without_media(text).contains("［画像: `図.PNG`］\n［画像: `y_1.jpg`］\nMEDIA:cache/a.png"));
+        assert_eq!(media("ふつうの文"), Vec::<&str>::new());
+    }
 
     #[test]
     fn tool_rows_attach_to_the_reply_that_follows_them() {

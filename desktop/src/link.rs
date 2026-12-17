@@ -40,7 +40,8 @@ pub fn subscription(connection: Connection) -> Subscription<Event> {
 }
 
 fn parse(text: &str) -> Markdown {
-    markdown::parse(text).collect()
+    // A `MEDIA:` line is shown as the image's name; a button under the reply opens it.
+    markdown::parse(&hermes_core::transcript::without_media(text)).collect()
 }
 
 fn run(connection: &Connection) -> impl iced::futures::Stream<Item = Event> + use<> {

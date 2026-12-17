@@ -24,6 +24,8 @@ const TICKET_PREFIX: &str = "hermes-gateway-ticket.";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(18);
 const HTTP_BODY_LIMIT: u64 = 1 << 20;
+/// An image the Gateway serves is at most 8 MB, a third more as base64.
+const MEDIA_BODY_LIMIT: u64 = 12 << 20;
 /// Transcript pages are at most 2 MiB of JSON; leave room, as the Android client does.
 const FRAME_LIMIT: usize = 16 << 20;
 pub const TOKEN_LOOPBACK_ONLY: &str = "トークンでの接続は、この PC の Gateway（127.0.0.1 など）にだけ使えます";
@@ -284,9 +286,14 @@ pub fn parse_response(raw: &[u8], closed: bool) -> Option<Response> {
 
 /// One HTTP/1.1 exchange on its own connection. Redirects are never followed.
 async fn request(ep: &Endpoint, path: &str, headers: &[(&str, &str)], body: &[u8]) -> io::Result<Response> {
+    exchange(ep, "POST", path, headers, body, HTTP_BODY_LIMIT).await
+}
+
+/// [`request`] with its method and the most of a reply that is read.
+async fn exchange(ep: &Endpoint, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], limit: u64) -> io::Result<Response> {
     let mut conn = connect(ep).await?;
     let mut head = format!(
-        "POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nAccept: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nAccept: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n",
         ep.authority(),
         ep.origin(),
         body.len()
@@ -300,9 +307,9 @@ async fn request(ep: &Endpoint, path: &str, headers: &[(&str, &str)], body: &[u8
         conn.write_all(body).await?;
         conn.flush().await?;
         let mut raw = Vec::new();
-        let closed = match (&mut conn).take(HTTP_BODY_LIMIT + 1).read_to_end(&mut raw).await {
+        let closed = match (&mut conn).take(limit + 1).read_to_end(&mut raw).await {
             // Past the limit the reply is cut off, not ended.
-            Ok(_) => raw.len() as u64 <= HTTP_BODY_LIMIT,
+            Ok(_) => raw.len() as u64 <= limit,
             // A server may close without TLS close_notify: whether the reply is whole is then up to
             // its Content-Length or chunking, never the end of the stream.
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => false,
@@ -344,6 +351,54 @@ fn valid_ticket(ticket: &str) -> bool {
 
 fn percent_encode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+/// The bytes of an image on the Gateway's machine, as a reply's `MEDIA:` line names it. The
+/// server serves only images from its own media folders.
+pub async fn media(ep: &Endpoint, auth: &Auth, path: &str) -> Result<Vec<u8>, String> {
+    let header = match auth {
+        Auth::Session(cookies) => ("Cookie", cookies.header()),
+        Auth::Token(token) if ep.is_loopback() => ("X-Hermes-Session-Token", token.clone()),
+        _ => return Err(TOKEN_LOOPBACK_ONLY.into()),
+    };
+    let target = format!("/api/media?path={}", percent_encode(path));
+    let reply = exchange(ep, "GET", &target, &[(header.0, &header.1)], b"", MEDIA_BODY_LIMIT).await.map_err(io_reason)?;
+    match reply.status {
+        200 => {}
+        401 => return Err("サインインの有効期限が切れました。もう一度サインインしてください".into()),
+        403 => return Err("この画像は、サーバーが開くことを許した場所にありません".into()),
+        404 => return Err("画像が見つかりません".into()),
+        413 => return Err("画像が大きすぎます（8 MB まで）".into()),
+        _ => return Err("画像を読み込めませんでした".into()),
+    }
+    let value: serde_json::Value = serde_json::from_slice(&reply.body).map_err(|_| "画像を読み込めませんでした")?;
+    let data = value.get("data_url").and_then(serde_json::Value::as_str).and_then(|url| url.split_once(";base64,"));
+    let bytes = data.filter(|(kind, _)| kind.starts_with("data:image/")).and_then(|(_, encoded)| base64(encoded));
+    bytes.ok_or_else(|| "画像を読み込めませんでした".to_string())
+}
+
+/// Standard base64, padded or not; `None` for anything else.
+fn base64(encoded: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(encoded.len() / 4 * 3);
+    let (mut held, mut bits) = (0u32, 0);
+    for byte in encoded.trim_end_matches('=').bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        held = (held << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+            held &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 /// Signs in if needed and opens the Gateway socket.
@@ -601,6 +656,18 @@ mod tests {
         let refused = open(&ep, Auth::Token("t".into())).await.err();
         assert_eq!(refused, Some(Refusal::Failed(TOKEN_LOOPBACK_ONLY.into())));
         assert!(Endpoint::parse("http://localhost:9120").unwrap().is_loopback());
+    }
+
+    #[tokio::test]
+    async fn an_image_is_read_with_the_session_and_its_path_quoted() {
+        const FOUND: &str = "HTTP/1.1 200 OK\r\nContent-Length: 49\r\n\r\n{\"data_url\":\"data:image/png;base64,iVBORw0KGgo=\"}";
+        const OUTSIDE: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+        let (ep, seen) = server(&[FOUND, OUTSIDE]).await;
+        assert_eq!(media(&ep, &session(), "C:\\h e\\a.png").await.unwrap(), b"\x89PNG\r\n\x1a\n");
+        assert!(media(&ep, &session(), "/etc/a.png").await.unwrap_err().contains("許した場所"));
+        assert_eq!(seen.await.unwrap()[0], "GET /api/media?path=C%3A%5Ch+e%5Ca.png HTTP/1.1");
+        assert_eq!(base64("TWE="), Some(b"Ma".to_vec()));
+        assert_eq!(base64("a b"), None);
     }
 
     #[test]

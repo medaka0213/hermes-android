@@ -192,6 +192,20 @@ pub fn open_url(url: String) {
     }
 }
 
+/// Shows an image with the system's viewer, from a file only this user can read.
+pub fn show_image(bytes: Vec<u8>, name: String) {
+    let dir = std::env::temp_dir().join(format!("hermes-media-{}", std::process::id()));
+    if create_dir(&dir).is_err() {
+        return;
+    }
+    // Only what a file name can hold: the viewer is chosen by its extension.
+    let name: String = name.chars().filter(|c| c.is_alphanumeric() || "._-".contains(*c)).collect();
+    let path = dir.join(name.trim_start_matches('.'));
+    if write_private(&path, &bytes).is_ok() {
+        open_url(path.to_string_lossy().into_owned());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
