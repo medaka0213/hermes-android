@@ -2,7 +2,7 @@
 
 Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes クライアントです（[#23](https://github.com/medaka0213/hermes-android/issues/23)）。
 同じ画面が Android でも動きます（[#29](https://github.com/medaka0213/hermes-android/issues/29)、[android/README.md](android/README.md)）。
-いまは読み取り専用の試作で、会話一覧と会話履歴を表示します。送信・停止・ストリーミングはまだありません。Android 版（Java）との差と統合の計画は [docs/rust-migration.md](../docs/rust-migration.md) にあります。
+いまは読み取り専用の試作で、会話一覧と会話履歴を表示します。送信・停止・ストリーミングはまだありません。v0.6.0-trial からは、このリポジトリで配布するのはこの Rust 版だけです（Java の Android 版は削除しました）。Java 版との差と、足りない機能を入れる順番は [docs/rust-migration.md](../docs/rust-migration.md) にあります。
 
 ## 構成
 
@@ -10,8 +10,9 @@ Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes
 | --- | --- | --- |
 | `core/` | `hermes-core` | UI に依存しない部分: Gateway との接続（`/api/ws`）、履歴のページ、上限付きキャッシュ |
 | `src/` | `hermes-desktop` | iced の画面（`ui.rs`、タッチ操作は `touch.rs`）、引数（`cli.rs`）、PC 向けの実行ファイル |
-| `android/` | `hermes-android` | 同じ画面を Android の NativeActivity として動かす入口と APK のビルド |
+| `android/` | `hermes-android` | 同じ画面を Android の GameActivity として動かす入口と APK のビルド |
 | `vendor/iced_winit/` | （パッチ） | Android の起動と一時停止・再開のための iced_winit 0.14.1 の修正（[PATCH.md](vendor/iced_winit/PATCH.md)） |
+| `vendor/winit/` | （パッチ） | Android のソフトウェアキーボードの文字を IME イベントにする winit 0.30.13 の修正（[PATCH.md](vendor/winit/PATCH.md)） |
 
 ## 画面の幅とタッチ操作
 

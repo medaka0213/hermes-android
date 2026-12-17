@@ -1,11 +1,12 @@
-# Hermes Lite（Android 上の Rust 版・試作）
+# Hermes Lite（Android 版）
 
-Rust 版クライアント（[`desktop/`](../README.md)）の画面を、そのまま Android アプリとして動かす試作です（[#29](https://github.com/medaka0213/hermes-android/issues/29)）。
+Rust 版クライアント（[`desktop/`](../README.md)）の画面を、そのまま Android アプリとして動かします（[#29](https://github.com/medaka0213/hermes-android/issues/29)、[#31](https://github.com/medaka0213/hermes-android/issues/31)）。v0.6.0-trial からは、これがこのリポジトリの Android アプリです（Java 版は削除しました）。
 UI は PC 版と同じ iced のコード（`hermes-desktop`）で、この crate は GameActivity の入口（`android_main`）と、Android でしか要らないもの（フォント、画面の余白、クリップボード、引数の読み方）だけを持ちます。Java 側は `apk/` の `HermesActivity`（GameActivity を継承し、余白の通知とクリップボードだけを受け持つ）です。
 
-- パッケージ名は `io.github.medaka0213.hermes.lite`。Java 版（`io.github.medaka0213.hermes.trial`）と並べて入れられます
+- パッケージ名は `io.github.medaka0213.hermes.lite`。Java 版（`io.github.medaka0213.hermes.trial`）とは別のアプリなので、並べて入れられます
 - 読み取り専用です（会話一覧と履歴の表示）。送信・承認・通知はありません。Java 版との差は [docs/rust-migration.md](../../docs/rust-migration.md) にまとめています
 - 対応 ABI は arm64-v8a のみです
+- 配布版は `vX.Y.Z-trial` タグで CI が作ります（[README の「配布」](../../README.md#配布)）。`apk/build.gradle` の `versionName` をタグに合わせます
 
 ## ビルド
 
@@ -16,7 +17,7 @@ desktop/android/build-apk.sh     # ライブラリを cargo-ndk で、APK を Gr
 adb install -r desktop/android/apk/build/outputs/apk/debug/HermesLite-debug.apk
 ```
 
-`build-apk.sh` は `cargo ndk -t arm64-v8a --platform 28 build --release -p hermes-android` で `libhermes_android.so` を `apk/src/main/jniLibs/` に置き、リポジトリの Gradle Wrapper で `desktop/android/apk` だけを組み立てます（Java 版のビルドと CI には触りません）。GameActivity の Java 側（`androidx.games:games-activity`）は Gradle が取ってきます。C/C++ 側は android-activity crate がライブラリに組み込むので、cargo-ndk を使わずにビルドするときは `CC_aarch64_linux_android` に加えて `CXX_aarch64_linux_android` も NDK の clang++ に向けます（CI の `android` ジョブを参照）。
+`build-apk.sh` は `cargo ndk -t arm64-v8a --platform 28 build --release -p hermes-android` で `libhermes_android.so` を `apk/src/main/jniLibs/` に置き、リポジトリの Gradle Wrapper で `desktop/android/apk` を組み立てます。CI（`.github/workflows/android.yml`）も同じスクリプトで APK を作ります。GameActivity の Java 側（`androidx.games:games-activity`）は Gradle が取ってきます。C/C++ 側は android-activity crate がライブラリに組み込むので、cargo-ndk を使わずにビルドするときは `CC_aarch64_linux_android` に加えて `CXX_aarch64_linux_android` も NDK の clang++ に向けます。
 
 ## 起動と引数
 

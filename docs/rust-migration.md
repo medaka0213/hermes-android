@@ -1,13 +1,15 @@
 # Android 版を Rust 版へ統合する計画
 
-[#29](https://github.com/medaka0213/hermes-android/issues/29) の調査と判断の記録です。Rust 版は [`desktop/`](../desktop/README.md)（PC）と [`desktop/android/`](../desktop/android/README.md)（Android, Hermes Lite）、Java 版は [`app/`](../app) です。
+[#29](https://github.com/medaka0213/hermes-android/issues/29) の調査と判断の記録です。Rust 版は [`desktop/`](../desktop/README.md)（PC）と [`desktop/android/`](../desktop/android/README.md)（Android, Hermes Lite）です。Java 版（`app/`）は v0.6.0-trial で削除しました。最後の配布は v0.5.0-trial で、ソースは [そのタグ](https://github.com/medaka0213/hermes-android/tree/v0.5.0-trial/app) に残っています。
+
+> **2026-12-17 の判断: Java 版を捨てて Rust 版に完全に移る。** 下の「段階 1〜5 がそろうまで Java 版を残す」計画はやめ、v0.6.0-trial から Rust 版だけを配布します。Rust 版は Java 版とは別のパッケージ（`io.github.medaka0213.hermes.lite`）なので、入っている Java 版が読み取り専用の Rust 版に置き換わることはありません。下の「Java 版にあって Rust 版にないもの」は、これから Rust 版に入れる機能の一覧として使います。すべてを置き換えるまでの進み具合は [#34](https://github.com/medaka0213/hermes-android/issues/34) で管理します。
 
 ## 結論
 
 - **Android でも Rust 版の画面（iced）をそのまま使う方向で統合する。** 同じ端末・同じデータで、会話を開く時間は Java 版の約 1/4〜1/5、メモリは約 4 割でした（下の表）。PC とスマホで同じ画面のコードが動き、幅で 1 画面／2 画面を切り替えるところまでは、この Issue で確認しました。
 - **いちばん大きな壁は日本語入力。** 今の構成（winit 0.30 の NativeActivity）ではソフトウェアキーボードの文字がアプリに届きません。次の段階の最初に GameActivity + GameTextInput で解決できるかを実機で確かめ、だめなら入力欄だけ Java の `EditText` を重ねる（JNI）方式に切り替えます。→ [#31](https://github.com/medaka0213/hermes-android/issues/31) で GameActivity + GameTextInput に移り、AQUOS で日本語と英数字を入力できることを確かめました。
 - Java の画面に Rust のコア（`hermes-core`）だけを入れる方式は採りません。画面を 2 つ持ち続けることになり、統合の目的に合わないためです。
-- Java 版は、Rust 版が「段階 1〜5」（下記）を満たし、試験版として 1 リリース並行配布して止まる不具合がなくなるまで残します。それまで新機能は Rust 版に入れ、Java 版は不具合修正だけにします。
+- ~~Java 版は、Rust 版が「段階 1〜5」（下記）を満たし、試験版として 1 リリース並行配布して止まる不具合がなくなるまで残します。~~ → 2026-12-17 に Java 版を削除し、v0.6.0-trial から Rust 版だけを配布することにしました（冒頭の注記）。
 
 ## Rust 版と Java 版の比較（AQUOS sense6 実機）
 
@@ -62,4 +64,4 @@
 5. **通知**。Android は小さな Java/Kotlin のサービスを JNI で呼びます。
 6. テーマ（#15）、思考と変更ファイル（#11）、メッセージ操作とスラッシュコマンド（#13）、コードブロックのコピー（#10）、プロフィールとバッジ（#21）、画像、共有インテント。
 
-段階 1〜5 がそろった時点で、Rust 版を試験版 APK として Java 版と並べて配布します。1 リリースの間に止まる不具合がなければ Java 版の配布と CI を止め、`app/` を片付けます。
+~~段階 1〜5 がそろった時点で、Rust 版を試験版 APK として Java 版と並べて配布します。1 リリースの間に止まる不具合がなければ Java 版の配布と CI を止め、`app/` を片付けます。~~ → 段階を待たずに Java 版の配布と CI を止め、`app/` を削除しました（v0.6.0-trial）。段階 1 の残り（リンクを外部ブラウザで開く、接続先の保存）から順に Rust 版へ入れます。
