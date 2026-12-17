@@ -669,9 +669,19 @@ impl Watcher {
 }
 
 /// Whether the last turn that ended in these replayed events (`session.events.since`) failed.
+/// One stopped after a failure did not.
 pub fn ended_in_failure(replay: &Value) -> bool {
     let frames = replay.get("events").and_then(Value::as_array).into_iter().flatten();
-    last_news(frames.filter_map(GatewayEvent::from_params)).is_some_and(|end| end.kind == "error" || news(&end) == Some(Kind::Failed))
+    let mut failed = false;
+    for event in frames.filter_map(GatewayEvent::from_params) {
+        match event.kind.as_str() {
+            "message.start" => failed = false,
+            "error" => failed = true,
+            "message.complete" => failed = news(&event) == Some(Kind::Failed),
+            _ => {}
+        }
+    }
+    failed
 }
 
 /// How a question or an approval is told.
@@ -1176,6 +1186,14 @@ mod tests {
         let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
         let (method, params, _) = calls(&steps)[0].clone();
         assert_eq!((method, params["last_sequence"].as_i64()), ("session.events.since", Some(4)));
+    }
+
+    #[test]
+    fn only_the_last_turn_says_whether_a_conversation_failed() {
+        let failed = vec![frame(1, "message.start", json!({})), frame(2, "message.complete", json!({"status": "error"}))];
+        assert!(ended_in_failure(&since(failed.clone()).unwrap()));
+        let stopped = vec![frame(3, "message.start", json!({})), frame(4, "message.complete", json!({"status": "interrupted"}))];
+        assert!(!ended_in_failure(&since([failed, stopped].concat()).unwrap()));
     }
 
     #[test]

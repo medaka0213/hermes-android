@@ -2,6 +2,7 @@
 //! choice goes with each one; it is kept for the next start, and read by what receives
 //! notifications.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use iced::widget::{Column, row, text};
@@ -26,6 +27,9 @@ pub(super) struct Profiles {
     known: Vec<Profile>,
     path: Option<PathBuf>,
     context: String,
+    /// Conversations made and not yet sent to, which the server does not list: by the profile
+    /// they are of.
+    unlisted: HashMap<Option<String>, Vec<SessionRow>>,
 }
 
 impl Profiles {
@@ -37,6 +41,7 @@ impl Profiles {
     pub fn enter(&mut self, context: &str) {
         self.context = context.to_string();
         self.known.clear();
+        self.unlisted.clear();
         let kept = self.path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
         self.chosen = kept.and_then(|data| chosen_profile(&data, context));
     }
@@ -104,13 +109,23 @@ impl App {
         self.leave_conversation();
         self.detach_parked();
         // Sessions have ids of their own, so what was half typed stays with its conversation.
+        let drafted: Vec<SessionRow> = self.sessions.iter().filter(|s| s.messages == 0 && self.chat.has_draft(&s.id)).cloned().collect();
+        self.profiles.unlisted.insert(self.profiles.chosen.clone(), drafted);
         let unsent = self.chat.take_unsent();
-        self.calls.clear();
+        // What is still being subscribed to is left when its answer comes.
+        let old = self.profiles.chosen.clone();
+        self.calls.retain(|_, call| matches!(call, Call::Attach { .. } | Call::Create { .. } | Call::Leaving { .. }));
+        for call in self.calls.values_mut() {
+            if !matches!(call, Call::Leaving { .. }) {
+                *call = Call::Leaving { profile: old.clone() };
+            }
+        }
         self.forget_conversations();
         self.chat.restore_unsent(unsent);
         self.profiles.chosen = name;
         self.profiles.keep();
         self.marks.scope(self.profiles.scope());
+        self.sessions = self.profiles.unlisted.remove(&self.profiles.chosen).unwrap_or_default();
         // What receives notifications starts again, on the new choice.
         if let Some(notices) = &self.opts.notices {
             notices.signed_out();
@@ -118,6 +133,15 @@ impl App {
         }
         self.read_list();
         self.restore(Some(Scroller::List))
+    }
+
+    /// A subscription of a profile left has come: it ends there.
+    pub(super) fn on_left(&mut self, profile: Option<String>, reply: Reply) {
+        let Reply::Value(snapshot) = reply else { return };
+        let Some(live) = hermes_core::live::Live::from_snapshot(&snapshot) else { return };
+        let shown = std::mem::replace(&mut self.profiles.chosen, profile);
+        self.detach(&live);
+        self.profiles.chosen = shown;
     }
 
     /// The profiles to choose among; nothing where there is only one.

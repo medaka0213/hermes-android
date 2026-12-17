@@ -202,7 +202,7 @@ impl App {
         self.call("session.resume", json!({"session_id": session, "omit_messages": true}), Decode::Value, call);
     }
 
-    fn detach(&mut self, live: &Live) {
+    pub(super) fn detach(&mut self, live: &Live) {
         let params = json!({"session_id": live.session_id, "subscription_id": live.subscription_id});
         self.call("session.detach", params, Decode::Value, Call::Ignore);
     }
