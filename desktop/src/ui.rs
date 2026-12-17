@@ -1047,10 +1047,11 @@ impl App {
             Msg::List(msg) => return self.list_update(msg),
             Msg::Focused(focused) => {
                 // Back in front: catch up on what happened meanwhile.
-                if focused && !self.focused && self.phase == Phase::Online {
+                let back = focused && !self.focused;
+                self.focused = focused;
+                if back && self.phase == Phase::Online {
                     self.list_changed();
                 }
-                self.focused = focused;
             }
             Msg::Submit => self.submit_primary(),
             Msg::Queue => self.submit(true),
