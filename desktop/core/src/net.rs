@@ -1,9 +1,10 @@
 //! Reaching a Hermes Gateway: its origin, sign-in, and the `hermes-gateway-v1` socket.
 //!
 //! Two ways in, both from the Gateway's own contract:
-//! * Webapp password sign-in (as the Android client): `/auth/password-login`, then a single-use
+//! * Webapp password sign-in: `/auth/password-login`, then a single-use
 //!   `/api/webapp/socket-ticket`, then `/api/ws` with the ticket in `Sec-WebSocket-Protocol`.
-//!   The password is sent once and never kept; a reconnect signs in again.
+//!   The password is sent once and never kept. The sign-in's session [`Cookies`] are: a later
+//!   connection (and a later start of the app) asks for a new ticket with them.
 //! * A session token read from a file (the loopback Webapp's `webapp/session-token`): `/api/ws?token=`.
 //!   Only to a Gateway on this computer: a token in a URL can end up in a proxy's access log.
 
@@ -101,6 +102,80 @@ impl Endpoint {
 pub enum Auth {
     Token(String),
     Password { user: String, password: String },
+    /// The cookies of an earlier password sign-in.
+    Session(Cookies),
+}
+
+/// The session cookies of one Webapp sign-in: names and values, without their attributes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cookies(Vec<(String, String)>);
+
+impl Cookies {
+    pub fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+        let mut cookies = Self::default();
+        for (name, value) in pairs {
+            cookies.set(&name, &value);
+        }
+        cookies
+    }
+
+    pub fn pairs(&self) -> &[(String, String)] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Stores, replaces or (with an empty value) removes a cookie. A name or value that could not
+    /// go back into a `Cookie` header is ignored.
+    fn set(&mut self, name: &str, value: &str) {
+        let clean = |s: &str| !s.bytes().any(|b| b.is_ascii_control() || b == b';');
+        if name.is_empty() || name.contains('=') || !clean(name) || !clean(value) {
+            return;
+        }
+        self.0.retain(|(n, _)| n != name);
+        if !value.is_empty() && value != "\"\"" && self.0.len() < 24 {
+            self.0.push((name.to_string(), value.to_string()));
+        }
+    }
+
+    /// Applies one `Set-Cookie` header. `Max-Age=0` (or less) removes the cookie.
+    fn apply(&mut self, header: &str) {
+        let mut parts = header.split(';');
+        let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else { return };
+        let expired = parts.any(|attr| {
+            attr.split_once('=').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("max-age") && v.trim().parse::<i64>().is_ok_and(|age| age <= 0)
+            })
+        });
+        self.set(name.trim(), if expired { "" } else { value.trim() });
+    }
+
+    fn header(&self) -> String {
+        self.0.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
+    }
+}
+
+/// Why a connection was not opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The server wants a sign-in: a wrong password, or a session that is over.
+    SignIn(String),
+    /// Anything else: trying again later may work.
+    Failed(String),
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+/// An open socket, and the session cookies to connect with next time (none for a token).
+pub struct Opened {
+    pub socket: Socket,
+    pub cookies: Option<Cookies>,
 }
 
 fn tls() -> Arc<rustls::ClientConfig> {
@@ -251,15 +326,16 @@ fn io_reason(e: io::Error) -> String {
     }
 }
 
-fn refused(status: u16, signing_in: bool) -> Option<String> {
-    Some(match status {
-        200 => return None,
-        429 => "試行が多すぎます。しばらく待ってからやり直してください".into(),
-        401 | 403 if signing_in => "ユーザー名かパスワードが違います".into(),
-        401 | 403 => "サインインの有効期限が切れました".into(),
-        300..=399 => "サーバーが別の場所へ転送しようとしました。Webapp の URL を確かめてください".into(),
-        _ => "サーバーでエラーが起きました".into(),
-    })
+fn refused(status: u16, signing_in: bool) -> Option<Refusal> {
+    let failed = |reason: &str| Some(Refusal::Failed(reason.into()));
+    match status {
+        200 => None,
+        429 => failed("試行が多すぎます。しばらく待ってからやり直してください"),
+        401 | 403 if signing_in => Some(Refusal::SignIn("ユーザー名かパスワードが違います".into())),
+        401 | 403 => Some(Refusal::SignIn("サインインの有効期限が切れました。もう一度サインインしてください".into())),
+        300..=399 => failed("サーバーが別の場所へ転送しようとしました。Webapp の URL を確かめてください"),
+        _ => failed("サーバーでエラーが起きました"),
+    }
 }
 
 fn valid_ticket(ticket: &str) -> bool {
@@ -271,53 +347,80 @@ fn percent_encode(value: &str) -> String {
 }
 
 /// Signs in if needed and opens the Gateway socket.
-pub async fn open(ep: &Endpoint, auth: Auth) -> Result<Socket, String> {
+pub async fn open(ep: &Endpoint, auth: Auth) -> Result<Opened, Refusal> {
     match auth {
         Auth::Token(token) => {
             if !ep.is_loopback() {
-                return Err(TOKEN_LOOPBACK_ONLY.into());
+                return Err(Refusal::Failed(TOKEN_LOOPBACK_ONLY.into()));
             }
             // The loopback `?token=` path predates the subprotocols: it answers without choosing one.
             let url = format!("{}/api/ws?token={}", ep.socket_base(), percent_encode(&token));
-            socket(ep, url, None).await
+            Ok(Opened { socket: socket(ep, url, None).await?, cookies: None })
         }
         Auth::Password { user, password } => {
-            let body = serde_json::json!({"provider": "basic", "username": user, "password": password}).to_string();
-            drop(password);
-            let login = request(ep, "/auth/password-login", &[("Content-Type", "application/json")], body.as_bytes())
-                .await
-                .map_err(io_reason)?;
-            drop(body);
-            if let Some(reason) = refused(login.status, true) {
-                return Err(reason);
-            }
-            let ok = serde_json::from_slice::<serde_json::Value>(&login.body)
-                .ok()
-                .and_then(|v| v.get("ok").and_then(serde_json::Value::as_bool))
-                == Some(true);
-            if !ok {
-                return Err("ユーザー名かパスワードが違います".into());
-            }
-            let cookie = login
-                .header_values("set-cookie")
-                .filter_map(|c| c.split(';').next())
-                .map(str::trim)
-                .filter(|c| c.contains('='))
-                .collect::<Vec<_>>()
-                .join("; ");
-            let ticket = request(ep, "/api/webapp/socket-ticket?socket=gateway", &[("Cookie", &cookie)], b"")
-                .await
-                .map_err(io_reason)?;
-            if let Some(reason) = refused(ticket.status, false) {
-                return Err(reason);
-            }
-            let ticket = serde_json::from_slice::<serde_json::Value>(&ticket.body)
-                .ok()
-                .and_then(|v| v.get("ticket").and_then(serde_json::Value::as_str).map(str::to_string))
-                .filter(|t| valid_ticket(t))
-                .ok_or_else(|| "接続用のチケットを受け取れませんでした".to_string())?;
-            socket(ep, format!("{}/api/ws", ep.socket_base()), Some(format!("{PROTOCOL}, {TICKET_PREFIX}{ticket}"))).await
+            let cookies = sign_in(ep, user, password).await?;
+            open_session(ep, cookies).await
         }
+        Auth::Session(cookies) => open_session(ep, cookies).await,
+    }
+}
+
+/// Sends the password once and gives the session cookies the server set for it.
+async fn sign_in(ep: &Endpoint, user: String, password: String) -> Result<Cookies, Refusal> {
+    let body = serde_json::json!({"provider": "basic", "username": user, "password": password}).to_string();
+    drop(password);
+    let login = request(ep, "/auth/password-login", &[("Content-Type", "application/json")], body.as_bytes())
+        .await
+        .map_err(io_reason)?;
+    drop(body);
+    if let Some(reason) = refused(login.status, true) {
+        return Err(reason);
+    }
+    let ok = serde_json::from_slice::<serde_json::Value>(&login.body)
+        .ok()
+        .and_then(|v| v.get("ok").and_then(serde_json::Value::as_bool))
+        == Some(true);
+    if !ok {
+        return Err(Refusal::SignIn("ユーザー名かパスワードが違います".into()));
+    }
+    let mut cookies = Cookies::default();
+    for header in login.header_values("set-cookie") {
+        cookies.apply(header);
+    }
+    Ok(cookies)
+}
+
+/// Asks for a single-use ticket with the session cookies and opens the socket with it. The server
+/// renews a lapsed access token on the way, so the cookies it sends back are kept.
+async fn open_session(ep: &Endpoint, mut cookies: Cookies) -> Result<Opened, Refusal> {
+    let ticket = request(ep, "/api/webapp/socket-ticket?socket=gateway", &[("Cookie", &cookies.header())], b"")
+        .await
+        .map_err(io_reason)?;
+    for header in ticket.header_values("set-cookie") {
+        cookies.apply(header);
+    }
+    if let Some(reason) = refused(ticket.status, false) {
+        return Err(reason);
+    }
+    let ticket = serde_json::from_slice::<serde_json::Value>(&ticket.body)
+        .ok()
+        .and_then(|v| v.get("ticket").and_then(serde_json::Value::as_str).map(str::to_string))
+        .filter(|t| valid_ticket(t))
+        .ok_or_else(|| "接続用のチケットを受け取れませんでした".to_string())?;
+    let socket = socket(ep, format!("{}/api/ws", ep.socket_base()), Some(format!("{PROTOCOL}, {TICKET_PREFIX}{ticket}"))).await?;
+    Ok(Opened { socket, cookies: Some(cookies) })
+}
+
+/// Ends the sign-in on the server, so the cookies kept or copied elsewhere stop working.
+pub async fn sign_out(ep: &Endpoint, cookies: Cookies) -> Result<(), String> {
+    if cookies.is_empty() {
+        return Ok(());
+    }
+    let reply = request(ep, "/auth/logout", &[("Cookie", &cookies.header())], b"").await.map_err(io_reason)?;
+    // The logout answers with a redirect to the login page.
+    match reply.status {
+        200..=399 => Ok(()),
+        _ => Err("サーバーでログアウトできませんでした".into()),
     }
 }
 
@@ -413,7 +516,7 @@ mod tests {
         let ep = Endpoint::parse("https://hermes.example.com").unwrap();
         assert!(!ep.is_loopback());
         let refused = open(&ep, Auth::Token("t".into())).await.err();
-        assert_eq!(refused.as_deref(), Some(TOKEN_LOOPBACK_ONLY));
+        assert_eq!(refused, Some(Refusal::Failed(TOKEN_LOOPBACK_ONLY.into())));
         assert!(Endpoint::parse("http://localhost:9120").unwrap().is_loopback());
     }
 
@@ -428,8 +531,28 @@ mod tests {
     #[test]
     fn redirects_and_rate_limits_are_refused() {
         assert!(refused(200, true).is_none());
-        assert!(refused(302, true).unwrap().contains("転送"));
-        assert!(refused(429, false).unwrap().contains("試行"));
-        assert!(refused(401, true).unwrap().contains("パスワード"));
+        assert!(matches!(refused(302, true), Some(Refusal::Failed(m)) if m.contains("転送")));
+        assert!(matches!(refused(429, false), Some(Refusal::Failed(m)) if m.contains("試行")));
+        assert!(matches!(refused(401, true), Some(Refusal::SignIn(m)) if m.contains("パスワード")));
+        assert!(matches!(refused(403, false), Some(Refusal::SignIn(m)) if m.contains("期限")));
+    }
+
+    #[test]
+    fn set_cookie_headers_are_kept_replaced_and_removed() {
+        let mut jar = Cookies::default();
+        jar.apply("hermes_session_at_1=abc; HttpOnly; Max-Age=43200; Path=/; SameSite=lax");
+        jar.apply("hermes_session_rt_1=def; HttpOnly; Max-Age=2592000; Path=/");
+        jar.apply("hermes_session_at_1=ghi; Path=/");
+        assert_eq!(jar.header(), "hermes_session_rt_1=def; hermes_session_at_1=ghi");
+        jar.apply("hermes_session_rt_1=\"\"; Max-Age=0; Path=/");
+        jar.apply("hermes_session_at_1=x; max-age=-1");
+        assert!(jar.is_empty());
+        jar.apply("no-equals-sign; Path=/");
+        jar.apply("=value");
+        assert!(jar.is_empty());
+        // Nothing that would end the header early goes back out.
+        jar.apply("a=b\r\nX-Injected: 1");
+        assert!(jar.is_empty());
+        assert_eq!(Cookies::from_pairs(vec![("a".into(), "1".into()), ("a".into(), "2".into())]).header(), "a=2");
     }
 }

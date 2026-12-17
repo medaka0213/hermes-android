@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc as cmd;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
-use crate::net::{self, Auth, Endpoint};
+use crate::net::{self, Auth, Cookies, Endpoint, Refusal};
 use crate::transcript::{self, Page, SessionRow};
 
 /// A call the Gateway has not answered by then fails, though the socket stays open.
@@ -82,9 +82,17 @@ pub enum Reply<M = ()> {
 
 #[derive(Debug, Clone)]
 pub enum Event<M = ()> {
-    Connected(Handle),
+    /// With the session cookies to connect with next time (none for a token).
+    Connected { handle: Handle, cookies: Option<Cookies> },
     Reply { id: u64, reply: Reply<M>, received: Instant, decoded: Instant },
-    Disconnected(String),
+    /// `sign_in`: the server wants a password again, so the saved session is of no more use.
+    Disconnected { reason: String, sign_in: bool },
+}
+
+impl<M> Event<M> {
+    fn disconnected(reason: impl Into<String>) -> Self {
+        Self::Disconnected { reason: reason.into(), sign_in: false }
+    }
 }
 
 /// Opens the socket with `auth` and serves calls made through the [`Handle`] sent first, until the
@@ -95,18 +103,24 @@ where
     S: Sink<Event<M>> + Unpin,
 {
     let Some(auth) = auth else {
-        let _ = out.send(Event::Disconnected("サインインが必要です".into())).await;
+        let _ = out.send(Event::Disconnected { reason: "サインインが必要です".into(), sign_in: true }).await;
         return;
     };
-    let socket = match net::open(endpoint, auth).await {
-        Ok(socket) => socket,
-        Err(reason) => {
-            let _ = out.send(Event::Disconnected(reason)).await;
+    let opened = match net::open(endpoint, auth).await {
+        Ok(opened) => opened,
+        Err(refusal) => {
+            let event = match refusal {
+                Refusal::SignIn(reason) => Event::Disconnected { reason, sign_in: true },
+                Refusal::Failed(reason) => Event::disconnected(reason),
+            };
+            let _ = out.send(event).await;
             return;
         }
     };
+    let net::Opened { socket, cookies } = opened;
     let (tx, mut rx) = cmd::unbounded_channel();
-    if out.send(Event::Connected(Handle { tx, next: Arc::new(AtomicU64::new(0)) })).await.is_err() {
+    let handle = Handle { tx, next: Arc::new(AtomicU64::new(0)) };
+    if out.send(Event::Connected { handle, cookies }).await.is_err() {
         return;
     }
     let (mut sink, mut stream) = socket.split();
@@ -154,7 +168,7 @@ where
             }
         }
     };
-    let _ = out.send(Event::Disconnected(reason.into())).await;
+    let _ = out.send(Event::disconnected(reason)).await;
 }
 
 /// A reply to one of our calls, decoded. Gateway events are not used by this read-only client.

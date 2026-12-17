@@ -24,7 +24,8 @@ use iced::{Element, Fill, Font, Length, Padding, Point, Size, Subscription, Task
 use serde_json::json;
 
 use hermes_core::cache::{HistoryCache, Thread};
-use hermes_core::net::{self, Auth, Endpoint};
+use hermes_core::net::{self, Auth, Cookies, Endpoint};
+use hermes_core::session::{SavedLogin, Vault};
 use hermes_core::transcript::{self, Entry, Role, SessionRow, Work};
 
 use crate::link::{self as gateway, Decode, Event, Handle, Markdown, Page, Reply};
@@ -82,6 +83,10 @@ pub struct Options {
     pub insets: Option<fn() -> Insets>,
     /// Puts text on the clipboard, where iced's own clipboard has no support (Android).
     pub copy: Option<fn(String)>,
+    /// Keeps the sign-in between starts; without it, every start asks for the password.
+    pub vault: Option<Arc<dyn Vault>>,
+    /// Opens a web address in the browser, where a link is tapped.
+    pub open: Option<fn(String)>,
 }
 
 /// The edges of the window something else covers, in logical pixels.
@@ -171,9 +176,11 @@ fn flick(g: &Gesture, position: Point, now: Instant) -> Option<Fling> {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Phase {
-    SignIn,
+    /// The sign-in form, with why it is there again.
+    SignIn(Option<String>),
     Connecting,
     Online,
+    /// The connection was lost or could not be made; the sign-in still stands.
     Offline(String),
 }
 
@@ -222,6 +229,14 @@ pub struct App {
     password_input: String,
     connection: Option<gateway::Connection>,
     generation: u64,
+    /// The server and user of a password sign-in or a saved one (none for a token).
+    account: Option<(Endpoint, String)>,
+    /// The connection being made sends a typed password: if it fails, the form stays.
+    typed_password: bool,
+    /// The saved sign-in, as the vault holds it.
+    login: Option<SavedLogin>,
+    /// Why the sign-in could not be saved.
+    save_error: Option<String>,
     /// The server and account the conversations in memory came from.
     context: Option<String>,
     gateway: Option<Handle>,
@@ -303,6 +318,10 @@ pub enum Msg {
     PasswordChanged(String),
     SignIn,
     Reconnect,
+    SignOut,
+    SignedOut(Result<(), String>),
+    /// Removes the saved server, user and session.
+    ForgetLogin,
     Select(String),
     ReloadList,
     LoadOlder,
@@ -310,7 +329,7 @@ pub enum Msg {
     Measured(i64, Size),
     ToggleWork(i64),
     Frame,
-    Link,
+    OpenLink(String),
     BenchNext,
     BenchTimeout(u64),
 }
@@ -350,9 +369,13 @@ impl App {
             url_input: opts.url.clone().unwrap_or_default(),
             user_input: opts.user.clone().unwrap_or_default(),
             password_input: String::new(),
-            phase: Phase::SignIn,
+            phase: Phase::SignIn(None),
             connection: None,
             generation: 0,
+            account: None,
+            typed_password: false,
+            login: None,
+            save_error: None,
             context: None,
             gateway: None,
             calls: HashMap::new(),
@@ -391,10 +414,83 @@ impl App {
             opts,
         };
         app.watch_insets();
-        if app.opts.token_file.is_some() && app.opts.url.is_some() {
-            app.connect_with_token();
+        app.login = app.opts.vault.as_ref().and_then(|v| v.load()).and_then(|data| SavedLogin::from_bytes(&data));
+        if app.opts.token_file.is_some() {
+            if app.opts.url.is_some() {
+                app.connect_with_token();
+            }
+        } else {
+            app.resume_saved_login();
         }
         (app, Task::none())
+    }
+
+    /// At start: connects with the saved session, unless the command line names another server or
+    /// user, which leaves the form to the reader.
+    fn resume_saved_login(&mut self) {
+        let Some(login) = &self.login else { return };
+        let same_url = self.opts.url.as_deref().is_none_or(|u| Endpoint::parse(u).is_ok_and(|e| e.origin() == login.origin));
+        let same_user = self.opts.user.as_deref().is_none_or(|u| u == login.user);
+        if same_url && same_user {
+            self.url_input = login.origin.clone();
+            self.user_input = login.user.clone();
+            self.resume_login();
+        }
+    }
+
+    /// Connects with the saved session cookies. `false` when there are none.
+    fn resume_login(&mut self) -> bool {
+        let Some(login) = self.login.as_ref().filter(|l| !l.cookies.is_empty()) else { return false };
+        let Ok(endpoint) = Endpoint::parse(&login.origin) else { return false };
+        let (user, cookies) = (login.user.clone(), login.cookies.clone());
+        self.connect_account(endpoint, user, Auth::Session(cookies));
+        true
+    }
+
+    /// Connects as `user` on `endpoint`, with a password or with a sign-in's cookies.
+    fn connect_account(&mut self, endpoint: Endpoint, user: String, auth: Auth) {
+        let context = format!("{}#user:{user}", endpoint.origin());
+        self.account = Some((endpoint.clone(), user));
+        self.typed_password = matches!(auth, Auth::Password { .. });
+        self.connect(endpoint, auth, context);
+    }
+
+    /// Saves the sign-in for the next start.
+    fn keep_login(&mut self, login: SavedLogin) {
+        if let Some(vault) = &self.opts.vault {
+            self.save_error = vault.store(&login.to_bytes()).err();
+            if let Some(error) = &self.save_error {
+                self.recorder.note(&format!("save_login failed: {error}"));
+            }
+        }
+        self.login = Some(login);
+    }
+
+    /// The session is over (signed out, or refused): its cookies go, the server and user stay.
+    fn end_session(&mut self) {
+        if let Some(mut login) = self.login.take() {
+            login.cookies = Cookies::default();
+            self.keep_login(login);
+        }
+    }
+
+    /// Signs out: ends the session here and on the server, and shows the form.
+    fn sign_out(&mut self) -> Task<Msg> {
+        let cookies = self.login.as_ref().map(|l| l.cookies.clone()).unwrap_or_default();
+        let endpoint = self.account.take().map(|(e, _)| e);
+        self.end_session();
+        self.connection = None;
+        self.gateway = None;
+        self.calls.clear();
+        self.forget_conversations();
+        self.context = None;
+        self.phase = Phase::SignIn(None);
+        match endpoint {
+            Some(endpoint) if !cookies.is_empty() => {
+                Task::perform(async move { net::sign_out(&endpoint, cookies).await }, Msg::SignedOut)
+            }
+            _ => Task::none(),
+        }
     }
 
     pub fn title(&self) -> String {
@@ -462,6 +558,8 @@ impl App {
         match std::fs::read_to_string(&path) {
             Ok(token) if !token.trim().is_empty() => {
                 let context = format!("{}#token:{}", endpoint.origin(), path.display());
+                self.account = None;
+                self.typed_password = false;
                 self.connect(endpoint, Auth::Token(token.trim().to_string()), context);
             }
             _ => self.phase = Phase::Offline("トークンファイルを読めませんでした".into()),
@@ -625,11 +723,7 @@ impl App {
 
     /// Whether the sign-in form is what the window shows.
     fn signing_in(&self) -> bool {
-        match &self.phase {
-            Phase::SignIn => true,
-            Phase::Offline(_) => self.opts.token_file.is_none() && self.gateway.is_none() && self.sessions.is_empty(),
-            _ => false,
-        }
+        matches!(self.phase, Phase::SignIn(_))
     }
 
     /// Scrolls the sign-in form so that the field being typed in is not under the keyboard.
@@ -773,26 +867,42 @@ impl App {
                 let endpoint = match Endpoint::parse(&self.url_input) {
                     Ok(e) => e,
                     Err(reason) => {
-                        self.phase = Phase::Offline(reason);
+                        self.phase = Phase::SignIn(Some(reason));
                         return Task::none();
                     }
                 };
                 let password = std::mem::take(&mut self.password_input);
                 let user = self.user_input.trim().to_string();
                 if user.is_empty() || password.is_empty() {
-                    self.phase = Phase::Offline("ユーザー名とパスワードを入力してください".into());
+                    self.phase = Phase::SignIn(Some("ユーザー名とパスワードを入力してください".into()));
                     return Task::none();
                 }
-                let context = format!("{}#user:{user}", endpoint.origin());
-                self.connect(endpoint, Auth::Password { user, password }, context);
+                self.connect_account(endpoint, user.clone(), Auth::Password { user, password });
             }
             Msg::Reconnect => {
                 if self.opts.token_file.is_some() {
                     self.connect_with_token();
-                } else {
-                    self.phase = Phase::SignIn;
+                } else if !self.resume_login() {
                     self.connection = None;
+                    self.phase = Phase::SignIn(None);
                 }
+            }
+            Msg::SignOut => return self.sign_out(),
+            Msg::SignedOut(result) => {
+                if let (Err(reason), Phase::SignIn(None)) = (result, &self.phase) {
+                    self.phase = Phase::SignIn(Some(reason));
+                }
+            }
+            Msg::ForgetLogin => {
+                if let Some(vault) = &self.opts.vault {
+                    vault.clear();
+                }
+                self.login = None;
+                self.account = None;
+                self.url_input.clear();
+                self.user_input.clear();
+                self.password_input.clear();
+                self.phase = Phase::SignIn(None);
             }
             Msg::Gateway(event) => return self.on_gateway(event),
             Msg::Select(id) => return self.select(id),
@@ -826,7 +936,11 @@ impl App {
                 }
             }
             Msg::Frame => return self.on_frame(),
-            Msg::Link => {}
+            Msg::OpenLink(url) => {
+                if let Some(open) = self.opts.open.filter(|_| is_web_link(&url)) {
+                    open(url);
+                }
+            }
             Msg::BenchNext => return self.bench_next(),
             Msg::BenchTimeout(seq) => {
                 if self.bench.as_ref().is_some_and(|b| b.seq == seq && b.pending) {
@@ -839,11 +953,16 @@ impl App {
 
     fn on_gateway(&mut self, event: Event) -> Task<Msg> {
         match event {
-            Event::Connected(handle) => {
+            Event::Connected { handle, cookies } => {
                 self.recorder.note(&format!(
                     "connected socket_ms={:.1}",
                     self.started.elapsed().as_secs_f64() * 1000.0
                 ));
+                if let (Some(cookies), Some((endpoint, user))) = (cookies, &self.account) {
+                    let login = SavedLogin { origin: endpoint.origin(), user: user.clone(), cookies };
+                    self.keep_login(login);
+                }
+                self.typed_password = false;
                 self.gateway = Some(handle);
                 self.phase = Phase::Online;
                 self.read_list();
@@ -858,13 +977,25 @@ impl App {
                     self.read_latest(&id, if loaded { Fetch::Refresh } else { Fetch::Open });
                 }
             }
-            Event::Disconnected(reason) => {
+            Event::Disconnected { reason, sign_in } => {
                 self.recorder.note(&format!("disconnected reason={reason}"));
                 self.gateway = None;
                 self.calls.clear();
                 self.opening = false;
                 self.older_pending = false;
-                self.phase = Phase::Offline(reason);
+                if sign_in && self.account.is_some() {
+                    // A refused password leaves the saved session of another sign-in alone.
+                    if !self.typed_password {
+                        self.end_session();
+                    }
+                    self.connection = None;
+                    self.phase = Phase::SignIn(Some(reason));
+                } else if self.typed_password {
+                    self.connection = None;
+                    self.phase = Phase::SignIn(Some(reason));
+                } else {
+                    self.phase = Phase::Offline(reason);
+                }
                 return self.bench_fail();
             }
             Event::Reply { id, reply, received, decoded } => {
@@ -1243,8 +1374,7 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Msg> {
         let main = match &self.phase {
-            Phase::SignIn => self.sign_in(None),
-            Phase::Offline(reason) if self.signing_in() => self.sign_in(Some(reason)),
+            Phase::SignIn(error) => self.sign_in(error.as_deref()),
             // Two places in every layout, each pane always in its own. Containers are transparent
             // in iced's widget tree, so with one place the list's scroller would take over the
             // conversation's scroll position, and the other way round.
@@ -1318,6 +1448,13 @@ impl App {
         if let Some(error) = error {
             form = form.push(text(error).style(text::danger));
         }
+        if let Some(error) = &self.save_error {
+            form = form.push(text(error.as_str()).size(12).style(text::danger));
+        }
+        if self.login.is_some() {
+            let label = text("保存した接続先を削除").size(13);
+            form = form.push(self.tappable(label, Msg::ForgetLogin, false, Length::Shrink, self.target([4, 8], [12, 8])));
+        }
         if self.opts.touch {
             // Near the top: the on-screen keyboard covers the lower half. Where it leaves too
             // little room (a phone on its side), the form scrolls, to the field being typed in.
@@ -1338,8 +1475,18 @@ impl App {
             ]
             .spacing(6)
             .into(),
-            Phase::SignIn => space::horizontal().into(),
+            Phase::SignIn(_) => space::horizontal().into(),
         };
+        let mut top = Column::new().spacing(6);
+        if let Some((endpoint, user)) = &self.account {
+            let who = text(format!("{user} @ {}", endpoint.host)).size(12).style(text::secondary).width(Fill);
+            let out = self.tappable(text("ログアウト").size(12), Msg::SignOut, true, Length::Shrink, self.target([4, 10], [10, 12]));
+            top = top.push(row![who, out].spacing(8).align_y(iced::Alignment::Center));
+        }
+        top = top.push(status);
+        if let Some(error) = &self.save_error {
+            top = top.push(text(error.as_str()).size(11).style(text::danger));
+        }
         let mut list = Column::new().spacing(2);
         let padding = self.target([6, 10], [12, 12]);
         for session in &self.sessions {
@@ -1376,7 +1523,7 @@ impl App {
         let list = scrollable(list).id(list_id()).height(Fill).on_scroll(|v| {
             Msg::ListScrolled(ListView { offset: v.absolute_offset().y, bounds: v.bounds().size(), content: v.content_bounds().size() })
         });
-        container(column![status, list, footer].spacing(8).padding(10))
+        container(column![top, list, footer].spacing(8).padding(10))
             .width(width)
             .height(Fill)
             .style(container::rounded_box)
@@ -1470,12 +1617,14 @@ impl App {
                     let content: Element<'a, Msg> = match self.md.get(session, entry.key) {
                         Some(items) => {
                             let settings = markdown::Settings::with_text_size(15, &self.theme());
-                            let md = if self.opts.touch {
-                                markdown::view_with(items, settings, &crate::touch::Viewer)
+                            if self.opts.touch {
+                                // A link is followed on a tap only: not by a drag that starts on it.
+                                let md = markdown::view_with(items, settings, &crate::touch::Viewer)
+                                    .map(|url| Msg::Tap(Box::new(Msg::OpenLink(url))));
+                                crate::touch::tap_as_click(md)
                             } else {
-                                markdown::view(items, settings)
-                            };
-                            md.map(|_| Msg::Link)
+                                markdown::view(items, settings).map(Msg::OpenLink)
+                            }
                         }
                         None => text(entry.text.as_str()).size(15).into(),
                     };
@@ -1571,6 +1720,13 @@ impl iced::advanced::widget::Operation<f32> for FocusedField {
             _ => Outcome::None,
         }
     }
+}
+
+/// Whether a link may be opened outside the app: a web or mail address with nothing odd in it.
+fn is_web_link(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    ["https://", "http://", "mailto:"].iter().any(|scheme| lower.starts_with(scheme))
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 /// How far to scroll a view that is at `viewport` on screen and scrolled by `offset` for `field`
@@ -1852,6 +2008,126 @@ mod tests {
         assert!(app.thread.is_none() && app.selected.is_none());
     }
 
+    #[derive(Debug, Default)]
+    struct MemoryVault(Mutex<Option<Vec<u8>>>);
+
+    impl Vault for MemoryVault {
+        fn load(&self) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().clone()
+        }
+        fn store(&self, data: &[u8]) -> Result<(), String> {
+            *self.0.lock().unwrap() = Some(data.to_vec());
+            Ok(())
+        }
+        fn clear(&self) {
+            *self.0.lock().unwrap() = None;
+        }
+    }
+
+    const ORIGIN: &str = "http://127.0.0.1:9321";
+
+    fn saved_login() -> SavedLogin {
+        let cookies = Cookies::from_pairs(vec![("at".into(), "1".into())]);
+        SavedLogin { origin: ORIGIN.into(), user: "u".into(), cookies }
+    }
+
+    /// An app started with `opts` over a vault holding `login`.
+    fn started_with(login: &SavedLogin, opts: Options) -> (App, Arc<MemoryVault>) {
+        let vault = Arc::new(MemoryVault::default());
+        vault.store(&login.to_bytes()).unwrap();
+        let (app, _) = App::new(Options { vault: Some(vault.clone()), ..opts }, Instant::now());
+        (app, vault)
+    }
+
+    fn kept(vault: &MemoryVault) -> Option<SavedLogin> {
+        vault.load().and_then(|d| SavedLogin::from_bytes(&d))
+    }
+
+    fn disconnect(app: &mut App, sign_in: bool) {
+        let _ = app.on_gateway(Event::Disconnected { reason: "r".into(), sign_in });
+    }
+
+    #[test]
+    fn a_saved_session_connects_at_start_unless_another_server_is_asked_for() {
+        let (app, _) = started_with(&saved_login(), Options::default());
+        assert_eq!(app.phase, Phase::Connecting);
+        assert_eq!((app.url_input.as_str(), app.user_input.as_str()), (ORIGIN, "u"));
+        let same = Options { url: Some(format!("{ORIGIN}/")), user: Some("u".into()), ..Options::default() };
+        assert_eq!(started_with(&saved_login(), same).0.phase, Phase::Connecting);
+        for opts in [
+            Options { url: Some("http://127.0.0.1:1".into()), ..Options::default() },
+            Options { user: Some("other".into()), ..Options::default() },
+        ] {
+            assert_eq!(started_with(&saved_login(), opts).0.phase, Phase::SignIn(None));
+        }
+        let mut signed_out = saved_login();
+        signed_out.cookies = Cookies::default();
+        let (app, _) = started_with(&signed_out, Options::default());
+        assert_eq!(app.phase, Phase::SignIn(None));
+        assert_eq!(app.user_input, "u", "the form is filled in");
+    }
+
+    #[test]
+    fn a_refused_session_is_forgotten_but_not_the_account() {
+        let (mut app, vault) = started_with(&saved_login(), Options::default());
+        disconnect(&mut app, true);
+        assert!(matches!(app.phase, Phase::SignIn(Some(_))));
+        let login = kept(&vault).unwrap();
+        assert!(login.cookies.is_empty());
+        assert_eq!(login.user, "u");
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_the_session_and_reconnects_with_it() {
+        let (mut app, vault) = started_with(&saved_login(), Options::default());
+        disconnect(&mut app, false);
+        assert_eq!(app.phase, Phase::Offline("r".into()));
+        let generation = app.generation;
+        let _ = app.update(Msg::Reconnect);
+        assert_eq!(app.phase, Phase::Connecting);
+        assert!(app.generation > generation);
+        assert_eq!(kept(&vault), Some(saved_login()));
+    }
+
+    #[test]
+    fn a_wrong_password_leaves_the_saved_session_of_another_sign_in() {
+        let (mut app, vault) = started_with(&saved_login(), Options::default());
+        app.url_input = ORIGIN.into();
+        app.password_input = "wrong".into();
+        let _ = app.update(Msg::SignIn);
+        disconnect(&mut app, true);
+        assert!(matches!(app.phase, Phase::SignIn(Some(_))));
+        assert_eq!(kept(&vault), Some(saved_login()));
+        // A password sign-in that could not connect goes back to the form too.
+        app.password_input = "p".into();
+        let _ = app.update(Msg::SignIn);
+        disconnect(&mut app, false);
+        assert!(matches!(app.phase, Phase::SignIn(Some(_))));
+    }
+
+    #[test]
+    fn signing_out_ends_the_session_and_forgetting_removes_the_account() {
+        let (mut app, vault) = started_with(&saved_login(), Options::default());
+        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 1 });
+        let _ = app.update(Msg::SignOut);
+        assert_eq!(app.phase, Phase::SignIn(None));
+        assert!(app.sessions.is_empty() && app.connection.is_none() && app.account.is_none());
+        assert!(kept(&vault).unwrap().cookies.is_empty());
+        let _ = app.update(Msg::ForgetLogin);
+        assert_eq!(kept(&vault), None);
+        assert!(app.url_input.is_empty() && app.user_input.is_empty());
+    }
+
+    #[test]
+    fn only_web_and_mail_links_are_opened() {
+        for good in ["https://example.com/a?b=c#d", "HTTP://example.com", "mailto:a@example.com"] {
+            assert!(is_web_link(good), "{good}");
+        }
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "intent://x", "https://a b", "https://a\n", "example.com", ""] {
+            assert!(!is_web_link(bad), "{bad}");
+        }
+    }
+
     #[tokio::test]
     async fn a_benchmark_of_one_conversation_times_every_open() {
         let mut app = showing(1..=3, None);
@@ -1877,7 +2153,7 @@ mod tests {
         let _ = app.bench_next();
         let seq = app.bench.as_ref().unwrap().seq;
         let _ = app.update(Msg::BenchTimeout(seq));
-        let _ = app.on_gateway(Event::Disconnected("x".into()));
+        disconnect(&mut app, false);
         assert_eq!(app.recorder.records.len(), 1);
         assert!(!app.recorder.records[0].ok);
         assert_eq!(app.bench.as_ref().unwrap().done, 1);
@@ -1911,7 +2187,7 @@ mod tests {
     fn a_list_that_failed_can_be_read_again_while_connected() {
         let (mut app, _) = App::new(Options::default(), Instant::now());
         let (handle, _sent) = Handle::detached();
-        let _ = app.on_gateway(Event::Connected(handle));
+        let _ = app.on_gateway(Event::Connected { handle, cookies: None });
         let (&id, _) = app.calls.iter().next().unwrap();
         reply(&mut app, id, Reply::Failed("Gateway が時間内に応答しませんでした".into()));
         assert!(app.list_error.is_some() && app.calls.is_empty());

@@ -1,7 +1,7 @@
 # Hermes Lite（Android 版）
 
 Rust 版クライアント（[`desktop/`](../README.md)）の画面を、そのまま Android アプリとして動かします（[#29](https://github.com/medaka0213/hermes-android/issues/29)、[#31](https://github.com/medaka0213/hermes-android/issues/31)）。v0.6.0-trial からは、これがこのリポジトリの Android アプリです（Java 版は削除しました）。
-UI は PC 版と同じ iced のコード（`hermes-desktop`）で、この crate は GameActivity の入口（`android_main`）と、Android でしか要らないもの（フォント、画面の余白、クリップボード、引数の読み方）だけを持ちます。Java 側は `apk/` の `HermesActivity`（GameActivity を継承し、余白の通知とクリップボードだけを受け持つ）です。
+UI は PC 版と同じ iced のコード（`hermes-desktop`）で、この crate は GameActivity の入口（`android_main`）と、Android でしか要らないもの（フォント、画面の余白、クリップボード、リンクを開く、サインインの保存、引数の読み方）だけを持ちます。Java 側は `apk/` の `HermesActivity`（GameActivity を継承し、余白の通知、クリップボード、リンク、Android Keystore だけを受け持つ）です。
 
 - パッケージ名は `io.github.medaka0213.hermes.lite`。Java 版（`io.github.medaka0213.hermes.trial`）とは別のアプリなので、並べて入れられます
 - 読み取り専用です（会話一覧と履歴の表示）。送信・承認・通知はありません。Java 版との差は [docs/rust-migration.md](../../docs/rust-migration.md) にまとめています
@@ -44,6 +44,8 @@ adb shell am start -n io.github.medaka0213.hermes.lite/.HermesActivity
 - 入力欄はソフトウェアキーボードで入力できます（日本語の変換中の文字も欄に表示）。キーボードの「完了」はサインインです。戻るキーで閉じたキーボードは、欄をもう一度タップすると出ます
 - サインイン画面は、キーボードで狭くなる（横持ちなど）とスクロールし、入力中の欄をキーボードの上に出します
 - メッセージを長押し（約 0.5 秒、指を 10 dp 以上動かさない）すると本文をクリップボードにコピーします。長押しのあとに指を離してもタップにはなりません
+- 返信の中の `http` / `https` / `mailto` のリンクは、タップ（指を 10 dp 以上動かさない）するとほかのアプリで開きます
+- サインインの状態は `files/login` に、Android Keystore の AES-GCM の鍵で暗号化して保存します（`android:allowBackup="false"`）。パスワードは保存しません。ログアウトするとセッションの Cookie を消し、「保存した接続先を削除」でファイルごと消します
 
 ## Android で足りないもの（winit 0.30 / iced 0.14 の制約）
 
