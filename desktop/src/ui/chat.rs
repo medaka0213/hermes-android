@@ -80,6 +80,19 @@ pub(super) struct Chat {
 }
 
 impl Chat {
+    /// Puts `text` after the message being typed, also while the composer answers a question.
+    pub fn append(&mut self, text: &str) {
+        let typed = if self.answering.is_some() { self.set_aside.clone() } else { self.composer.text() };
+        let typed = typed.trim_end();
+        let next = if typed.is_empty() { text.to_string() } else { format!("{typed}\n{text}") };
+        if self.answering.is_some() {
+            self.set_aside = next;
+        } else {
+            self.composer = text_editor::Content::with_text(&next);
+            self.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        }
+    }
+
     /// Whether the composer is answering a question rather than holding a prompt.
     pub(super) fn answering(&self) -> bool {
         self.answering.is_some()
@@ -698,6 +711,7 @@ impl App {
                 self.list.fresh = Some(id.clone());
                 let row = SessionRow { id, last_active: now, ..SessionRow::default() };
                 self.sessions.insert(0, row);
+                self.place_shared();
                 Task::none()
             }
             Reply::Failed(reason) => self.create_failed(visit, &reason),
@@ -1427,6 +1441,26 @@ mod tests {
         let choose = t.app.offered(0).unwrap();
         let _ = t.app.update(Msg::Command(choose));
         assert_eq!(t.typed(), "@", "not put into text that lacks what is composed");
+    }
+
+    #[test]
+    fn shared_text_follows_the_draft_of_the_conversation_chosen_next() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("下書き");
+        t.app.width = 400.0;
+        let _ = t.app.update(Msg::Shared("https://example.com".into()));
+        assert_eq!((t.app.pane, t.typed().as_str()), (Pane::List, "下書き"), "waits to be placed");
+        let _ = t.app.update(Msg::Select("s".into()));
+        assert_eq!((t.typed().as_str(), t.app.shared.as_deref()), ("下書き\nhttps://example.com", None));
+        // Dropped, it goes nowhere; a new conversation takes it like any other.
+        let _ = t.app.update(Msg::Shared("x".into()));
+        let _ = t.app.update(Msg::DropShared);
+        let _ = t.app.update(Msg::Shared("共有".into()));
+        let _ = t.app.update(Msg::NewChat);
+        let (id, _) = t.call("session.create");
+        t.answer(id, Reply::Value(snapshot("n", "sub2")));
+        assert_eq!(t.typed(), "共有");
     }
 
     #[test]
