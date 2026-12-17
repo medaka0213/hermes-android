@@ -99,6 +99,9 @@ fn queued(rows: &Value) -> Vec<Queued> {
         .collect()
 }
 
+/// Stands for the part of a streamed reply that was not received.
+const GAP: &str = "\n\n…\n\n";
+
 impl Live {
     /// From a `session.resume` or `session.create` result. `None` when it is not one.
     pub fn from_snapshot(snapshot: &Value) -> Option<Self> {
@@ -124,14 +127,19 @@ impl Live {
     }
 
     /// Takes the turn in progress over from an earlier attach of the same conversation, which may
-    /// have streamed text a new snapshot does not carry.
+    /// have streamed text a new snapshot does not carry. When the server went on in between, what
+    /// was missed is marked: it comes with the stored reply.
     pub fn keep_turn(&mut self, earlier: Live) {
         if self.running && earlier.running && earlier.execution_generation == self.execution_generation {
+            let missed = earlier.replay_epoch != self.replay_epoch || earlier.last_sequence < self.last_sequence;
             self.stream = earlier.stream;
             self.segment = earlier.segment;
             self.tool = earlier.tool;
             self.status = earlier.status;
-            self.partial = earlier.partial;
+            self.partial = earlier.partial || missed;
+            if missed && !self.stream.is_empty() && !self.stream.ends_with(GAP) {
+                self.stream.push_str(GAP);
+            }
         }
         if self.title.is_none() {
             self.title = earlier.title;
@@ -358,6 +366,13 @@ mod tests {
         let mut again = Live::from_snapshot(&snap).unwrap();
         again.keep_turn(live.clone());
         assert_eq!(again.stream, "half");
+        assert!(!again.partial);
+        // The server went on while not heard: what is missing is marked.
+        let mut moved = snap.clone();
+        moved["last_sequence"] = json!(12);
+        let mut after = Live::from_snapshot(&moved).unwrap();
+        after.keep_turn(live.clone());
+        assert_eq!((after.stream.as_str(), after.partial), ("half\n\n…\n\n", true));
         let mut later = Live::from_snapshot(&snapshot()).unwrap();
         later.keep_turn(live);
         assert_eq!(later.stream, "", "not running any more");
