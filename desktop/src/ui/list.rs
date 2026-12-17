@@ -1105,8 +1105,14 @@ mod tests {
         let failed = json!({"type": "message.complete", "session_id": "a", "seq": 8, "replay_epoch": "e", "payload": {"status": "error"}});
         t.answer(id, Reply::Value(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": false, "events": [failed]})));
         assert_eq!(t.app.marks.badge(&grown), Some(marks::Badge::Failed));
-        // Opened, it is read.
+        // Opened, it is read once its rows are in.
         let _ = t.app.update(Msg::Select("a".into()));
+        assert_eq!(t.app.marks.badge(&grown), Some(marks::Badge::Failed), "not read before its rows are in");
+        let (id, _) = t.call("session.transcript");
+        let page = Page { session_id: "a".into(), rows: 0, entries: Vec::new(), trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(id, Reply::Transcript(Box::new(page)));
+        // Any change of the screen is what marks it read.
+        let _ = t.app.update(Msg::List(ListMsg::Search(String::new())));
         assert_eq!(t.app.marks.badge(&grown), None);
     }
 

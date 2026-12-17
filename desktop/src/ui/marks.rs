@@ -148,6 +148,11 @@ impl Marks {
         self.left.clear();
     }
 
+    /// Whether `count` is the newest message count a check was made for.
+    pub fn latest_check(&self, session: &str, count: u64) -> bool {
+        self.checked.get(session) == Some(&count)
+    }
+
     /// The failure check of `session` was not answered: it is made again.
     pub fn uncheck(&mut self, session: &str) {
         self.checked.remove(session);
