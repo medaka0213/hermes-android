@@ -1382,6 +1382,7 @@ impl App {
             Event::Disconnected { reason, sign_in } => {
                 self.recorder.note(&format!("disconnected reason={reason}"));
                 self.gateway = None;
+                self.commands_disconnected();
                 self.calls.clear();
                 self.opening = false;
                 self.older_pending = false;
