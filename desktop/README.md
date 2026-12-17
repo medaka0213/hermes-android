@@ -9,7 +9,7 @@ Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes
 | ディレクトリ | crate | 中身 |
 | --- | --- | --- |
 | `core/` | `hermes-core` | UI に依存しない部分: Gateway との接続（`/api/ws`）、履歴のページ、上限付きキャッシュ、通知の判定（`watch.rs`。Android が使う） |
-| `src/` | `hermes-desktop` | iced の画面（`ui.rs`、一覧は `ui/list.rs`、会話は `ui/chat.rs`、タッチ操作は `touch.rs`）、引数（`cli.rs`）、PC 向けの実行ファイル |
+| `src/` | `hermes-desktop` | iced の画面（`ui.rs`、一覧は `ui/list.rs`、会話は `ui/chat.rs`、設定とテーマは `ui/settings.rs`、タッチ操作は `touch.rs`）、引数（`cli.rs`）、PC 向けの実行ファイル |
 | `android/` | `hermes-android` | 同じ画面を Android の GameActivity として動かす入口と APK のビルド |
 | `vendor/iced_winit/` | （パッチ） | Android の起動と一時停止・再開のための iced_winit 0.14.1 の修正（[PATCH.md](vendor/iced_winit/PATCH.md)） |
 | `vendor/winit/` | （パッチ） | Android のソフトウェアキーボードの文字を IME イベントにする winit 0.30.13 の修正（[PATCH.md](vendor/winit/PATCH.md)） |

@@ -15,7 +15,9 @@ import android.view.View;
 import android.widget.Toast;
 
 import androidx.core.graphics.Insets;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.androidgamesdk.GameActivity;
 
@@ -36,6 +38,15 @@ public final class HermesActivity extends GameActivity {
                 | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
         onInsets(covered.left, covered.top, covered.right, covered.bottom);
         return super.onApplyWindowInsets(view, insets);
+    }
+
+    /** Draws the bars' icons for the app's background: called by the native code. */
+    public void setDarkBars(boolean dark) {
+        runOnUiThread(() -> {
+            WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+            bars.setAppearanceLightStatusBars(!dark);
+            bars.setAppearanceLightNavigationBars(!dark);
+        });
     }
 
     /** Puts {@code text} on the clipboard: called by the native code on a long press. */

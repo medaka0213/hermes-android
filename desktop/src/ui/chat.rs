@@ -770,7 +770,8 @@ impl App {
             };
             container::Style {
                 background: Some(pair.color.into()),
-                text_color: Some(pair.text),
+                // A dead button reads as one: its words are faded.
+                text_color: Some(if enabled { pair.text } else { pair.text.scale_alpha(0.4) }),
                 border: iced::border::rounded(4),
                 ..container::Style::default()
             }
