@@ -299,7 +299,9 @@ impl App {
                 if value_text(&ack, "status") == "already_resolved" {
                     self.chat.notice = Some("この質問はすでに回答されていました".into());
                 }
-                if typed.is_some_and(|t| t == self.chat.composer.text()) {
+                // Only while it still answers this one: a question settled first has already
+                // given the composer back.
+                if self.chat.answering.as_deref() == Some(prompt) && typed.is_some_and(|t| t == self.chat.composer.text()) {
                     self.chat.composer = text_editor::Content::new();
                 }
                 if let Some(live) = &mut self.chat.live {
@@ -470,7 +472,12 @@ impl App {
     /// Empties the composer (or the draft) of `session` if it still holds just what was sent.
     fn clear_sent(&mut self, session: &str, sent: &str) {
         if self.selected.as_deref() == Some(session) {
-            if self.chat.composer.text() == sent {
+            // While the composer answers a question, the message is the one put aside.
+            if self.chat.answering.is_some() {
+                if self.chat.set_aside == sent {
+                    self.chat.set_aside.clear();
+                }
+            } else if self.chat.composer.text() == sent {
                 self.chat.composer = text_editor::Content::new();
             }
         } else if self.chat.drafts.get(session).is_some_and(|d| d == sent) {
@@ -757,7 +764,7 @@ impl App {
     }
 
     /// The question or approval waiting for an answer, above the composer: the oldest one.
-    pub(super) fn prompt_view(&self) -> Element<'_, Msg> {
+    pub(super) fn prompt_view<'a>(&'a self) -> Element<'a, Msg> {
         // Nothing, in a place of its own (see `composer_view`).
         let live = self.chat.live.as_ref().filter(|_| self.selected.is_some());
         let Some((live, prompt)) = live.and_then(|l| Some((l, l.prompts.first()?))) else { return Column::new().into() };
@@ -778,10 +785,9 @@ impl App {
         let card = container(card).padding(10).width(Fill).style(container::bordered_box);
         // Never more than half of what is in view; the rest scrolls.
         let visible = self.height - self.insets.top - self.insets.bottom;
-        container(scrollable(container(card).padding([4, 10])))
-            .max_height((visible * 0.5).max(120.0))
-            .width(Fill)
-            .into()
+        let card = scrollable(container(card).padding([4, 10])).id(prompt_scroller_id());
+        let card: Element<'a, Msg> = container(card).max_height((visible * 0.5).max(120.0)).width(Fill).into();
+        if self.opts.touch { crate::touch::on_hold(card, Msg::PromptTouched) } else { card }
     }
 
     fn approval<'a>(&'a self, mut card: Column<'a, Msg>, live: &'a Live, prompt: &'a Prompt, free: bool) -> Column<'a, Msg> {
@@ -1424,6 +1430,33 @@ mod tests {
         let _ = t.app.select("t".into());
         let _ = t.app.select("s".into());
         assert_eq!(t.app.chat.drafts.get("s").map(String::as_str), Some("書きかけ"));
+    }
+
+    #[test]
+    fn an_answer_acknowledged_after_its_question_settled_leaves_the_draft() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("yes");
+        t.event(1, "clarify.request", clarify("q1", false));
+        t.type_text("yes");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("clarify.respond");
+        t.event(2, "clarify.settled", json!({"prompt_id": "q1"}));
+        t.answer(id, Reply::Value(json!({"status": "resolved", "prompt_id": "q1"})));
+        assert_eq!(t.typed(), "yes", "the message typed before the question");
+    }
+
+    #[test]
+    fn a_message_accepted_while_put_aside_does_not_come_back() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("go");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        t.event(1, "clarify.request", clarify("q1", false));
+        t.answer(id, receipt("started"));
+        t.event(2, "clarify.settled", json!({"prompt_id": "q1"}));
+        assert_eq!(t.typed(), "");
     }
 
     #[test]
