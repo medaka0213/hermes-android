@@ -1103,8 +1103,13 @@ impl App {
 
     /// Keeps the read marks in step with what is on screen.
     fn note_viewed(&mut self) {
-        // Read once its rows are in: a conversation not yet loaded has not been seen.
-        let now = self.on_screen().filter(|id| self.thread.as_ref().is_some_and(|t| t.loaded && t.session_id == *id)).map(str::to_string);
+        // Read once its newest rows are in: a conversation shown from the cache, or not yet loaded,
+        // has not been seen as it is now.
+        let settled = self.applied_read >= self.reads;
+        let now = self
+            .on_screen()
+            .filter(|id| settled && self.thread.as_ref().is_some_and(|t| t.loaded && t.session_id == *id))
+            .map(str::to_string);
         let (live, chat, sessions) = (self.chat.live.as_ref(), &self.chat, &self.sessions);
         let next = self.list.requested + 1;
         // One left while its turn runs still has its reply to come.

@@ -114,7 +114,7 @@ impl App {
         // A command's answer is not waited for here: what it did is said where its conversation is.
         let unanswered: Vec<String> = self.calls.values().filter_map(|c| super::command::ran_for(c).map(str::to_string)).collect();
         for session in unanswered {
-            self.note(&session, super::command::UNCONFIRMED_COMMAND.into());
+            self.chat.keep_note(&session, super::command::UNCONFIRMED_COMMAND.into());
         }
         let unsent = self.chat.take_unsent();
         // What is still being subscribed to is left when its answer comes.
