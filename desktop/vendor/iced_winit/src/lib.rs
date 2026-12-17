@@ -1238,10 +1238,12 @@ async fn run_instance<P>(
                             #[cfg(target_os = "android")]
                             if let winit::event::WindowEvent::Touch(winit::event::Touch {
                                 phase: winit::event::TouchPhase::Started,
+                                location,
                                 ..
                             }) = &window_event
                             {
-                                window.touched = true;
+                                let y = location.y as f32 / window.state.scale_factor();
+                                window.touched = Some(y);
                             }
 
                             window.state.update(
