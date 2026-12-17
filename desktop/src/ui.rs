@@ -413,7 +413,7 @@ pub enum Msg {
     StreamMeasured(Size),
     AutoReconnect(u64),
     /// Whether the keyboard is composing text.
-    Composing(bool),
+    Composing(String),
     /// The list's search, filters and actions.
     List(list::ListMsg),
     /// The settings.
@@ -461,10 +461,10 @@ fn platform_event(event: iced::Event, status: iced::event::Status, window: windo
             Some(Msg::Back)
         }
         iced::Event::Touch(event) => Some(Msg::Touch(event)),
-        iced::Event::InputMethod(event) => Some(Msg::Composing(matches!(
-            event,
-            iced::advanced::input_method::Event::Preedit(text, _) if !text.is_empty()
-        ))),
+        iced::Event::InputMethod(event) => Some(Msg::Composing(match event {
+            iced::advanced::input_method::Event::Preedit(text, _) => text,
+            _ => String::new(),
+        })),
         _ => None,
     }
 }
@@ -1113,8 +1113,9 @@ impl App {
                 self.chat.composer.perform(action);
                 self.complete();
             }
-            Msg::Composing(composing) => {
-                self.chat.composing = composing;
+            Msg::Composing(preedit) => {
+                self.chat.composing = !preedit.is_empty();
+                self.commands.composing(preedit);
                 self.complete();
             }
             Msg::Command(msg) => return self.command_update(msg),

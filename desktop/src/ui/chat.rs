@@ -1014,7 +1014,6 @@ mod tests {
     use hermes_core::gateway::Command;
     use tokio::sync::mpsc::UnboundedReceiver;
 
-    use super::super::command::CommandMsg;
     use super::super::message::MessageOp;
 
     struct Bench {
@@ -1387,7 +1386,10 @@ mod tests {
         assert_eq!(params["word"], "@sr");
         t.answer(id, Reply::Value(json!({"items": [{"text": "@src/"}]})));
         t.drain();
-        let _ = t.app.update(Msg::Command(CommandMsg::Choose(0)));
+        // The touch on the button enters what was composed and asks anew before the finger lifts.
+        let choose = t.app.offered(0).unwrap();
+        let _ = t.app.update(Msg::Composing(String::new()));
+        let _ = t.app.update(Msg::Command(choose));
         assert_eq!(t.typed(), "見て @src/");
         // A folder goes on being completed.
         let (_, params) = t.call("complete.path");

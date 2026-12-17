@@ -1,7 +1,7 @@
 //! Slash commands, the completion of commands and `@` references, and the panel that shows what a
 //! command said: its output, the usage of the context, and the checkpoints to roll back to.
 
-use iced::widget::{Column, Row, column, container, row, scrollable, text, text_editor};
+use iced::widget::{Column, Row, column, container, mouse_area, row, scrollable, text, text_editor};
 use iced::widget::text_editor::{Cursor, Position};
 use serde_json::Value;
 
@@ -15,7 +15,10 @@ use super::*;
 const SHOWN: usize = 12;
 /// The commands this client runs itself; the Gateway's own are offered besides them.
 const BUILT_IN: [&str; 3] = ["/compact", "/usage", "/rollback"];
-const PANEL_HEIGHT: f32 = 220.0;
+/// How tall a panel's contents are at most, and at least where the window is short.
+const PANEL_HEIGHT: (f32, f32) = (48.0, 220.0);
+/// What the panel leaves of the window for the title, its own heading and the composer.
+const PANEL_REST: f32 = 190.0;
 
 #[derive(Debug, Default)]
 pub(super) struct Commands {
@@ -24,10 +27,18 @@ pub(super) struct Commands {
     /// The word `items` were asked for.
     offered_for: Option<Word>,
     panel: Option<Panel>,
+    /// What the keyboard is composing at the cursor: not in the editor yet, but already a word.
+    preedit: String,
+}
+
+impl Commands {
+    pub(super) fn composing(&mut self, preedit: String) {
+        self.preedit = preedit;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Item {
+pub struct Item {
     /// Shown on the chip.
     label: String,
     /// What takes the word's place.
@@ -36,7 +47,7 @@ struct Item {
 
 /// The word at the cursor that can be completed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Word {
+pub enum Word {
     /// The composer holds only the start of a command.
     Command(String),
     /// An `@` reference, at these bytes of the cursor's line.
@@ -68,8 +79,10 @@ pub(super) enum Asked {
 
 #[derive(Debug, Clone)]
 pub enum CommandMsg {
-    /// Takes the completion offered in this place.
-    Choose(usize),
+    /// Takes a completion, offered for this word. Both are kept as they were when the button was
+    /// drawn: the touch that presses it makes the keyboard enter what it was composing, and the
+    /// completions are asked for anew meanwhile.
+    Choose(Item, Word),
     ClosePanel,
     Compact,
     Checkpoint(usize),
@@ -97,16 +110,22 @@ fn reference_at(line: &str, column: usize) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-fn word_at(content: &text_editor::Content) -> Option<Word> {
-    let all = content.text();
-    let all = all.trim_end_matches('\n');
-    if all.starts_with('/') && !all.contains(char::is_whitespace) {
-        return Some(Word::Command(all.to_string()));
-    }
+/// The word at the cursor, with `preedit` taken as typed there: a keyboard composes a word
+/// before it enters it, and a finger coming down on a completion enters it first.
+fn word_at(content: &text_editor::Content, preedit: &str) -> Option<Word> {
     let Position { line, column } = content.cursor().position;
-    let held = content.line(line)?;
-    let (start, end) = reference_at(&held.text, column)?;
-    let word = held.text.get(start..column.min(held.text.len()))?.to_string();
+    let mut lines: Vec<String> = content.text().trim_end_matches('\n').split('\n').map(str::to_string).collect();
+    let held = lines.get_mut(line)?;
+    let column = (0..=column.min(held.len())).rev().find(|&i| held.is_char_boundary(i))?;
+    held.insert_str(column, preedit);
+    let column = column + preedit.len();
+    let all = lines.join("\n");
+    if all.starts_with('/') && !all.contains(char::is_whitespace) {
+        return Some(Word::Command(all));
+    }
+    let held = &lines[line];
+    let (start, end) = reference_at(held, column)?;
+    let word = held[start..column].to_string();
     Some(Word::Path { word, line, start, end })
 }
 
@@ -182,8 +201,8 @@ fn checkpoints(result: &Value) -> Vec<(String, String)> {
 impl App {
     /// What is at the cursor changed: asks what can complete it, one question at a time.
     pub(super) fn complete(&mut self) {
-        let free = !self.chat.composing && !self.chat.answering() && self.chat.live.is_some() && self.gateway.is_some();
-        let word = word_at(&self.chat.composer).filter(|_| free);
+        let free = !self.chat.answering() && self.chat.live.is_some() && self.gateway.is_some();
+        let word = word_at(&self.chat.composer, &self.commands.preedit).filter(|_| free);
         if word != self.commands.offered_for {
             self.commands.items.clear();
         }
@@ -343,7 +362,9 @@ impl App {
         }
         let output = [field("output"), field("notice")].into_iter().find(|s| !s.is_empty());
         if let Some(output) = output {
-            self.commands.panel = Some(Panel::Said { title: command.clone(), body: transcript::truncate(output, 8 * 1024).to_string() });
+            // Shown as text, so without the marks that would have made it bold or code.
+            let body = transcript::truncate(output, 8 * 1024).replace("**", "").replace('`', "");
+            self.commands.panel = Some(Panel::Said { title: command.clone(), body });
         }
         let message = field("message");
         if matches!(kind, "send" | "skill") && !message.is_empty() {
@@ -358,7 +379,7 @@ impl App {
 
     pub(super) fn command_update(&mut self, msg: CommandMsg) -> Task<Msg> {
         match msg {
-            CommandMsg::Choose(at) => return self.choose(at),
+            CommandMsg::Choose(item, word) => return self.choose(item, word),
             CommandMsg::ClosePanel => self.commands.panel = None,
             CommandMsg::Compact => {
                 self.commands.panel = None;
@@ -389,13 +410,15 @@ impl App {
         Task::none()
     }
 
+    /// What the completion's button in this place asks for.
+    pub(super) fn offered(&self, at: usize) -> Option<CommandMsg> {
+        Some(CommandMsg::Choose(self.commands.items.get(at)?.clone(), self.commands.offered_for.clone()?))
+    }
+
     /// Puts a completion where its word is.
-    fn choose(&mut self, at: usize) -> Task<Msg> {
-        let (Some(item), Some(word)) = (self.commands.items.get(at).cloned(), self.commands.offered_for.clone()) else {
-            return Task::none();
-        };
+    fn choose(&mut self, item: Item, word: Word) -> Task<Msg> {
         // The cursor may have left the word the chips were offered for.
-        if word_at(&self.chat.composer).as_ref() != Some(&word) {
+        if word_at(&self.chat.composer, &self.commands.preedit).as_ref() != Some(&word) {
             self.complete();
             return Task::none();
         }
@@ -431,13 +454,34 @@ impl App {
         if !self.commands.items.is_empty() {
             let mut chips = Row::new().spacing(4);
             for (at, item) in self.commands.items.iter().enumerate() {
-                chips = chips.push(self.action(text(item.label.as_str()).size(12), Msg::Command(CommandMsg::Choose(at)), [3, 8]));
+                if let Some(choose) = self.offered(at) {
+                    chips = chips.push(self.chip(item.label.as_str(), Msg::Command(choose)));
+                }
             }
-            let sideways = scrollable(chips).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden()));
-            parts = parts.push(if self.opts.touch { crate::touch::lock_direction(sideways) } else { sideways.into() });
+            parts = parts.push(scrollable(chips).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden())));
             any = true;
         }
         any.then(|| parts.into())
+    }
+
+    /// A completion's button. By touch it is chosen when a finger that came down on it lifts
+    /// without having moved, wherever the button is by then: the touch first makes the keyboard
+    /// enter what it was composing, and putting its suggestions away moves everything.
+    fn chip<'a>(&self, label: &'a str, msg: Msg) -> Element<'a, Msg> {
+        if !self.opts.touch {
+            return self.action(text(label).size(12), msg, [3, 8]);
+        }
+        let filled = |theme: &iced::Theme| {
+            let pair = theme.extended_palette().primary.base;
+            container::Style {
+                background: Some(pair.color.into()),
+                text_color: Some(pair.text),
+                border: iced::border::rounded(2),
+                ..container::Style::default()
+            }
+        };
+        let face = container(text(label).size(12)).padding(self.target([3, 8], [10, 12])).style(filled);
+        mouse_area(face).on_press(Msg::Tap(Box::new(msg))).into()
     }
 
     fn panel_view<'a>(&'a self, panel: &'a Panel) -> Element<'a, Msg> {
@@ -465,7 +509,10 @@ impl App {
         };
         let head = row![text(title).size(13).width(Fill), small("閉じる", CommandMsg::ClosePanel)].align_y(iced::Alignment::Center);
         let scroller = scrollable(container(body).width(Fill).padding([0, 10])).height(Length::Shrink);
-        let held = column![head, container(scroller).max_height(PANEL_HEIGHT)].spacing(6);
+        // A phone on its side with the keyboard up has little to spare: the composer stays.
+        let visible = self.height - self.insets.top - self.insets.bottom;
+        let tallest = (visible - PANEL_REST).clamp(PANEL_HEIGHT.0, PANEL_HEIGHT.1);
+        let held = column![head, container(scroller).max_height(tallest)].spacing(6);
         container(held).padding(8).width(Fill).style(container::bordered_box).into()
     }
 
@@ -491,6 +538,17 @@ mod tests {
         assert_eq!(reference_at("見て @src/ma と", "見て @src/ma".len()), Some(("見て ".len(), "見て @src/ma".len())));
         assert_eq!(reference_at("@", 1), Some((0, 1)));
         assert_eq!((reference_at("a@b", 3), reference_at("@a b", 4), reference_at("", 9)), (None, None, None));
+    }
+
+    #[test]
+    fn a_word_being_composed_counts_as_typed() {
+        let empty = text_editor::Content::new();
+        assert_eq!(word_at(&empty, "/co"), Some(Word::Command("/co".into())));
+        let mut content = text_editor::Content::with_text("見て @");
+        content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        let start = "見て ".len();
+        assert_eq!(word_at(&content, "src"), Some(Word::Path { word: "@src".into(), line: 0, start, end: start + 4 }));
+        assert_eq!(word_at(&empty, "こんにちは"), None);
     }
 
     #[test]
