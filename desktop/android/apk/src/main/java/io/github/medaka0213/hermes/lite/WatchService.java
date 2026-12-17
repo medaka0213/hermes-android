@@ -22,7 +22,8 @@ public final class WatchService extends Service {
     /** The connection's states, as the native watcher numbers them. */
     private static final int CONNECTING = 0, WATCHING = 1, RETRYING = 2, SIGN_IN = 3;
 
-    private boolean started;
+    /** What the watcher started last calls, or null when none runs. */
+    private Receiver receiver;
     /** As the watcher last said: a later start of the service shows it again. */
     private volatile int state = CONNECTING;
 
@@ -45,19 +46,20 @@ public final class WatchService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (!started) {
+        // Also anew when reception was ended and wanted again while this service still stood.
+        if (receiver == null || receiver.since != Notices.ended(this)) {
             System.loadLibrary("hermes_android");
-            nativeStart();
-            started = true;
+            receiver = new Receiver(Notices.ended(this));
+            nativeStart(receiver);
         }
         return START_STICKY;
     }
 
     @Override
     public void onDestroy() {
-        if (started) {
+        if (receiver != null) {
             nativeStop();
-            started = false;
+            receiver = null;
         }
         super.onDestroy();
     }
@@ -76,23 +78,57 @@ public final class WatchService extends Service {
                 .build();
     }
 
-    // Called by the native watcher, on its own thread.
+    /**
+     * What one start of the native watcher calls, on its own thread. It may still be running for a
+     * moment after the sign-in has ended: what it would write then is dropped.
+     */
+    private final class Receiver {
+        /** {@link Notices#ended} when it started. */
+        private final long since;
 
-    /** The saved sign-in, read anew each time: the app may have renewed it. */
-    public byte[] login() {
-        try {
-            return Keys.unseal(Files.readAllBytes(new File(getFilesDir(), "login").toPath()));
-        } catch (IOException absent) {
-            return null;
+        Receiver(long since) {
+            this.since = since;
+        }
+
+        /** The saved sign-in, read anew each time: the app may have renewed it. */
+        public byte[] login() {
+            try {
+                return Keys.unseal(Files.readAllBytes(new File(getFilesDir(), "login").toPath()));
+            } catch (IOException absent) {
+                return null;
+            }
+        }
+
+        /** Keeps cookies the server renewed. */
+        public void keep(byte[] plain) {
+            byte[] sealed = Keys.seal(plain);
+            if (sealed != null) {
+                Notices.during(WatchService.this, since, () -> save(sealed));
+            }
+        }
+
+        public void alert(int kind, String session, String title, String body) {
+            Notices.during(WatchService.this, since, () -> Notices.alert(WatchService.this, kind, session, title, body));
+        }
+
+        public void cancelAlert(String session) {
+            Notices.cancel(WatchService.this, session);
+        }
+
+        public void state(int said) {
+            Notices.during(WatchService.this, since, () -> show(said));
+        }
+
+        public String recall() {
+            return Notices.memory(WatchService.this);
+        }
+
+        public void remember(String memory) {
+            Notices.during(WatchService.this, since, () -> Notices.remember(WatchService.this, memory));
         }
     }
 
-    /** Keeps cookies the server renewed. */
-    public void keep(byte[] plain) {
-        byte[] sealed = Keys.seal(plain);
-        if (sealed == null) {
-            return;
-        }
+    private void save(byte[] sealed) {
         // Its own name: the app writes through "login.part".
         File part = new File(getFilesDir(), "login.watched");
         try (FileOutputStream out = new FileOutputStream(part)) {
@@ -104,34 +140,18 @@ public final class WatchService extends Service {
         part.renameTo(new File(getFilesDir(), "login"));
     }
 
-    public void alert(int kind, String session, String title, String body) {
-        Notices.alert(this, kind, session, title, body);
-    }
-
-    public void cancelAlert(String session) {
-        Notices.cancel(this, session);
-    }
-
-    public void state(int state) {
-        this.state = state;
-        if (state == SIGN_IN) {
+    private void show(int said) {
+        state = said;
+        if (said == SIGN_IN) {
             Notices.alert(this, Notices.SIGN_IN, "sign-in", "", "");
             stopSelf();
             return;
         }
-        getSystemService(NotificationManager.class).notify(Notices.ONGOING_ID, ongoing(state));
-    }
-
-    public String recall() {
-        return Notices.memory(this);
-    }
-
-    public void remember(String memory) {
-        Notices.remember(this, memory);
+        getSystemService(NotificationManager.class).notify(Notices.ONGOING_ID, ongoing(said));
     }
 
     /** Implemented in desktop/android/src/watch.rs. */
-    private native void nativeStart();
+    private native void nativeStart(Receiver receiver);
 
     private native void nativeStop();
 }
