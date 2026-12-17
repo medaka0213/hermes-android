@@ -12,13 +12,15 @@ use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use hermes_core::session::Vault;
 use hermes_desktop::cli::{self, Cli};
 use hermes_desktop::ui::{Insets, Options};
+use jni::objects::{JByteArray, JObject};
 use winit::platform::android::activity::AndroidApp;
 
 const SYSTEM_FONTS: &str = "/system/fonts";
@@ -85,6 +87,10 @@ fn options(files: Option<&Path>) -> Options {
     opts.touch = true;
     opts.insets = Some(insets);
     opts.copy = Some(copy);
+    opts.open = Some(open_link);
+    if let Some(dir) = files {
+        opts.vault = Some(Arc::new(KeystoreVault { path: dir.join("login") }));
+    }
     opts
 }
 
@@ -117,28 +123,82 @@ fn insets() -> Insets {
     Insets { top, right, bottom, left }
 }
 
-/// Puts `text` on the clipboard, through `HermesActivity.copyText` (window_clipboard has no
-/// Android support).
-fn copy(text: String) {
-    let Some(app) = APP.get() else { return };
+/// Runs `call` with the activity, on the current thread attached to the Java VM.
+fn with_activity<T>(call: impl FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<T>) -> Option<T> {
+    let app = APP.get()?;
     // SAFETY: the VM pointer is the process's own, valid for as long as it runs.
     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
     let activity = app.activity_as_ptr();
-    let copied = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-        let text = env.new_string(&text)?;
+    let result = vm.attach_current_thread(|env| -> jni::errors::Result<T> {
         // SAFETY: a global reference android-activity holds for as long as `app` lives; it is
         // only borrowed here, never deleted.
-        let activity = unsafe { jni::objects::JObject::from_raw(env, activity.cast()) };
-        env.call_method(
-            &activity,
-            jni::jni_str!("copyText"),
-            jni::jni_sig!("(Ljava/lang/String;)V"),
-            &[jni::JValue::Object(&text)],
-        )?;
+        let activity = unsafe { JObject::from_raw(env, activity.cast()) };
+        let result = call(env, &activity);
+        // A Java exception left pending would break the next call on this thread.
+        if env.exception_check() {
+            env.exception_clear();
+        }
+        result
+    });
+    result.map_err(|error| log::warn!("jni: {error}")).ok()
+}
+
+/// Puts `text` on the clipboard, through `HermesActivity.copyText` (window_clipboard has no
+/// Android support).
+fn copy(text: String) {
+    with_activity(|env, activity| {
+        let text = env.new_string(&text)?;
+        env.call_method(activity, jni::jni_str!("copyText"), jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::Object(&text)])?;
         Ok(())
     });
-    if let Err(error) = copied {
-        log::warn!("copy: {error}");
+}
+
+/// Opens a link in another app, through `HermesActivity.openLink`.
+fn open_link(url: String) {
+    with_activity(|env, activity| {
+        let url = env.new_string(&url)?;
+        env.call_method(activity, jni::jni_str!("openLink"), jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::Object(&url)])?;
+        Ok(())
+    });
+}
+
+/// `HermesActivity.seal` or `unseal` on `data`: `None` when Java gave null.
+fn keystore(method: &'static jni::strings::JNIStr, data: &[u8]) -> Option<Vec<u8>> {
+    with_activity(|env, activity| {
+        let data = env.byte_array_from_slice(data)?;
+        let result = env
+            .call_method(activity, method, jni::jni_sig!("([B)[B"), &[jni::JValue::Object(&data)])?
+            .l()?;
+        if result.is_null() {
+            return Ok(None);
+        }
+        let result = env.cast_local::<JByteArray>(result)?;
+        env.convert_byte_array(&result).map(Some)
+    })
+    .flatten()
+}
+
+/// The saved sign-in, encrypted with a key of the Android Keystore, in the app's own storage.
+#[derive(Debug)]
+struct KeystoreVault {
+    path: PathBuf,
+}
+
+impl Vault for KeystoreVault {
+    fn load(&self) -> Option<Vec<u8>> {
+        keystore(jni::jni_str!("unseal"), &std::fs::read(&self.path).ok()?)
+    }
+
+    fn store(&self, data: &[u8]) -> Result<(), String> {
+        let sealed = keystore(jni::jni_str!("seal"), data).ok_or("サインインの状態を暗号化できませんでした")?;
+        let part = self.path.with_extension("part");
+        std::fs::write(&part, sealed)
+            .and_then(|()| std::fs::rename(&part, &self.path))
+            .map_err(|e| format!("サインインの状態を保存できませんでした（{}）", e.kind()))
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        hermes_core::session::remove_file(&self.path)
     }
 }
 

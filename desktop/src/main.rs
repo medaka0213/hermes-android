@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use hermes_desktop::cli::{self, Cli, USAGE};
+use hermes_desktop::platform;
 
 /// The release build on Windows is a window program with no console of its own: messages, the
 /// timing lines and the benchmark summary go to the console it was started from, if any.
@@ -49,7 +50,7 @@ mod console {
 fn main() -> iced::Result {
     let started = Instant::now();
     let console = console::attach();
-    let opts = match cli::parse(std::env::args().skip(1)) {
+    let mut opts = match cli::parse(std::env::args().skip(1)) {
         Ok(Cli::Run(opts)) => *opts,
         Ok(Cli::Help) => {
             println!("{USAGE}");
@@ -63,5 +64,7 @@ fn main() -> iced::Result {
             std::process::exit(2);
         }
     };
+    opts.vault = platform::vault();
+    opts.open = Some(platform::open_url);
     hermes_desktop::run(opts, started, (1120.0, 760.0))
 }

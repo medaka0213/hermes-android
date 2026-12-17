@@ -6,6 +6,8 @@
 pub mod cli;
 mod link;
 pub mod metrics;
+#[cfg(not(target_os = "android"))]
+pub mod platform;
 mod touch;
 pub mod ui;
 

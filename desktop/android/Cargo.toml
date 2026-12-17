@@ -14,13 +14,14 @@ path = "src/lib.rs"
 # Empty on other targets, so `cargo build --workspace` on a desktop still works.
 [target.'cfg(target_os = "android")'.dependencies]
 hermes-desktop = { path = ".." }
+hermes-core = { path = "../core" }
 # `advanced` reaches the font database, to add the system fonts fontdb does not find on Android.
 iced = { version = "0.14", default-features = false, features = ["advanced"] }
 iced_winit = "0.14"
 # GameActivity, for its text input (the soft keyboard). The patched winit (../vendor/winit) turns
 # what it types into IME events.
 winit = { version = "0.30", default-features = false, features = ["android-game-activity"] }
-# Calls into the activity's Java side (the clipboard).
+# Calls into the activity's Java side (the clipboard, links and the Keystore).
 jni = "0.22"
 log = "0.4"
 android_logger = { version = "0.15", default-features = false }
