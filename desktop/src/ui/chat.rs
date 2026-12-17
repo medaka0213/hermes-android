@@ -1396,7 +1396,7 @@ mod tests {
         let (id, _) = t.call("slash.exec");
         t.answer(id, Reply::Value(json!({"type": "send", "message": "do it"})));
         let (_, params) = t.call("prompt.submit");
-        assert_eq!(params["text"], "do it");
+        assert_eq!((params["text"].as_str(), params["queued"].as_bool()), (Some("do it"), Some(true)));
     }
 
     #[test]
@@ -1413,6 +1413,37 @@ mod tests {
         assert_eq!((params["session_id"].as_str(), params["text"].as_str()), (Some("s"), Some("do it")));
         assert!(!t.app.close_panel(), "nothing of it over the other conversation");
         assert_eq!(t.app.chat.notice, None);
+    }
+
+    #[test]
+    fn a_commands_prompt_is_kept_while_another_is_on_its_way() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("/skill");
+        let _ = t.app.update(Msg::Submit);
+        let (command, _) = t.call("slash.exec");
+        t.type_text("普通の依頼");
+        let _ = t.app.update(Msg::Submit);
+        t.call("prompt.submit");
+        t.answer(command, Reply::Value(json!({"type": "send", "message": "do it"})));
+        assert_eq!(t.call("prompt.submit").1["text"], "do it");
+    }
+
+    #[test]
+    fn completions_go_on_after_a_late_reply_for_another_conversation() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("/u");
+        t.app.complete();
+        let (first, _) = t.call("complete.slash");
+        let _ = t.app.select("t".into());
+        let (attach, _) = t.call("session.resume");
+        t.answer(attach, Reply::Value(snapshot("t", "sub2")));
+        t.type_text("/c");
+        t.app.complete();
+        assert!(t.drain().iter().all(|c| c.1 != "complete.slash"), "one question at a time");
+        t.answer(first, Reply::Value(json!({"items": []})));
+        assert_eq!(t.call("complete.slash").1["session_id"], "t");
     }
 
     #[test]

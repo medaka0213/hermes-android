@@ -293,7 +293,9 @@ impl App {
         // prompt sent), and what it says waits there; nothing shown here changes.
         let current = self.selected.as_deref() == Some(session.as_str());
         match (asked, reply) {
-            (Asked::Complete { .. } | Asked::Usage { .. } | Asked::Checkpoints { .. } | Asked::Diff { .. }, _) if !current => {}
+            // The one question at a time was for a conversation left since: ask for this one now.
+            (Asked::Complete { .. }, _) if !current => self.complete(),
+            (Asked::Usage { .. } | Asked::Checkpoints { .. } | Asked::Diff { .. }, _) if !current => {}
             (Asked::Complete { word, .. }, reply) => {
                 self.commands.items = match &reply {
                     Reply::Value(result) => items(&word, result),
@@ -373,11 +375,7 @@ impl App {
         }
         let message = field("message");
         if matches!(kind, "send" | "skill") && !message.is_empty() {
-            if current {
-                self.send_text(message.to_string(), false, false);
-            } else {
-                self.submit_to(session.clone(), message.to_string());
-            }
+            self.submit_to(session.clone(), message.to_string());
         } else if output.is_none() || !current {
             self.note(&session, format!("{command} を実行しました"));
         }
@@ -388,10 +386,12 @@ impl App {
         Task::none()
     }
 
-    /// Sends the prompt a command asked for to its conversation, which is not the one in front.
+    /// Sends the prompt a command asked for to its conversation. Queued, so that it is never
+    /// dropped or refused when something else was sent there meanwhile: an idle conversation
+    /// starts it at once.
     fn submit_to(&mut self, session: String, text: String) {
-        let params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text});
-        let call = Call::Submit { session, text, queued: false, composed: false };
+        let params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text, "queued": true});
+        let call = Call::Submit { session, text, queued: true, composed: false };
         self.call("prompt.submit", params, Decode::Value, call);
     }
 
