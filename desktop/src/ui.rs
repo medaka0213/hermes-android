@@ -310,7 +310,7 @@ pub struct App {
     /// Reconnects tried since the last connection, which sets how long the next one waits.
     retries: u32,
     /// A try to reconnect is waiting its turn.
-    retry_pending: bool,
+    retry_pending: Option<u64>,
 }
 
 /// Where the list's scroller is, and the sizes that bound it.
@@ -462,7 +462,7 @@ impl App {
             list_sizes: None,
             chat: chat::Chat::default(),
             retries: 0,
-            retry_pending: false,
+            retry_pending: None,
             list_stale: false,
             opts,
         };
@@ -985,7 +985,10 @@ impl App {
             }
             Msg::Reconnect => return self.reconnect(),
             Msg::AutoReconnect(generation) => {
-                self.retry_pending = false;
+                // A timer of an earlier connection says nothing about the one waiting now.
+                if self.retry_pending == Some(generation) {
+                    self.retry_pending = None;
+                }
                 if generation == self.generation && matches!(self.phase, Phase::Offline(_)) {
                     return self.reconnect();
                 }
@@ -2299,6 +2302,22 @@ mod tests {
         let login = kept(&vault).unwrap();
         assert!(login.cookies.is_empty());
         assert_eq!(login.user, "u");
+    }
+
+    #[test]
+    fn a_reconnect_by_hand_that_fails_is_still_tried_again() {
+        let (mut app, _) = started_with(&saved_login(), Options::default());
+        disconnect(&mut app, false);
+        let first = app.generation;
+        assert_eq!(app.retry_pending, Some(first));
+        let _ = app.update(Msg::Reconnect);
+        disconnect(&mut app, false);
+        let second = app.generation;
+        assert_eq!(app.retry_pending, Some(second), "the earlier timer no longer counts");
+        let _ = app.update(Msg::AutoReconnect(first));
+        assert_eq!((app.retry_pending, app.generation), (Some(second), second));
+        let _ = app.update(Msg::AutoReconnect(second));
+        assert!(app.retry_pending.is_none() && app.generation > second);
     }
 
     #[test]
