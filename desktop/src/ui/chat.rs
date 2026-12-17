@@ -58,6 +58,10 @@ pub(super) struct Chat {
     sent_on: Option<String>,
     /// What to say under a conversation left before its request came back, once it is chosen again.
     notes: HashMap<String, String>,
+    /// The connection the selected conversation's subscription belongs to.
+    followed_on: u64,
+    /// Turns seen to start and subscriptions taken up: what an earlier one was asked no longer applies.
+    turns: u64,
     /// The keyboard is composing (Japanese before conversion): the text is not in the editor yet.
     pub composing: bool,
     /// The clarify question the composer answers, if it does.
@@ -84,6 +88,17 @@ impl Chat {
     /// Whether a prompt is on its way.
     pub(super) fn submitting(&self) -> bool {
         self.sending.is_some()
+    }
+
+    pub fn has_draft(&self, session: &str) -> bool {
+        self.drafts.contains_key(session)
+    }
+
+    /// `live` is now followed, over the connection `connection`.
+    fn follow(&mut self, live: Live, connection: u64) {
+        self.live = Some(live);
+        self.followed_on = connection;
+        self.turns += 1;
     }
 
     pub fn drop_finished_stream(&mut self) {
@@ -166,7 +181,8 @@ impl App {
         }
         self.chat.picked.clear();
         if let Some(live) = self.chat.live.take() {
-            if live.running {
+            // One from a lost connection says nothing any more: it is attached anew on return.
+            if live.running && self.gateway.is_some() && self.chat.followed_on == self.generation {
                 self.chat.parked.insert(live.session_id.clone(), live);
             } else {
                 self.detach(&live);
@@ -200,7 +216,7 @@ impl App {
         match self.chat.parked.remove(session) {
             Some(live) => {
                 self.chat.stream = markdown::Content::parse(&live.stream);
-                self.chat.live = Some(live);
+                self.chat.follow(live, self.generation);
                 self.follow_question();
             }
             None => self.attach(session),
@@ -338,7 +354,7 @@ impl App {
                 self.chat.stream_done = false;
                 self.chat.stream_after = last_stored(&self.thread);
                 self.chat.stopping = false;
-                self.chat.live = Some(live);
+                self.chat.follow(live, self.generation);
                 self.follow_question();
             }
             Reply::Failed(reason) if current => {
@@ -376,6 +392,7 @@ impl App {
                 }
             }
             Change::Started => {
+                self.chat.turns += 1;
                 self.chat.stream = markdown::Content::new();
                 self.chat.stream_done = false;
                 self.chat.stream_after = last_stored(&self.thread);
@@ -461,7 +478,7 @@ impl App {
         let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !self.chat.stopping) else { return };
         let session = live.session_id.clone();
         let params = json!({"session_id": session, "execution_generation": live.execution_generation});
-        if self.call("session.interrupt", params, Decode::Value, Call::Interrupt { session }) {
+        if self.call("session.interrupt", params, Decode::Value, Call::Interrupt { session, turn: self.chat.turns }) {
             self.chat.stopping = true;
         }
     }
@@ -569,8 +586,9 @@ impl App {
         }
     }
 
-    pub(super) fn on_interrupted(&mut self, session: &str, reply: Reply) {
-        if self.selected.as_deref() != Some(session) {
+    pub(super) fn on_interrupted(&mut self, session: &str, turn: u64, reply: Reply) {
+        // Its turn may be over and the next one running.
+        if self.selected.as_deref() != Some(session) || turn != self.chat.turns {
             return;
         }
         match reply {
@@ -637,7 +655,7 @@ impl App {
                 self.thread = Some(Thread { session_id: id.clone(), loaded: true, ..Thread::default() });
                 self.opening = false;
                 self.thread_epoch += 1;
-                self.chat.live = Some(live);
+                self.chat.follow(live, self.generation);
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
                 self.list.fresh = Some(id.clone());
                 let row = SessionRow { id, last_active: now, ..SessionRow::default() };
@@ -1259,6 +1277,47 @@ mod tests {
         assert!(t.drain().is_empty(), "one branch at a time");
         t.answer(id, Reply::Value(json!({"branched_session_id": "b"})));
         assert_eq!(t.app.selected.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_stop_answered_late_leaves_the_next_turn_alone() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.drain();
+        let _ = t.app.update(Msg::Stop);
+        let (stop, _) = t.call("session.interrupt");
+        t.event(2, "message.complete", json!({"status": "interrupted"}));
+        t.event(3, "message.start", json!({}));
+        t.answer(stop, Reply::Value(json!({"execution_state": "idle"})));
+        assert!(t.app.chat.live.as_ref().unwrap().running);
+    }
+
+    #[test]
+    fn a_subscription_of_a_lost_connection_is_not_kept() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        let _ = t.app.on_gateway(Event::Disconnected { reason: "r".into(), sign_in: false });
+        let _ = t.app.select("t".into());
+        let (handle, sent) = Handle::detached();
+        let _ = t.app.on_gateway(Event::Connected { handle, cookies: None });
+        t.sent = sent;
+        t.drain();
+        let _ = t.app.select("s".into());
+        t.call("session.resume");
+    }
+
+    #[test]
+    fn an_unsent_new_conversation_stays_listed_while_another_is_open() {
+        let mut t = Bench::new();
+        let _ = t.app.update(Msg::NewChat);
+        let (created, _) = t.call("session.create");
+        t.answer(created, Reply::Value(snapshot("new", "sub")));
+        t.type_text("下書き");
+        let _ = t.app.select("t".into());
+        t.app.show_list(Vec::new(), Vec::new());
+        assert!(t.app.sessions.iter().any(|s| s.id == "new"));
     }
 
     #[test]
