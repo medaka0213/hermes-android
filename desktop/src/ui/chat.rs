@@ -1500,6 +1500,21 @@ mod tests {
     }
 
     #[test]
+    fn completing_a_reference_keeps_the_blank_lines_after_it() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.chat.composer = text_editor::Content::with_text("@sr\n\n");
+        t.app.chat.composer.move_to(text_editor::Cursor { position: text_editor::Position { line: 0, column: 3 }, selection: None });
+        t.app.complete();
+        let (id, _) = t.call("complete.path");
+        t.answer(id, Reply::Value(json!({"items": [{"text": "@src/"}]})));
+        t.drain();
+        let choose = t.app.offered(0).unwrap();
+        let _ = t.app.update(Msg::Command(choose));
+        assert_eq!(t.app.chat.composer.text(), "@src/\n\n");
+    }
+
+    #[test]
     fn an_earlier_turns_page_leaves_the_next_streamed_reply() {
         let mut t = Bench::new();
         t.open();
