@@ -209,7 +209,7 @@ enum Call {
     /// The newest page of `session` for the selection numbered `visit`; `carry` is work from newer
     /// tool-only pages already read.
     /// `settles`: the turn that had ended when the page was asked for, so it can hold its reply.
-    Latest { session: String, visit: u64, skips: u32, carry: Work, fetch: Fetch, settles: Option<u64> },
+    Latest { session: String, visit: u64, skips: u32, carry: Work, fetch: Fetch, settles: Option<u64>, read: u64 },
     /// An older page for the rows shown as of `epoch`.
     Older { session: String, epoch: u64, skips: u32, carry: Work },
     /// `session.resume` for the selection numbered `visit`.
@@ -310,6 +310,9 @@ pub struct App {
     retries: u32,
     /// A try to reconnect is waiting its turn.
     retry_pending: Option<u64>,
+    /// Newest pages asked for, and the newest of those whose rows are shown.
+    reads: u64,
+    applied_read: u64,
 }
 
 /// Where the list's scroller is, and the sizes that bound it.
@@ -456,6 +459,8 @@ impl App {
             chat: chat::Chat::default(),
             retries: 0,
             retry_pending: None,
+            reads: 0,
+            applied_read: 0,
             list_stale: false,
             opts,
         };
@@ -880,6 +885,7 @@ impl App {
 
     /// Reads the newest page of `session` for the current selection.
     fn read_latest(&mut self, session: &str, fetch: Fetch) -> bool {
+        self.reads += 1;
         let call = Call::Latest {
             session: session.to_string(),
             visit: self.open_seq,
@@ -887,6 +893,7 @@ impl App {
             carry: Work::default(),
             fetch,
             settles: self.chat.ended_turn(),
+            read: self.reads,
         };
         self.read_page(session, None, call)
     }
@@ -1159,12 +1166,14 @@ impl App {
             // Replies for a conversation left since, or for rows replaced since, change nothing: not
             // what is shown, not the loading state, not the timing.
             (Call::Latest { visit, .. }, _) if visit != self.open_seq => {}
+            // Asked for before rows already shown: it holds less than they do.
+            (Call::Latest { read, .. }, _) if read < self.applied_read => {}
             (Call::Older { epoch, .. }, _) if epoch != self.thread_epoch => {}
             (Call::Latest { session, fetch, .. }, Reply::Transcript(page)) if page.session_id != session => {
                 return self.open_failed(fetch, "別の会話の履歴が届きました".into());
             }
             (Call::Older { session, .. }, Reply::Transcript(page)) if page.session_id != session => self.older_pending = false,
-            (Call::Latest { session, visit, skips, mut carry, fetch, settles }, Reply::Transcript(page)) => {
+            (Call::Latest { session, visit, skips, mut carry, fetch, settles, read }, Reply::Transcript(page)) => {
                 if let Some(open) = self.timing.as_mut().filter(|_| fetch == Fetch::Open) {
                     open.pages += 1;
                     open.rows += page.rows;
@@ -1174,10 +1183,11 @@ impl App {
                 if page.entries.is_empty() && skips > 0 && page.next_cursor.is_some() {
                     carry.prepend(page.trailing.clone());
                     let cursor = page.next_cursor.clone();
-                    let call = Call::Latest { session: session.clone(), visit, skips: skips - 1, carry, fetch, settles };
+                    let call = Call::Latest { session: session.clone(), visit, skips: skips - 1, carry, fetch, settles, read };
                     self.read_page(&session, cursor.as_deref(), call);
                     return Task::none();
                 }
+                self.applied_read = read;
                 let Page { entries, trailing, next_cursor, markdown, .. } = *page;
                 let entries = with_trailing(entries, trailing, carry);
                 // A reader scrolled up stays on the row being read while what is below changes.
@@ -2077,7 +2087,7 @@ mod tests {
     }
 
     fn latest(app: &App, fetch: Fetch) -> Call {
-        Call::Latest { session: "s".into(), visit: app.open_seq, skips: 0, carry: Work::default(), fetch, settles: app.chat.ended_turn() }
+        Call::Latest { session: "s".into(), visit: app.open_seq, skips: 0, carry: Work::default(), fetch, settles: app.chat.ended_turn(), read: app.reads }
     }
 
     #[test]
