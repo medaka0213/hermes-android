@@ -117,14 +117,16 @@ fn reference_at(line: &str, column: usize) -> Option<(usize, usize)> {
 /// before it enters it, and a finger coming down on a completion enters it first.
 fn word_at(content: &text_editor::Content, preedit: &str) -> Option<Word> {
     let Position { line, column } = content.cursor().position;
-    let mut lines: Vec<String> = content.text().trim_end_matches('\n').split('\n').map(str::to_string).collect();
+    // Empty lines at the end stay: the cursor may be on one of them.
+    let mut lines: Vec<String> = content.text().split('\n').map(str::to_string).collect();
     let held = lines.get_mut(line)?;
     let column = (0..=column.min(held.len())).rev().find(|&i| held.is_char_boundary(i))?;
     held.insert_str(column, preedit);
     let column = column + preedit.len();
     let all = lines.join("\n");
-    if all.starts_with('/') && !all.contains(char::is_whitespace) {
-        return Some(Word::Command(all));
+    let command = all.trim_end_matches('\n');
+    if command.starts_with('/') && !command.contains(char::is_whitespace) {
+        return Some(Word::Command(command.to_string()));
     }
     let held = &lines[line];
     let (start, end) = reference_at(held, column)?;
