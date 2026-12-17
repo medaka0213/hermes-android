@@ -10,8 +10,8 @@ android {
         minSdk 28
         targetSdk 35
         // A vX.Y.Z-trial tag publishes this build only when versionName matches it (android.yml).
-        versionCode 2
-        versionName '0.6.0-trial'
+        versionCode 3
+        versionName '0.7.0-trial'
     }
     buildFeatures { buildConfig false }
     compileOptions {
