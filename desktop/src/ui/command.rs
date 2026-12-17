@@ -391,7 +391,8 @@ impl App {
     /// starts it at once.
     fn submit_to(&mut self, session: String, text: String) {
         let params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text, "queued": true});
-        let call = Call::Submit { session, text, queued: true, composed: false };
+        // Its answer leaves what the composer is sending alone.
+        let call = Call::Submit { session, text, queued: true, composed: false, locks: false };
         self.call("prompt.submit", params, Decode::Value, call);
     }
 
