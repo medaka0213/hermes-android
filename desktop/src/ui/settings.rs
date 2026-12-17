@@ -147,6 +147,14 @@ impl App {
         }
     }
 
+    /// Asks the system whether it is dark, off the interface's thread: it may take a moment.
+    pub(super) fn ask_night(&self) -> Task<Msg> {
+        match self.opts.night {
+            Some(night) => Task::perform(async move { night() }, Msg::NightRead),
+            None => Task::none(),
+        }
+    }
+
     /// Has the system's bars drawn to be read on the theme's background.
     pub(super) fn report_bars(&mut self) {
         let Some(bars) = self.opts.bars else { return };
