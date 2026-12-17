@@ -67,5 +67,9 @@ fn main() -> iced::Result {
     opts.vault = platform::vault();
     opts.open = Some(platform::open_url);
     opts.settings = platform::settings_path();
+    #[cfg(target_os = "linux")]
+    {
+        opts.night = Some(platform::dark_desktop);
+    }
     hermes_desktop::run(opts, started, (1120.0, 760.0))
 }
