@@ -1325,11 +1325,7 @@ impl App {
             Msg::Settings(msg) => return self.settings_update(msg),
             Msg::SystemTheme(mode) => self.system_theme(mode),
             // Read off the interface's thread: asking the desktop may take a moment.
-            Msg::Night => {
-                if let Some(night) = self.opts.night {
-                    return Task::perform(async move { night() }, Msg::NightRead);
-                }
-            }
+            Msg::Night => return self.ask_night(),
             Msg::NightRead(dark) => self.system_theme(if dark { iced::theme::Mode::Dark } else { iced::theme::Mode::Light }),
             Msg::OpenConversation(session) => return self.open_conversation(session),
             Msg::Shared(said) => return self.receive_shared(said),
@@ -1342,14 +1338,16 @@ impl App {
                     self.list_changed();
                 }
                 // Back from the system's permission question or settings.
+                let mut asked = Task::none();
                 if focused {
-                    self.read_night();
+                    asked = self.ask_night();
                     self.refresh_notices();
                     let signed_in = self.phase == Phase::Online && self.account.is_some();
                     if let Some(notices) = self.opts.notices.as_ref().filter(|_| signed_in && back) {
                         notices.signed_in();
                     }
                 }
+                return asked;
             }
             Msg::Submit => self.submit_primary(),
             Msg::Queue => {
