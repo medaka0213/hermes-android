@@ -21,6 +21,8 @@ use super::*;
 /// What a conversation is called until it has a title.
 pub(super) const UNTITLED: &str = "新しい会話";
 const UNCONFIRMED: &str = "受付未確認です。再送する前に会話を確認してください。";
+const STEER_UNCONFIRMED: &str = "方針変更の受付は未確認です。会話を確認してください。";
+const ANSWER_UNCONFIRMED: &str = "回答を受け付けたか確認できませんでした";
 /// The longest wait between two tries to reconnect.
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
@@ -52,6 +54,10 @@ pub(super) struct Chat {
     stream_after: i64,
     /// A turn ended since the last prompt was sent.
     ended_since_send: bool,
+    /// The subscription the last prompt was sent on.
+    sent_on: Option<String>,
+    /// What to say under a conversation left before its request came back, once it is chosen again.
+    notes: HashMap<String, String>,
     /// The keyboard is composing (Japanese before conversion): the text is not in the editor yet.
     pub composing: bool,
     /// The clarify question the composer answers, if it does.
@@ -177,6 +183,9 @@ impl App {
         if let Some(draft) = self.chat.drafts.get(session) {
             self.chat.composer = text_editor::Content::with_text(draft);
         }
+        if let Some(note) = self.chat.notes.remove(session) {
+            self.chat.notice = Some(note);
+        }
         match self.chat.parked.remove(session) {
             Some(live) => {
                 self.chat.stream = markdown::Content::parse(&live.stream);
@@ -261,6 +270,12 @@ impl App {
             self.chat.responding = None;
         }
         if self.selected.as_deref() != Some(session) {
+            // Refused or unknown: said when the conversation is chosen again.
+            match reply {
+                Reply::Value(ack) if matches!(value_text(&ack, "status"), "resolved" | "already_resolved") => {}
+                Reply::Failed(reason) if reason != UNANSWERED => self.note(session, format!("回答できませんでした（{reason}）")),
+                _ => self.note(session, ANSWER_UNCONFIRMED.into()),
+            }
             return;
         }
         match reply {
@@ -277,12 +292,12 @@ impl App {
                 self.follow_question();
             }
             Reply::Failed(reason) if reason == UNANSWERED => {
-                self.chat.notice = Some("回答を受け付けたか確認できませんでした".into());
+                self.chat.notice = Some(ANSWER_UNCONFIRMED.into());
                 self.attach(session);
             }
             Reply::Failed(reason) => self.chat.notice = Some(format!("回答できませんでした（{reason}）")),
             _ => {
-                self.chat.notice = Some("回答を受け付けたか確認できませんでした".into());
+                self.chat.notice = Some(ANSWER_UNCONFIRMED.into());
                 self.attach(session);
             }
         }
@@ -397,6 +412,7 @@ impl App {
             return;
         }
         let session = live.session_id.clone();
+        let subscription = live.subscription_id.clone();
         let Some(text) = self.chat.text() else { return };
         let mut params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text});
         if queued {
@@ -405,6 +421,7 @@ impl App {
         let call = Call::Submit { session: session.clone(), text, queued };
         if self.call("prompt.submit", params, Decode::Value, call) {
             self.chat.sending = Some(session);
+            self.chat.sent_on = Some(subscription);
             self.chat.ended_since_send = false;
             self.chat.notice = None;
         }
@@ -454,8 +471,8 @@ impl App {
                 let admission = value_text(&receipt, "admission_id");
                 let status = value_text(&receipt, "status");
                 if admission.is_empty() || !matches!(status, "started" | "queued" | "terminal") {
+                    self.note(&session, UNCONFIRMED.into());
                     if current {
-                        self.chat.notice = Some(UNCONFIRMED.into());
                         self.attach(&session);
                     }
                     return Task::none();
@@ -474,9 +491,16 @@ impl App {
                     self.chat.notice = Some("次のターンに予約しました".into());
                     return Task::none();
                 }
+                // The turn was seen to end, or the conversation was subscribed to anew since (its
+                // snapshot says what runs): the stored rows have what happened.
+                let sent_on = self.chat.sent_on.as_deref();
+                let followed = self.chat.live.as_ref().is_some_and(|l| sent_on == Some(l.subscription_id.as_str()));
+                if self.chat.ended_since_send || !followed {
+                    self.read_latest(&session, Fetch::Refresh);
+                    return Task::none();
+                }
                 self.chat.sent = Some(admission.to_string());
-                // Unless the turn was seen to end while the receipt was on its way.
-                if let Some(live) = self.chat.live.as_mut().filter(|_| !self.chat.ended_since_send) {
+                if let Some(live) = &mut self.chat.live {
                     live.running = true;
                     live.error = None;
                 }
@@ -489,12 +513,14 @@ impl App {
                 return operation::snap_to(scroller_id(), scrollable::RelativeOffset::START);
             }
             // No answer is not a refusal: the Gateway may have it, so it is not sent again unasked.
-            Reply::Failed(reason) if current && reason == UNANSWERED => {
-                self.chat.notice = Some(UNCONFIRMED.into());
-                self.attach(&session);
-                self.read_latest(&session, Fetch::Refresh);
+            Reply::Failed(reason) if reason == UNANSWERED => {
+                self.note(&session, UNCONFIRMED.into());
+                if current {
+                    self.attach(&session);
+                    self.read_latest(&session, Fetch::Refresh);
+                }
             }
-            Reply::Failed(reason) if current => self.chat.notice = Some(format!("送信できませんでした（{reason}）")),
+            Reply::Failed(reason) => self.note(&session, format!("送信できませんでした（{reason}）")),
             _ => {}
         }
         Task::none()
@@ -502,18 +528,28 @@ impl App {
 
     pub(super) fn on_steered(&mut self, session: &str, text: &str, reply: Reply) {
         self.chat.steering.remove(session);
-        let current = self.selected.as_deref() == Some(session);
         let notice = match reply {
             Reply::Value(ack) if value_text(&ack, "status") != "rejected" => {
                 self.clear_sent(session, text);
-                "方針変更を送信しました".to_string()
+                // Nothing to act on: it is only said to whoever is still there.
+                if self.selected.as_deref() == Some(session) {
+                    self.chat.notice = Some("方針変更を送信しました".into());
+                }
+                return;
             }
-            Reply::Failed(reason) if reason == UNANSWERED => "方針変更の受付は未確認です。会話を確認してください。".to_string(),
+            Reply::Failed(reason) if reason == UNANSWERED => STEER_UNCONFIRMED.to_string(),
             Reply::Failed(reason) => format!("方針変更を送信できませんでした（{reason}）"),
             _ => "方針変更を送信できませんでした".to_string(),
         };
-        if current {
+        self.note(session, notice);
+    }
+
+    /// Says `notice` under the conversation it is about: now, or when it is next chosen.
+    fn note(&mut self, session: &str, notice: String) {
+        if self.selected.as_deref() == Some(session) {
             self.chat.notice = Some(notice);
+        } else {
+            self.chat.notes.insert(session.to_string(), notice);
         }
     }
 
@@ -607,14 +643,16 @@ impl App {
 
     /// The connection is gone: nothing on its way will answer.
     pub(super) fn chat_disconnected(&mut self) {
-        if self.chat.sending.take().is_some() {
-            self.chat.notice = Some(UNCONFIRMED.into());
+        if let Some(session) = self.chat.sending.take() {
+            self.note(&session, UNCONFIRMED.into());
+        }
+        for session in std::mem::take(&mut self.chat.steering) {
+            self.note(&session, STEER_UNCONFIRMED.into());
         }
         self.chat.responding = None;
         if self.chat.creating.take() == Some(self.open_seq) {
             self.open_error = Some("接続が切れたため、新しい会話を作れませんでした".into());
         }
-        self.chat.steering.clear();
         self.chat.stopping = false;
         // Their subscriptions went with the connection.
         self.chat.parked.clear();
@@ -635,10 +673,11 @@ impl App {
     /// After a lost connection, tries again by itself, waiting longer each time.
     pub(super) fn retry_later(&mut self) -> Task<Msg> {
         let can = self.opts.token_file.is_some() || self.login.as_ref().is_some_and(|l| !l.cookies.is_empty());
-        // One waiting try at a time, also when the reader pressed reconnect meanwhile.
-        if !can || std::mem::replace(&mut self.retry_pending, true) {
+        // One waiting try per connection: a reconnect by hand makes the earlier timer moot.
+        if !can || self.retry_pending == Some(self.generation) {
             return Task::none();
         }
+        self.retry_pending = Some(self.generation);
         let delay = Duration::from_secs(1 << self.retries.min(5)).min(RETRY_MAX);
         self.retries += 1;
         let generation = self.generation;
@@ -1094,6 +1133,42 @@ mod tests {
     }
 
     #[test]
+    fn an_unanswered_prompt_is_still_unconfirmed_on_return() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("once");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        let _ = t.app.select("t".into());
+        t.answer(id, Reply::Failed(UNANSWERED.into()));
+        assert_eq!(t.app.chat.notice, None, "not about the conversation in front");
+        let _ = t.app.select("s".into());
+        assert_eq!((t.app.chat.notice.as_deref(), t.typed().as_str()), (Some(UNCONFIRMED), "once"));
+    }
+
+    #[test]
+    fn a_receipt_for_a_turn_that_ended_while_away_does_not_start_it_again() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("x");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        t.event(1, "message.start", json!({}));
+        let _ = t.app.select("t".into());
+        t.event(2, "message.complete", json!({"status": "complete"}));
+        t.drain();
+        let _ = t.app.select("s".into());
+        let (attach, _) = t.call("session.resume");
+        t.answer(attach, Reply::Value(snapshot("s", "again")));
+        t.drain();
+        let rows = t.rows();
+        t.answer(id, receipt("started"));
+        assert!(!t.app.chat.live.as_ref().unwrap().running);
+        assert_eq!(t.rows(), rows, "no row of its own beside the stored ones");
+        t.call("session.transcript");
+    }
+
+    #[test]
     fn a_receipt_after_the_turns_end_does_not_start_it_again() {
         let mut t = Bench::new();
         t.open();
@@ -1102,8 +1177,10 @@ mod tests {
         let (id, _) = t.call("prompt.submit");
         t.event(1, "message.start", json!({}));
         t.event(2, "message.complete", json!({"status": "complete"}));
+        let rows = t.rows();
         t.answer(id, receipt("started"));
         assert!(!t.app.chat.live.as_ref().unwrap().running);
+        assert_eq!(t.rows(), rows, "the stored rows have it already");
     }
 
     #[test]
