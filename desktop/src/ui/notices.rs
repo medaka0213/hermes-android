@@ -240,6 +240,22 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_of_the_chosen_conversation_still_resubscribes_it_after_a_drop() {
+        let (mut app, _) = phone();
+        connect(&mut app);
+        let _ = app.update(Msg::OpenConversation("s".into()));
+        let _ = app.on_gateway(Event::Disconnected { reason: "r".into(), sign_in: false });
+        let _ = app.update(Msg::OpenConversation("s".into()));
+        let (handle, mut sent) = Handle::detached();
+        let _ = app.on_gateway(Event::Connected { handle, cookies: None });
+        let mut methods = Vec::new();
+        while let Ok(command) = sent.try_recv() {
+            methods.push(command.call().1);
+        }
+        assert!(methods.contains(&"session.resume") && methods.contains(&"session.transcript"), "{methods:?}");
+    }
+
+    #[test]
     fn the_conversation_on_screen_is_told_when_it_changes() {
         let (mut app, fake) = phone();
         connect(&mut app);

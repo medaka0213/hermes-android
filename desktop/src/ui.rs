@@ -126,6 +126,8 @@ enum Pane {
 enum Scroller {
     List,
     Thread,
+    /// The question or approval above the composer.
+    Prompt,
 }
 
 /// The finger on the screen, followed to tell taps from drags and to measure flicks.
@@ -177,10 +179,10 @@ fn flick(g: &Gesture, position: Point, now: Instant) -> Option<Fling> {
         return None;
     }
     // The conversation is anchored to its bottom, so its offset grows as the finger moves down
-    // (towards older rows); the list's offset grows as it moves up.
+    // (towards older rows); the others' offsets grow as it moves up.
     let velocity = match g.scroller {
         Scroller::Thread => finger,
-        Scroller::List => -finger,
+        Scroller::List | Scroller::Prompt => -finger,
     };
     Some(Fling { scroller: g.scroller, velocity, last: now })
 }
@@ -303,6 +305,8 @@ pub struct App {
     pending_tap: Option<Box<Msg>>,
     /// What a long press would do, waiting for the finger's own press (see `Msg::Hold`).
     pending_hold: Option<Box<Msg>>,
+    /// Whose scroller the finger coming down is on, where its place alone does not say.
+    pending_scroller: Option<Scroller>,
     /// Touches so far (`Gesture::seq`).
     touches: u64,
     fling: Option<Fling>,
@@ -354,6 +358,8 @@ pub enum Msg {
     Tap(Box<Msg>),
     /// A press on something a long press acts on: what it does.
     Hold(Box<Msg>),
+    /// A finger came down on the question or approval card.
+    PromptTouched,
     /// The touch with this number has been down for [`LONG_PRESS`].
     LongPress(u64),
     /// Puts the text of the row with this key on the clipboard.
@@ -410,6 +416,10 @@ fn scroller_id() -> iced::widget::Id {
 
 fn list_id() -> iced::widget::Id {
     iced::widget::Id::new("list")
+}
+
+fn prompt_scroller_id() -> iced::widget::Id {
+    iced::widget::Id::new("prompt")
 }
 
 fn signin_id() -> iced::widget::Id {
@@ -482,6 +492,7 @@ impl App {
             gesture: None,
             pending_tap: None,
             pending_hold: None,
+            pending_scroller: None,
             touches: 0,
             fling: None,
             insets: Insets::default(),
@@ -755,7 +766,8 @@ impl App {
             Some(Scroller::Thread) => {
                 operation::scroll_to(scroller_id(), scrollable::AbsoluteOffset { x: 0.0, y: self.window.from_bottom })
             }
-            None => Task::none(),
+            // Its scroller is not one that comes and goes with a pane.
+            Some(Scroller::Prompt) | None => Task::none(),
         }
     }
 
@@ -786,12 +798,13 @@ impl App {
             touch::Event::FingerPressed { id, position } => {
                 // Asked for by what is under this finger, so not for a finger already followed.
                 let hold = self.pending_hold.take();
+                let under = self.pending_scroller.take();
                 if self.gesture.is_some() {
                     return Touched::Nothing;
                 }
                 self.fling = None;
                 self.touches += 1;
-                let scroller = self.scroller_at(position);
+                let scroller = under.unwrap_or_else(|| self.scroller_at(position));
                 self.gesture = Some(Gesture {
                     finger: id,
                     seq: self.touches,
@@ -874,6 +887,7 @@ impl App {
         let id = match fling.scroller {
             Scroller::Thread => scroller_id(),
             Scroller::List => list_id(),
+            Scroller::Prompt => prompt_scroller_id(),
         };
         if fling.velocity.abs() < FLING_STOP_SPEED {
             self.fling = None;
@@ -1033,6 +1047,7 @@ impl App {
             // Likewise, a control's press comes before the finger's own: kept for the touch that
             // press starts.
             Msg::Hold(msg) => self.pending_hold = Some(msg),
+            Msg::PromptTouched => self.pending_scroller = Some(Scroller::Prompt),
             Msg::LongPress(seq) => return self.long_press(seq),
             Msg::CopyEntry(key) => {
                 let entry = self.thread.as_ref().and_then(|t| t.entries.iter().find(|e| e.key == key));
@@ -1076,18 +1091,19 @@ impl App {
             Msg::OpenConversation(session) => return self.open_conversation(session),
             Msg::Focused(focused) => {
                 // Back in front: catch up on what happened meanwhile.
-                if focused && !self.focused && self.phase == Phase::Online {
+                let back = focused && !self.focused;
+                self.focused = focused;
+                if back && self.phase == Phase::Online {
                     self.list_changed();
                 }
                 // Back from the system's permission question or settings.
                 if focused {
                     self.refresh_notices();
                     let signed_in = self.phase == Phase::Online && self.account.is_some();
-                    if let Some(notices) = self.opts.notices.as_ref().filter(|_| signed_in && !self.focused) {
+                    if let Some(notices) = self.opts.notices.as_ref().filter(|_| signed_in && back) {
                         notices.signed_in();
                     }
                 }
-                self.focused = focused;
             }
             Msg::Submit => self.submit_primary(),
             Msg::Queue => self.submit(true),
@@ -1187,8 +1203,15 @@ impl App {
                 if let Some(notices) = self.opts.notices.as_ref().filter(|_| self.account.is_some()) {
                     notices.signed_in();
                 }
+                // The conversation a tapped notification asked for. One that was chosen already is
+                // only brought to the front, and refreshed below like any after a drop.
+                let mut shown = Task::none();
                 if let Some(id) = self.pending_open.take() {
-                    return self.open_conversation(id);
+                    let chosen = self.selected.as_deref() == Some(&id);
+                    shown = self.open_conversation(id);
+                    if !chosen {
+                        return shown;
+                    }
                 }
                 if let Some(id) = self.selected.clone() {
                     // Back after a drop: read the newest page again. A conversation whose first read
@@ -1201,6 +1224,7 @@ impl App {
                     self.read_latest(&id, if loaded { Fetch::Refresh } else { Fetch::Open });
                     self.attach(&id);
                 }
+                return shown;
             }
             // Some conversation was made, changed or removed, here or elsewhere.
             Event::Notify(event) if event.kind == "sessions.changed" => self.list_changed(),
@@ -2741,6 +2765,13 @@ mod tests {
         let _ = app.update(Msg::FlingFrame(fling.last + Duration::from_millis(16)));
         let v1 = app.fling.as_ref().map_or(0.0, |f| f.velocity);
         assert!(v1.abs() < v0.abs() && v1 <= 0.0, "{v0} -> {v1}");
+
+        // On a question's card: the card's own scroller, not the conversation behind it.
+        let _ = app.update(Msg::PromptTouched);
+        finger(&mut app, pressed, 100.0, 500.0);
+        finger(&mut app, moved, 100.0, 400.0);
+        finger(&mut app, lifted, 100.0, 300.0);
+        assert_eq!(app.fling.as_ref().map(|f| f.scroller), Some(Scroller::Prompt));
 
         // Upwards on the list (anchored to its top): further down it, a larger offset. A new touch
         // stops the flick that is running.

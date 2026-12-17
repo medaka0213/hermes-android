@@ -59,11 +59,15 @@ pub struct Alert {
 /// Why a call was made.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Purpose {
+    /// The running conversations.
     List,
+    /// The saved ones, after these running ones.
+    Saved(Vec<SessionRow>),
     Attach(String),
-    /// The events since what was seen, for a conversation listed as `row`. `from_start` once it
-    /// is asked from the beginning of its current epoch.
-    Since { row: Box<Row>, from_start: bool },
+    /// The events since what was seen (`seen`: its epoch and sequence when asked), for a
+    /// conversation listed as `row`. `from_start` once it is asked from the beginning of its
+    /// current epoch.
+    Since { row: Box<Row>, from_start: bool, seen: (String, i64) },
     Ignore,
 }
 
@@ -104,6 +108,9 @@ pub struct Memory {
     account: String,
     /// The conversations there have been listed once: a new one from now on is news.
     ready: bool,
+    /// The newest activity listed so far, by the server's clock: a conversation not seen before
+    /// is news only past this, so an old one coming into the listed window is not.
+    newest: Option<f64>,
     sessions: HashMap<String, Known>,
 }
 
@@ -118,7 +125,7 @@ impl Memory {
                 (id.clone(), known)
             })
             .collect();
-        json!({"v": 1, "account": self.account, "ready": self.ready, "sessions": sessions}).to_string()
+        json!({"v": 1, "account": self.account, "ready": self.ready, "newest": self.newest, "sessions": sessions}).to_string()
     }
 
     /// Empty for anything [`Self::to_json`] did not write.
@@ -144,7 +151,8 @@ impl Memory {
             })
             .collect();
         let ready = value.get("ready").and_then(Value::as_bool).unwrap_or(false);
-        Self { account: text(&value, "account").into(), ready, sessions }
+        let newest = value.get("newest").and_then(Value::as_f64);
+        Self { account: text(&value, "account").into(), ready, newest, sessions }
     }
 }
 
@@ -159,6 +167,8 @@ struct Sub {
     streamed: String,
     /// Events that came before the answer did.
     early: Vec<GatewayEvent>,
+    /// The turn's failure was told by an `error` event, so its completion does not tell it again.
+    erred: bool,
 }
 
 #[derive(Debug, Default)]
@@ -227,60 +237,103 @@ impl Watcher {
 
     pub fn reply(&mut self, purpose: Purpose, result: Result<Value, String>) -> Vec<Step> {
         match purpose {
-            Purpose::List => self.listed(result),
+            Purpose::List => self.running_listed(result),
+            Purpose::Saved(running) => self.listed(running, result),
             Purpose::Attach(session) => self.on_attached(session, result),
-            Purpose::Since { row, from_start } => self.on_since(*row, from_start, result),
+            Purpose::Since { row, from_start, seen } => self.on_since(*row, from_start, seen, result),
             Purpose::Ignore => Vec::new(),
         }
     }
 
-    fn listed(&mut self, result: Result<Value, String>) -> Vec<Step> {
-        self.listing = false;
+    /// The saved conversations are read after the running ones: one that ended while nothing
+    /// was received is only among them.
+    fn running_listed(&mut self, result: Result<Value, String>) -> Vec<Step> {
+        match result.ok().as_ref().and_then(transcript::sessions) {
+            Some(running) => {
+                let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true});
+                vec![Step::Call { method: "session.list", params, purpose: Purpose::Saved(running) }]
+            }
+            None => self.compared(),
+        }
+    }
+
+    fn listed(&mut self, mut rows: Vec<SessionRow>, result: Result<Value, String>) -> Vec<Step> {
         let mut steps = Vec::new();
-        if let Some(rows) = result.ok().as_ref().and_then(transcript::sessions) {
-            let before = (self.memory.ready, self.memory.sessions.len());
+        if let Some(saved) = result.ok().as_ref().and_then(transcript::sessions) {
+            let at: HashMap<String, usize> = rows.iter().enumerate().map(|(i, r)| (r.id.clone(), i)).collect();
+            for row in saved {
+                match at.get(&row.id) {
+                    None => rows.push(row),
+                    // It ended between the two reads: the later news wins.
+                    Some(&i) if row.last_active > rows[i].last_active => rows[i] = row,
+                    Some(_) => {}
+                }
+            }
+            let before = (self.memory.ready, self.memory.newest, self.memory.sessions.len());
+            let newest = self.memory.newest;
             for row in &rows {
-                self.compare(row, &mut steps);
+                self.compare(row, newest, &mut steps);
             }
             self.memory.ready = true;
+            self.memory.newest = Some(rows.iter().map(|r| r.last_active).fold(newest.unwrap_or(0.0), f64::max));
             self.prune(&rows);
             // Most comparisons find nothing new, and nothing is written then.
-            self.dirty |= before != (self.memory.ready, self.memory.sessions.len());
+            self.dirty |= before != (self.memory.ready, self.memory.newest, self.memory.sessions.len());
         }
-        if std::mem::take(&mut self.again) {
-            steps.extend(self.reconcile());
-        }
+        steps.extend(self.compared());
         steps
     }
 
-    fn compare(&mut self, row: &SessionRow, steps: &mut Vec<Step>) {
+    /// A comparison is over: one asked for meanwhile is made now.
+    fn compared(&mut self) -> Vec<Step> {
+        self.listing = false;
+        if std::mem::take(&mut self.again) { self.reconcile() } else { Vec::new() }
+    }
+
+    fn compare(&mut self, row: &SessionRow, newest: Option<f64>, steps: &mut Vec<Step>) {
         let id = &row.id;
         let name = if row.title.is_empty() { &row.preview } else { &row.title };
         if !name.is_empty() {
             self.titles.insert(id.clone(), name.clone());
         }
+        let known = self.memory.sessions.get(id);
+        let moved = match known {
+            Some(known) => row.messages != known.messages || row.last_active > known.active,
+            None => self.memory.ready && newest.is_some_and(|newest| row.last_active > newest),
+        };
+        let cursor = known.is_some_and(|k| !k.epoch.is_empty());
+        let listed = Row { id: id.clone(), messages: row.messages, active: row.last_active, last_reply: row.last_reply.clone() };
         if row.running {
             if !self.attached.contains_key(id) {
+                // A turn may have ended and another begun since it was seen: what was missed is
+                // read from there, before the subscription moves on.
+                if moved && cursor {
+                    steps.extend(self.catch_up(listed));
+                }
                 steps.push(self.attach(id));
             }
             return;
         }
+        // It asks nothing now: an answer given elsewhere may not have been heard here.
+        steps.extend(self.withdraw(id));
         match self.attached.get(id) {
             Some(sub) if sub.subscription.is_empty() => return,
             // Its end was not heard: the subscription goes and what was missed is read.
             Some(_) => steps.extend(self.detach(id)),
             None => {}
         }
-        let moved = match self.memory.sessions.get(id) {
-            Some(known) => row.messages != known.messages || row.last_active > known.active,
-            None => self.memory.ready,
-        };
-        let row = Row { id: id.clone(), messages: row.messages, active: row.last_active, last_reply: row.last_reply.clone() };
         if moved {
-            steps.extend(self.catch_up(row));
+            steps.extend(self.catch_up(listed));
         } else {
-            self.memory.sessions.entry(row.id).or_insert(Known { messages: row.messages, active: row.active, ..Known::default() });
+            self.memory.sessions.entry(listed.id).or_insert(Known { messages: listed.messages, active: listed.active, ..Known::default() });
         }
+    }
+
+    /// Takes back the alert for a question or approval that waits no more.
+    fn withdraw(&mut self, session: &str) -> Option<Step> {
+        self.memory.sessions.get_mut(session)?.asking.take()?;
+        self.dirty = true;
+        Some(Step::Cancel(session.to_string()))
     }
 
     /// Keeps what is remembered bounded: conversations no longer listed go first.
@@ -309,15 +362,16 @@ impl Watcher {
             return None;
         }
         let mut params = json!({"session_id": row.id});
-        if let Some(known) = self.memory.sessions.get(&row.id).filter(|k| !k.epoch.is_empty()) {
-            params["replay_epoch"] = json!(known.epoch);
-            params["last_sequence"] = json!(known.seq);
+        let seen = self.memory.sessions.get(&row.id).map(|k| (k.epoch.clone(), k.seq)).unwrap_or_default();
+        if !seen.0.is_empty() {
+            params["replay_epoch"] = json!(seen.0);
+            params["last_sequence"] = json!(seen.1);
         }
-        let from_start = false;
-        Some(Step::Call { method: "session.events.since", params, purpose: Purpose::Since { row: Box::new(row), from_start } })
+        let purpose = Purpose::Since { row: Box::new(row), from_start: false, seen };
+        Some(Step::Call { method: "session.events.since", params, purpose })
     }
 
-    fn on_since(&mut self, row: Row, from_start: bool, result: Result<Value, String>) -> Vec<Step> {
+    fn on_since(&mut self, row: Row, from_start: bool, seen: (String, i64), result: Result<Value, String>) -> Vec<Step> {
         let Ok(result) = result else {
             // Tried again at the next comparison: the row still differs from what is remembered.
             self.catching.remove(&row.id);
@@ -328,14 +382,16 @@ impl Watcher {
         let missing = result.get("snapshot_required").and_then(Value::as_bool).unwrap_or(false);
         let known = self.memory.sessions.get(&row.id).cloned();
         // Nothing seen of it, or of this epoch: the whole of the current one is asked for.
-        if missing && !from_start && !epoch.is_empty() && known.as_ref().is_none_or(|k| k.epoch != epoch) {
+        if missing && !from_start && !epoch.is_empty() && seen.0 != epoch {
             let params = json!({"session_id": row.id, "replay_epoch": epoch, "last_sequence": 0});
-            let purpose = Purpose::Since { row: Box::new(row), from_start: true };
+            let purpose = Purpose::Since { row: Box::new(row), from_start: true, seen };
             return vec![Step::Call { method: "session.events.since", params, purpose }];
         }
         self.catching.remove(&row.id);
         let mut steps = Vec::new();
-        if missing {
+        // A question it asks now is newer than anything that was missed, and keeps its alert.
+        if self.attached.contains_key(&row.id) && known.as_ref().is_some_and(|k| k.asking.is_some()) {
+        } else if missing {
             // The events are gone: the list's own words are all there is.
             let grew = known.as_ref().is_none_or(|k| row.messages > k.messages);
             if grew && !row.last_reply.is_empty() {
@@ -343,18 +399,19 @@ impl Watcher {
                 steps.extend(self.alert(&row.id, stamp, Kind::Reply, plain(&row.last_reply)));
             }
         } else {
-            let after = known.as_ref().filter(|k| k.epoch == epoch).map_or(0, |k| k.seq);
+            let after = if seen.0 == epoch { seen.1 } else { 0 };
             let frames = result.get("events").and_then(Value::as_array).into_iter().flatten();
-            let end = frames
-                .filter_map(GatewayEvent::from_params)
-                .filter(|e| e.kind == "message.complete" && e.seq.is_some_and(|s| s > after))
-                .last();
-            if let Some(end) = end {
-                steps.extend(self.ended(&row.id, &end, ""));
+            let missed = frames.filter_map(GatewayEvent::from_params).filter(|e| e.seq.is_some_and(|s| s > after));
+            match last_news(missed) {
+                Some(end) if end.kind == "error" => steps.extend(self.broke(&row.id, &end)),
+                Some(end) => steps.extend(self.ended(&row.id, &end, "")),
+                None => {}
             }
         }
         let known = self.memory.sessions.entry(row.id).or_default();
-        (known.epoch, known.seq, known.messages, known.active) = (epoch, latest, row.messages, row.active);
+        // A subscription may have gone further meanwhile.
+        known.seq = if known.epoch == epoch { known.seq.max(latest) } else { latest };
+        (known.epoch, known.messages, known.active) = (epoch, row.messages, row.active);
         self.dirty = true;
         steps
     }
@@ -373,6 +430,11 @@ impl Watcher {
         let (epoch, seq) = (sub.epoch.clone(), sub.seq);
         let early = std::mem::take(&mut sub.early);
         let mut steps = Vec::new();
+        // Answered or withdrawn while it was not heard: its alert is for nothing now.
+        let asked = self.memory.sessions.get(&session).and_then(|k| k.asking.as_ref());
+        if asked.is_some_and(|asked| !live.prompts.iter().any(|p| &p.id == asked)) {
+            steps.extend(self.withdraw(&session));
+        }
         for prompt in &live.prompts {
             steps.extend(self.asked(&session, prompt));
         }
@@ -429,7 +491,10 @@ impl Watcher {
         }
         let mut steps = Vec::new();
         match event.kind.as_str() {
-            "message.start" => sub.streamed.clear(),
+            "message.start" => {
+                sub.streamed.clear();
+                sub.erred = false;
+            }
             "message.delta" => {
                 if sub.streamed.len() < STREAM_KEEP {
                     sub.streamed.push_str(text(&event.payload, "text"));
@@ -437,8 +502,16 @@ impl Watcher {
             }
             "message.complete" => {
                 let streamed = std::mem::take(&mut sub.streamed);
-                steps.extend(self.ended(&id, event, &streamed));
+                if !(std::mem::take(&mut sub.erred) && news(event) == Some(Kind::Failed)) {
+                    steps.extend(self.ended(&id, event, &streamed));
+                }
                 steps.extend(self.detach(&id));
+                self.dirty = true;
+            }
+            // A turn that failed without a completion, or before it.
+            "error" => {
+                sub.erred = true;
+                steps.extend(self.broke(&id, event));
                 self.dirty = true;
             }
             "approval.request" | "clarify.request" => {
@@ -464,22 +537,15 @@ impl Watcher {
     /// The alert for a turn's end; a turn the reader stopped says nothing.
     fn ended(&mut self, session: &str, event: &GatewayEvent, streamed: &str) -> Option<Step> {
         let payload = &event.payload;
-        let (status, outcome) = (text(payload, "status"), text(payload, "outcome"));
-        let stopped = [status, outcome].iter().any(|s| matches!(*s, "interrupted" | "cancelled"));
-        if stopped {
-            return None;
-        }
-        let failed = status == "error" || status == "failed" || outcome == "failed";
-        let body = if failed {
+        let kind = news(event)?;
+        let body = if kind == Kind::Failed {
             let surface = payload.get("error_surface").map_or("", |s| text(s, "message"));
             [surface, text(payload, "error"), text(payload, "text"), text(payload, "failure_reason")]
                 .into_iter()
                 .find(|s| !s.is_empty())
                 .unwrap_or_default()
-        } else if status == "complete" || outcome == "completed" {
-            [text(payload, "text"), text(payload, "rendered"), streamed].into_iter().find(|s| !s.is_empty()).unwrap_or_default()
         } else {
-            return None;
+            [text(payload, "text"), text(payload, "rendered"), streamed].into_iter().find(|s| !s.is_empty()).unwrap_or_default()
         };
         let admission = text(payload, "admission_id");
         let stamp = if admission.is_empty() {
@@ -488,7 +554,14 @@ impl Watcher {
             format!("end:{admission}")
         };
         let body = plain(body);
-        self.alert(session, stamp, if failed { Kind::Failed } else { Kind::Reply }, body)
+        self.alert(session, stamp, kind, body)
+    }
+
+    /// The alert for an `error` event.
+    fn broke(&mut self, session: &str, event: &GatewayEvent) -> Option<Step> {
+        let stamp = format!("error:{}:{}", event.replay_epoch, event.seq.unwrap_or_default());
+        let body = plain(text(&event.payload, "message"));
+        self.alert(session, stamp, Kind::Failed, body)
     }
 
     fn asked(&mut self, session: &str, prompt: &Prompt) -> Option<Step> {
@@ -525,6 +598,42 @@ impl Watcher {
         let title = self.titles.get(session).map(|t| cut(t.trim(), 80)).unwrap_or_default();
         Some(Step::Alert(Alert { session: session.to_string(), kind, title, body }))
     }
+}
+
+/// What a turn's completion is to be told as; nothing for a turn the reader stopped.
+fn news(event: &GatewayEvent) -> Option<Kind> {
+    let (status, outcome) = (text(&event.payload, "status"), text(&event.payload, "outcome"));
+    if [status, outcome].iter().any(|s| matches!(*s, "interrupted" | "cancelled")) {
+        None
+    } else if status == "error" || status == "failed" || outcome == "failed" {
+        Some(Kind::Failed)
+    } else {
+        (status == "complete" || outcome == "completed").then_some(Kind::Reply)
+    }
+}
+
+/// Of the events missed, the one to tell: the last turn that ended with something to say. A turn
+/// stopped after it does not hide it, and a failure told by its `error` is not told again by the
+/// completion that follows.
+fn last_news(events: impl Iterator<Item = GatewayEvent>) -> Option<GatewayEvent> {
+    let mut last = None;
+    let mut erred = false;
+    for event in events {
+        match event.kind.as_str() {
+            "message.start" => erred = false,
+            "error" => {
+                erred = true;
+                last = Some(event);
+            }
+            "message.complete" => {
+                if news(&event).is_some_and(|kind| !(erred && kind == Kind::Failed)) {
+                    last = Some(event);
+                }
+            }
+            _ => {}
+        }
+    }
+    last
 }
 
 /// The prompt a request event carries, with its kind and generation taken from the event where the
@@ -689,7 +798,7 @@ async fn connection(host: &dyn Host, watcher: &mut Watcher, login: &SavedLogin, 
                             _ => Err(String::new()),
                         };
                         // A list that cannot be read over a socket that looks open: a new one.
-                        let dead = purpose == Purpose::List && result.is_err();
+                        let dead = matches!(purpose, Purpose::List | Purpose::Saved(_)) && result.is_err();
                         let steps = watcher.reply(purpose, result);
                         if dead {
                             return Ended::Lost;
@@ -750,6 +859,14 @@ mod tests {
         Ok(json!({"sessions": rows}))
     }
 
+    /// Answers a comparison: the running conversations, then the saved ones.
+    fn compared(watcher: &mut Watcher, running: Vec<Value>, saved: Vec<Value>) -> Vec<Step> {
+        let steps = watcher.reply(Purpose::List, list(running));
+        let (method, params, purpose) = calls(&steps)[0].clone();
+        assert_eq!((method, params["scope"].as_str()), ("session.list", Some("stored")));
+        watcher.reply(purpose, list(saved))
+    }
+
     fn calls(steps: &[Step]) -> Vec<(&'static str, Value, Purpose)> {
         steps
             .iter()
@@ -773,7 +890,7 @@ mod tests {
         let mut watcher = Watcher::new(Memory::default());
         let steps = watcher.connected();
         assert_eq!(calls(&steps)[0].0, "session.list");
-        let steps = watcher.reply(Purpose::List, list(rows));
+        let steps = compared(&mut watcher, rows, vec![]);
         assert!(alerts(&steps).is_empty(), "what was there before is not news");
         watcher
     }
@@ -787,7 +904,7 @@ mod tests {
     fn following(prompts: Value) -> (Watcher, Vec<Step>) {
         let mut watcher = ready(vec![row("s", false, 2, 10.0, "前の返信")]);
         watcher.reconcile();
-        let steps = watcher.reply(Purpose::List, list(vec![row("s", true, 3, 11.0, "前の返信")]));
+        let steps = compared(&mut watcher, vec![row("s", true, 3, 11.0, "前の返信")], vec![]);
         assert_eq!(calls(&steps)[0].0, "session.resume");
         let steps = watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, prompts));
         (watcher, steps)
@@ -805,7 +922,7 @@ mod tests {
         assert!(watcher.event(&done).is_empty(), "replayed");
         // The list shows the new row; the events after what was seen hold nothing new.
         watcher.reconcile();
-        let steps = watcher.reply(Purpose::List, list(vec![row("s", false, 4, 12.0, "できました")]));
+        let steps = compared(&mut watcher, vec![row("s", false, 4, 12.0, "できました")], vec![]);
         let (method, params, purpose) = calls(&steps)[0].clone();
         assert_eq!((method, params["last_sequence"].as_i64()), ("session.events.since", Some(6)));
         let steps = watcher.reply(purpose, Ok(json!({"replay_epoch": "e", "latest_seq": 7, "snapshot_required": false, "events": []})));
@@ -821,7 +938,7 @@ mod tests {
         assert_eq!(alerts(&steps)[0].body, "recursive delete\n$ rm -rf x");
         // Come upon again, after a reconnect: not told twice.
         watcher.connected();
-        watcher.reply(Purpose::List, list(vec![row("s", true, 3, 11.0, "")]));
+        compared(&mut watcher, vec![row("s", true, 3, 11.0, "")], vec![]);
         assert!(alerts(&watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, approval))).is_empty());
         let steps = watcher.event(&event(4, "approval.settled", "s", json!({"prompt_id": "p"})));
         assert_eq!(steps, vec![Step::Cancel("s".into())]);
@@ -834,7 +951,7 @@ mod tests {
     fn a_turn_that_came_and_went_unseen_is_found() {
         let mut watcher = ready(vec![row("s", false, 2, 10.0, "")]);
         watcher.reconcile();
-        let steps = watcher.reply(Purpose::List, list(vec![row("s", false, 4, 20.0, "")]));
+        let steps = compared(&mut watcher, vec![row("s", false, 4, 20.0, "")], vec![]);
         let (_, params, purpose) = calls(&steps)[0].clone();
         assert!(params.get("replay_epoch").is_none(), "nothing seen yet");
         let steps = watcher.reply(purpose, Ok(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": true, "events": []})));
@@ -846,7 +963,74 @@ mod tests {
         assert_eq!((alerts(&steps)[0].kind, alerts(&steps)[0].body.as_str()), (Kind::Failed, "モデルに届きません"));
         // Nothing changed since: nothing is read.
         watcher.reconcile();
-        assert!(calls(&watcher.reply(Purpose::List, list(vec![row("s", false, 4, 20.0, "")]))).is_empty());
+        assert!(calls(&compared(&mut watcher, vec![row("s", false, 4, 20.0, "")], vec![])).is_empty());
+    }
+
+    fn frame(seq: i64, kind: &str, payload: Value) -> Value {
+        json!({"type": kind, "session_id": "s", "seq": seq, "replay_epoch": "e", "payload": payload})
+    }
+
+    fn since(events: Vec<Value>) -> Result<Value, String> {
+        Ok(json!({"replay_epoch": "e", "latest_seq": 40, "snapshot_required": false, "events": events}))
+    }
+
+    #[test]
+    fn a_turn_missed_before_the_running_one_is_read_before_subscribing() {
+        let (mut watcher, _) = following(json!([]));
+        watcher.event(&event(4, "message.delta", "s", json!({"text": "a"})));
+        watcher.connected();
+        let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
+        let called = calls(&steps);
+        assert_eq!((called[0].0, called[1].0), ("session.events.since", "session.resume"));
+        assert_eq!(called[0].1["last_sequence"], 4);
+        // The subscription answers first and moves the cursor: what was missed is still read
+        // from where it was asked, and a stopped turn does not hide the one before it.
+        watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
+        let done = json!({"status": "complete", "admission_id": "missed", "text": "できました"});
+        let stopped = json!({"status": "interrupted", "admission_id": "after"});
+        let events = vec![frame(2, "message.complete", json!({"status": "complete", "admission_id": "old"})), frame(6, "message.complete", done), frame(8, "message.complete", stopped)];
+        let told = alerts(&watcher.reply(called[0].2.clone(), since(events)));
+        assert_eq!((told.len(), told[0].body.as_str()), (1, "できました"));
+    }
+
+    #[test]
+    fn a_failure_told_by_its_error_event_is_told_once() {
+        let (mut watcher, _) = following(json!([]));
+        let told = alerts(&watcher.event(&event(4, "error", "s", json!({"message": "モデルに届きません"}))));
+        assert_eq!((told[0].kind, told[0].body.as_str()), (Kind::Failed, "モデルに届きません"));
+        let complete = event(5, "message.complete", "s", json!({"status": "error", "admission_id": "a"}));
+        assert!(alerts(&watcher.event(&complete)).is_empty());
+        // Missed altogether, the error alone is enough.
+        let mut watcher = ready(vec![row("s", false, 2, 10.0, "")]);
+        let steps = compared(&mut watcher, vec![], vec![row("s", false, 3, 20.0, "")]);
+        let (_, _, purpose) = calls(&steps)[0].clone();
+        let lost = watcher.reply(purpose, Ok(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": true, "events": []})));
+        let (_, _, purpose) = calls(&lost)[0].clone();
+        let told = alerts(&watcher.reply(purpose, since(vec![frame(3, "error", json!({"message": "boom"}))])));
+        assert_eq!((told[0].kind, told[0].body.as_str()), (Kind::Failed, "boom"));
+    }
+
+    #[test]
+    fn a_question_answered_elsewhere_while_unheard_is_withdrawn() {
+        let question = json!([{"kind": "clarify", "prompt_id": "q", "execution_generation": 1, "question": "？"}]);
+        let (mut watcher, _) = following(question.clone());
+        watcher.connected();
+        compared(&mut watcher, vec![row("s", true, 3, 11.0, "")], vec![]);
+        let steps = watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
+        assert!(steps.contains(&Step::Cancel("s".into())), "{steps:?}");
+        // Or the turn is over altogether.
+        let (mut watcher, _) = following(question);
+        watcher.connected();
+        let steps = compared(&mut watcher, vec![], vec![row("s", false, 3, 11.0, "")]);
+        assert!(steps.contains(&Step::Cancel("s".into())), "{steps:?}");
+    }
+
+    #[test]
+    fn an_old_conversation_coming_into_the_list_is_not_news() {
+        let mut watcher = ready(vec![row("s", false, 2, 100.0, "")]);
+        watcher.reconcile();
+        let steps = compared(&mut watcher, vec![], vec![row("s", false, 2, 100.0, ""), row("old", false, 9, 5.0, "昔の返信")]);
+        assert!(calls(&steps).is_empty() && alerts(&steps).is_empty(), "{steps:?}");
     }
 
     #[test]
@@ -860,7 +1044,7 @@ mod tests {
     fn a_new_conversation_is_news_and_lost_events_fall_back_to_the_list() {
         let mut watcher = ready(vec![]);
         watcher.reconcile();
-        let steps = watcher.reply(Purpose::List, list(vec![row("n", false, 2, 30.0, "# 見出し\n本文")]));
+        let steps = compared(&mut watcher, vec![row("n", false, 2, 30.0, "# 見出し\n本文")], vec![]);
         let (_, _, purpose) = calls(&steps)[0].clone();
         let lost = || Ok(json!({"replay_epoch": "e", "latest_seq": 500, "snapshot_required": true, "events": []}));
         let steps = watcher.reply(purpose, lost());
@@ -881,7 +1065,7 @@ mod tests {
         // One comparison at a time, and one more when asked meanwhile.
         assert_eq!(calls(&watcher.reconcile()).len(), 1);
         assert!(watcher.reconcile().is_empty());
-        assert_eq!(calls(&watcher.reply(Purpose::List, list(vec![row("s", true, 3, 11.0, "")])))[0].0, "session.list");
+        assert_eq!(calls(&compared(&mut watcher, vec![row("s", true, 3, 11.0, "")], vec![]))[0].0, "session.list");
     }
 
     #[test]
@@ -889,7 +1073,7 @@ mod tests {
         let mut watcher = ready(vec![row("s", false, 2, 10.0, "")]);
         watcher.for_account("https://a#u");
         watcher.connected();
-        let steps = watcher.reply(Purpose::List, list(vec![row("s", false, 2, 10.0, ""), row("t", false, 4, 20.0, "x")]));
+        let steps = compared(&mut watcher, vec![row("s", false, 2, 10.0, ""), row("t", false, 4, 20.0, "x")], vec![]);
         assert!(calls(&steps).is_empty() && alerts(&steps).is_empty(), "what was there before is not news");
         watcher.for_account("https://a#u");
         assert_eq!(Memory::from_json(&watcher.memory().to_json()).account, "https://a#u");

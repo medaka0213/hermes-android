@@ -174,10 +174,10 @@ impl App {
         self.phase == Phase::Online && self.list_visible() && (self.focused || !self.opts.touch)
     }
 
-    /// Some conversation was made, changed or removed, here or elsewhere. Out of sight, the list
-    /// is read when it comes back.
+    /// Some conversation was made, changed or removed, here or elsewhere. Out of sight (another
+    /// pane in front, or a phone app behind others), the list is read when it comes back.
     pub(super) fn list_changed(&mut self) {
-        if self.list_visible() {
+        if self.list_visible() && (self.focused || !self.opts.touch) {
             self.read_list();
         } else {
             self.list.stale = true;
@@ -268,7 +268,9 @@ impl App {
             }
             ListMsg::Rename => {
                 let Some(acting) = self.list.acting.as_mut() else { return Task::none() };
-                let title = self.sessions.iter().find(|s| s.id == acting.session).map(name_of).unwrap_or_default();
+                // From the whole stored title: what a label shows may be cut short.
+                let row = self.sessions.iter().find(|s| s.id == acting.session);
+                let title = row.map(|s| if s.title.is_empty() { name_of(s) } else { s.title.clone() }).unwrap_or_default();
                 acting.step = Step::Rename(title);
                 acting.notice = None;
                 // By touch the keyboard comes when the field is tapped.
@@ -706,6 +708,29 @@ mod tests {
 
     fn listed(id: &str, title: &str, last_active: f64) -> SessionRow {
         SessionRow { id: id.into(), title: title.into(), last_active, ..SessionRow::default() }
+    }
+
+    #[test]
+    fn a_phone_app_behind_others_reads_nothing_until_it_is_back() {
+        let mut t = Bench::new();
+        t.app.opts.touch = true;
+        t.drain();
+        t.app.calls.clear();
+        let _ = t.app.update(Msg::Focused(false));
+        t.changed();
+        assert!(t.drain().is_empty());
+        let _ = t.app.update(Msg::Focused(true));
+        t.call("session.list");
+    }
+
+    #[test]
+    fn renaming_starts_from_the_whole_title() {
+        let mut t = Bench::new();
+        let long = "長い題名".repeat(30);
+        t.app.sessions[0].title = long.clone();
+        t.send(ListMsg::Open("a".into()));
+        t.send(ListMsg::Rename);
+        assert!(matches!(&t.app.list.acting, Some(Acting { step: Step::Rename(typed), .. }) if *typed == long));
     }
 
     #[test]

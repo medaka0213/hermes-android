@@ -146,12 +146,14 @@ fn start(service: Service) {
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_medaka0213_hermes_lite_WatchService_nativeStart<'caller>(
     mut env: EnvUnowned<'caller>,
-    service: JObject<'caller>,
+    _service: JObject<'caller>,
+    // `WatchService.Receiver`: what this start of the watcher calls.
+    receiver: JObject<'caller>,
 ) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("hermes-watch"));
     env.with_env(|env| -> jni::errors::Result<()> {
         let vm = env.get_java_vm()?;
-        let service = env.new_global_ref(service)?;
+        let service = env.new_global_ref(receiver)?;
         start(Service { vm, service });
         Ok(())
     })
