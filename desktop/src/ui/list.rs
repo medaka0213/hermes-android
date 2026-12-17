@@ -412,11 +412,14 @@ impl App {
         if let Some(generation) = generation {
             params["expected_generation"] = json!(generation);
         }
-        self.call("session.mutate", params, Decode::Mutation, Call::Mutate { session, change, again })
+        let profile = self.profiles.chosen.clone();
+        self.call("session.mutate", params, Decode::Mutation, Call::Mutate { session, change, again, profile })
     }
 
-    pub(super) fn on_mutated(&mut self, session: String, change: Mutation, again: bool, reply: Reply) -> Task<Msg> {
+    pub(super) fn on_mutated(&mut self, session: String, change: Mutation, again: bool, profile: Option<String>, reply: Reply) -> Task<Msg> {
         let reason = match reply {
+            // Sent for the profile left: not sent again to the one shown.
+            Reply::Stale { .. } if !again && profile != self.profiles.chosen => "プロフィールを切り替えたため、変更は送り直しませんでした".to_string(),
             Reply::Stale { revision, generation } if !again => {
                 let generation = matches!(change, Mutation::Delete | Mutation::Branch(_) | Mutation::Compress).then_some(generation);
                 if self.mutate(session.clone(), change.clone(), revision, generation, true) {

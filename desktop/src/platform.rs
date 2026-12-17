@@ -218,11 +218,16 @@ pub fn show_image(bytes: Vec<u8>, name: String) {
     if create_dir(&dir).is_err() {
         return;
     }
-    // Only what a file name can hold: the viewer is chosen by its extension.
-    let name: String = name.chars().filter(|c| c.is_alphanumeric() || "._-".contains(*c)).collect();
+    // The viewer is chosen by the extension, so only that is kept: a long name would not fit a file
+    // name, and a name is not needed.
+    let kind = std::path::Path::new(&name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| (1..=8).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("png");
     // One file for each opening: it is not written over, and a viewer may still hold the last.
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let path = dir.join(format!("{at}-{}", name.trim_start_matches('.')));
+    let path = dir.join(format!("{at}.{kind}"));
     if write_private(&path, &bytes).is_ok() {
         open_url(path.to_string_lossy().into_owned());
     }
