@@ -111,6 +111,11 @@ impl App {
         // Sessions have ids of their own, so what was half typed stays with its conversation.
         let drafted: Vec<SessionRow> = self.sessions.iter().filter(|s| s.messages == 0 && self.chat.has_draft(&s.id)).cloned().collect();
         self.profiles.unlisted.insert(self.profiles.chosen.clone(), drafted);
+        // A command's answer is not waited for here: what it did is said where its conversation is.
+        let unanswered: Vec<String> = self.calls.values().filter_map(|c| super::command::ran_for(c).map(str::to_string)).collect();
+        for session in unanswered {
+            self.chat.keep_note(&session, super::command::UNCONFIRMED_COMMAND.into());
+        }
         let unsent = self.chat.take_unsent();
         // What is still being subscribed to is left when its answer comes.
         // What was sent for the profile left: a prompt, a change or an answer still happens and is
@@ -124,7 +129,7 @@ impl App {
         self.calls.retain(|_, call| {
             !matches!(
                 call,
-                Call::LiveSessions | Call::Sessions(_) | Call::Activities | Call::Profiles | Call::Check { .. } | Call::Latest { .. } | Call::Older { .. }
+                Call::LiveSessions | Call::Sessions(_) | Call::Activities | Call::Profiles | Call::Check { .. } | Call::Latest { .. } | Call::Older { .. } | Call::Command(_)
             )
         });
         self.forget_conversations();
