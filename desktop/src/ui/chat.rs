@@ -112,6 +112,19 @@ impl Chat {
         self.stream_done.then_some(self.turns)
     }
 
+    /// What the stored rows already show of the running turn's work is not shown again below
+    /// them: rows read while the turn runs can hold its finished calls.
+    pub fn forget_stored_work(&mut self, entries: &[Entry]) {
+        let Some(stored) = entries.last().filter(|e| e.key == i64::MIN).and_then(|e| e.work.as_ref()) else { return };
+        let Some(live) = &mut self.live else { return };
+        live.work.calls.retain(|call| {
+            !(call.done && !call.id.is_empty() && stored.calls.iter().any(|kept| kept.done && kept.id == call.id))
+        });
+        if !live.work.thinking.is_empty() && stored.thinking.contains(live.work.thinking.as_str()) {
+            live.work.thinking.clear();
+        }
+    }
+
     /// Whether these stored rows hold what the turn that ended said.
     pub fn holds_reply(&self, entries: &[Entry]) -> bool {
         entries.iter().any(|e| e.role != Role::User && !transcript::synthetic(e.key) && e.key > self.stream_after)
@@ -1350,6 +1363,24 @@ mod tests {
         t.answer(newer, page("新しい"));
         t.answer(older, page("古い"));
         assert_eq!(t.rows(), ["新しい"]);
+    }
+
+    #[test]
+    fn a_finished_call_the_rows_hold_is_not_shown_again_below_them() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "tool.start", json!({"tool_id": "c", "name": "terminal", "context": "ls"}));
+        t.event(3, "tool.complete", json!({"tool_id": "c", "name": "terminal", "summary": "a"}));
+        t.event(4, "tool.start", json!({"tool_id": "d", "name": "terminal", "context": "pwd"}));
+        t.drain();
+        let work = t.app.chat.live.as_ref().unwrap().work.clone();
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (id, _) = t.call("session.transcript");
+        let page = Page { session_id: "s".into(), rows: 1, entries: Vec::new(), trailing: work, next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(id, Reply::Transcript(Box::new(page)));
+        let left: Vec<_> = t.app.chat.live.as_ref().unwrap().work.calls.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(left, ["d"], "the one still running stays below");
     }
 
     #[test]

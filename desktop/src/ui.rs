@@ -1368,6 +1368,7 @@ impl App {
                 self.applied_read = read;
                 let Page { entries, trailing, next_cursor, markdown, .. } = *page;
                 let entries = with_trailing(entries, trailing, carry);
+                self.chat.forget_stored_work(&entries);
                 // A reader scrolled up stays on the row being read while what is below changes.
                 let held = (fetch == Fetch::Refresh && self.window.from_bottom > HOLD).then(|| self.below_height());
                 // The stored rows carry the finished reply now.

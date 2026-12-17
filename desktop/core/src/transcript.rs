@@ -40,6 +40,8 @@ pub struct ToolCall {
     /// The file an editing tool was asked to change.
     pub path: String,
     pub failed: bool,
+    /// Its result has come.
+    pub done: bool,
 }
 
 /// What led to a reply: the model's reasoning, and the tool calls that ran, oldest first.
@@ -60,10 +62,11 @@ impl Work {
         self.thinking.push_str(truncate(more, room));
     }
 
-    /// The files the calls that did not fail changed, each once, in the order first changed.
+    /// The files changed by the calls that finished without failing, each once, in the order
+    /// first changed.
     pub fn changed_files(&self) -> Vec<&str> {
         let mut files: Vec<&str> = Vec::new();
-        for call in self.calls.iter().filter(|c| !c.failed && !c.path.is_empty()) {
+        for call in self.calls.iter().filter(|c| c.done && !c.failed && !c.path.is_empty()) {
             if !files.contains(&call.path.as_str()) {
                 files.push(&call.path);
             }
@@ -249,6 +252,7 @@ impl ToolCall {
             self.path = other.path;
         }
         self.failed |= other.failed;
+        self.done |= other.done;
     }
 }
 
@@ -315,6 +319,7 @@ fn tool_call(row: &Value) -> ToolCall {
         output: truncate(&output, OUTPUT_KEEP_BYTES).to_string(),
         path,
         failed,
+        done: true,
     }
 }
 
