@@ -312,7 +312,8 @@ pub enum Msg {
     LongPress(u64),
     /// Puts the text of the row with this key on the clipboard.
     CopyEntry(i64),
-    Gateway(Event),
+    /// From the connection with this generation.
+    Gateway(u64, Event),
     UrlChanged(String),
     UserChanged(String),
     PasswordChanged(String),
@@ -474,22 +475,28 @@ impl App {
         }
     }
 
-    /// Signs out: ends the session here and on the server, and shows the form.
+    /// Signs out of the account shown: ends its session here and on the server, and shows the
+    /// form.
     fn sign_out(&mut self) -> Task<Msg> {
-        let cookies = self.login.as_ref().map(|l| l.cookies.clone()).unwrap_or_default();
-        let endpoint = self.account.take().map(|(e, _)| e);
-        self.end_session();
+        let account = self.account.take();
+        // The saved session is the shown account's, or, while a sign-in elsewhere is still on its
+        // way, another one's, which is left alone. Cookies only go back where they came from.
+        let session = self.login.as_ref().filter(|l| !l.cookies.is_empty()).and_then(|login| {
+            let (endpoint, user) = account.as_ref()?;
+            (endpoint.origin() == login.origin && *user == login.user).then(|| (endpoint.clone(), login.cookies.clone()))
+        });
+        if session.is_some() {
+            self.end_session();
+        }
         self.connection = None;
         self.gateway = None;
         self.calls.clear();
         self.forget_conversations();
         self.context = None;
         self.phase = Phase::SignIn(None);
-        match endpoint {
-            Some(endpoint) if !cookies.is_empty() => {
-                Task::perform(async move { net::sign_out(&endpoint, cookies).await }, Msg::SignedOut)
-            }
-            _ => Task::none(),
+        match session {
+            Some((endpoint, cookies)) => Task::perform(async move { net::sign_out(&endpoint, cookies).await }, Msg::SignedOut),
+            None => Task::none(),
         }
     }
 
@@ -569,7 +576,8 @@ impl App {
     pub fn subscription(&self) -> Subscription<Msg> {
         let mut subs = Vec::new();
         if let Some(connection) = &self.connection {
-            subs.push(gateway::subscription(connection.clone()).map(Msg::Gateway));
+            let tagged = gateway::subscription(connection.clone()).with(connection.generation);
+            subs.push(tagged.map(|(generation, event)| Msg::Gateway(generation, event)));
         }
         // Frame events only while a first draw is being timed, or a flick runs: an idle window
         // wakes for nothing.
@@ -904,7 +912,12 @@ impl App {
                 self.password_input.clear();
                 self.phase = Phase::SignIn(None);
             }
-            Msg::Gateway(event) => return self.on_gateway(event),
+            // An event still on its way from a connection replaced since is not this one's.
+            Msg::Gateway(generation, event) => {
+                if generation == self.generation && self.connection.is_some() {
+                    return self.on_gateway(event);
+                }
+            }
             Msg::Select(id) => return self.select(id),
             Msg::ReloadList => self.read_list(),
             Msg::LoadOlder => self.load_older(transcript::MANUAL_TOOL_SKIPS),
@@ -2116,6 +2129,21 @@ mod tests {
         let _ = app.update(Msg::ForgetLogin);
         assert_eq!(kept(&vault), None);
         assert!(app.url_input.is_empty() && app.user_input.is_empty());
+    }
+
+    #[test]
+    fn signing_out_during_a_sign_in_elsewhere_sends_the_saved_cookies_nowhere() {
+        let (mut app, vault) = started_with(&saved_login(), Options::default());
+        app.url_input = "http://127.0.0.1:1".into();
+        app.password_input = "p".into();
+        let _ = app.update(Msg::SignIn);
+        let task = app.update(Msg::SignOut);
+        assert_eq!(task.units(), 0, "no logout request");
+        assert_eq!(app.phase, Phase::SignIn(None));
+        assert_eq!(kept(&vault), Some(saved_login()));
+        // Signing out of the saved account does send one.
+        let (mut app, _) = started_with(&saved_login(), Options::default());
+        assert!(app.update(Msg::SignOut).units() > 0);
     }
 
     #[test]
