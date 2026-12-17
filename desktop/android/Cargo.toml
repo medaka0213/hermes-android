@@ -3,7 +3,7 @@ name = "hermes-android"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "The Hermes Desktop Lite UI as an Android app (NativeActivity), for issue #29"
+description = "The Hermes Desktop Lite UI as an Android app (GameActivity), for issues #29 and #31"
 publish = false
 
 [lib]
@@ -17,7 +17,11 @@ hermes-desktop = { path = ".." }
 # `advanced` reaches the font database, to add the system fonts fontdb does not find on Android.
 iced = { version = "0.14", default-features = false, features = ["advanced"] }
 iced_winit = "0.14"
-winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+# GameActivity, for its text input (the soft keyboard). The patched winit (../vendor/winit) turns
+# what it types into IME events.
+winit = { version = "0.30", default-features = false, features = ["android-game-activity"] }
+# Calls into the activity's Java side (the clipboard).
+jni = "0.22"
 log = "0.4"
 android_logger = { version = "0.15", default-features = false }
 libc = "0.2"

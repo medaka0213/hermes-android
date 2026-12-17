@@ -1234,6 +1234,16 @@ async fn run_instance<P>(
                             #[cfg(target_os = "android")]
                             let modifiers = window.state.modifiers();
 
+                            // PATCH (hermes-android): see `Window::enable_ime`.
+                            #[cfg(target_os = "android")]
+                            if let winit::event::WindowEvent::Touch(winit::event::Touch {
+                                phase: winit::event::TouchPhase::Started,
+                                ..
+                            }) = &window_event
+                            {
+                                window.touched = true;
+                            }
+
                             window.state.update(
                                 &program,
                                 &window.raw,

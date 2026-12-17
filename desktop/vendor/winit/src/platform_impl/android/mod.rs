@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{
+    ImeOptions, InputEvent, InputType, KeyAction, Keycode, MotionAction, TextInputState,
+};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -25,6 +27,8 @@ use crate::window::{
     WindowButtons, WindowLevel,
 };
 
+// PATCH (hermes-android): the soft keyboard's text as `Ime` events.
+mod ime;
 mod keycodes;
 
 pub(crate) use crate::cursor::{
@@ -33,6 +37,58 @@ pub(crate) use crate::cursor::{
 pub(crate) use crate::icon::NoIcon as PlatformIcon;
 
 static HAS_FOCUS: AtomicBool = AtomicBool::new(true);
+
+/// PATCH (hermes-android): the soft keyboard, through GameActivity's text buffer (`ime.rs`). The
+/// window asks for it, and the event loop passes on what it types; Android has one of each.
+struct Keyboard {
+    /// A field takes text: the keyboard is shown and what it types is passed on.
+    allowed: bool,
+    /// `Ime::Enabled` was sent, and `Ime::Disabled` has not been since.
+    enabled: bool,
+    password: bool,
+    bridge: ime::Bridge,
+    /// What the window's calls leave to send, at the start of the loop's next iteration.
+    pending: Vec<event::Ime>,
+}
+
+impl Keyboard {
+    /// The part of `state` being composed. In a password field none is: what is composed there
+    /// is typed at once, as the app shows what is being composed as it is, and a keyboard may
+    /// compose even in a password field (Mozc does).
+    fn composing(&self, state: &TextInputState) -> Option<(usize, usize)> {
+        state.compose_region.filter(|_| !self.password).map(|span| (span.start, span.end))
+    }
+}
+
+static KEYBOARD: Mutex<Keyboard> = Mutex::new(Keyboard {
+    allowed: false,
+    enabled: false,
+    password: false,
+    bridge: ime::Bridge::new(),
+    pending: Vec::new(),
+});
+
+/// PATCH (hermes-android): never held while the app's callback runs, which may call the window.
+fn keyboard() -> std::sync::MutexGuard<'static, Keyboard> {
+    KEYBOARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// PATCH (hermes-android): the kind of text the keyboard is for. Its action key is Done (sent as
+/// Enter), and it does not cover the whole screen in landscape.
+fn set_editor_info(app: &AndroidApp, password: bool) {
+    // EditorInfo.IME_ACTION_DONE, in the low bits of the options as Android keeps it.
+    let mut options = ImeOptions::from_bits_retain(6) | ImeOptions::IME_FLAG_NO_FULLSCREEN;
+    let mut input = InputType::TYPE_CLASS_TEXT;
+    if password {
+        input |= InputType::TYPE_TEXT_VARIATION_PASSWORD;
+        options |= ImeOptions::IME_FLAG_NO_PERSONALIZED_LEARNING;
+    }
+    app.set_ime_editor_info(input, android_activity::input::TextInputAction::Done, options);
+}
+
+/// PATCH (hermes-android): Android's id for a key that no device sent
+/// (`KeyCharacterMap.VIRTUAL_KEYBOARD`).
+const VIRTUAL_KEYBOARD: i32 = -1;
 
 /// Returns the minimum `Option<Duration>`, taking into account that `None`
 /// equates to an infinite timeout, not a zero timeout (so can't just use
@@ -207,6 +263,12 @@ impl<T: 'static> EventLoop<T> {
 
         callback(event::Event::NewEvents(cause), self.window_target());
 
+        // PATCH (hermes-android): what the window's calls left to send (`Window::set_ime_allowed`).
+        let pending = std::mem::take(&mut keyboard().pending);
+        for ime in pending {
+            self.send_ime(ime, callback);
+        }
+
         if let Some(event) = main_event {
             trace!("Handling main event {:?}", event);
 
@@ -292,8 +354,10 @@ impl<T: 'static> EventLoop<T> {
                     warn!("TODO: forward onDestroy notification to application");
                 },
                 MainEvent::InsetsChanged { .. } => {
-                    // XXX: how to forward this state to applications?
-                    warn!("TODO: handle Android InsetsChanged notification");
+                    // PATCH (hermes-android): winit has no event for insets. The size is sent
+                    // again so that the app asks for them (the keyboard came or went, the bars
+                    // moved): the window itself stays the whole screen.
+                    resized = true;
                 },
                 unknown => {
                     trace!("Unknown MainEvent {unknown:?} (ignored)");
@@ -321,6 +385,8 @@ impl<T: 'static> EventLoop<T> {
                 tracing::warn!("Failed to get input events iterator: {err:?}");
             },
         }
+        // PATCH (hermes-android): see `ime::Bridge::finish`.
+        keyboard().bridge.end_pass();
 
         // Empty the user event buffer
         {
@@ -374,6 +440,11 @@ impl<T: 'static> EventLoop<T> {
         let mut input_status = InputStatus::Handled;
         match event {
             InputEvent::MotionEvent(motion_event) => {
+                // PATCH (hermes-android): a finger coming down ends the typing so far: it may
+                // focus another field or move the caret, where the next text goes.
+                if matches!(motion_event.action(), MotionAction::Down) {
+                    self.finish_typing(android_app, callback);
+                }
                 let window_id = window::WindowId(WindowId);
                 let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
 
@@ -473,12 +544,137 @@ impl<T: 'static> EventLoop<T> {
                     },
                 }
             },
+            // PATCH (hermes-android): the soft keyboard (see `Keyboard`).
+            InputEvent::TextEvent(state) => self.typed(state, callback),
+            InputEvent::TextAction(_) => {
+                self.finish_typing(android_app, callback);
+                if keyboard().allowed {
+                    self.send_key(Keycode::Enter, callback);
+                }
+            },
             _ => {
                 warn!("Unknown android_activity input event {event:?}")
             },
         }
 
         input_status
+    }
+
+    /// PATCH (hermes-android): the keyboard's buffer changed.
+    fn typed<F>(&mut self, state: &TextInputState, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        let edits = {
+            let mut keyboard = keyboard();
+            if !keyboard.allowed {
+                return;
+            }
+            let compose = keyboard.composing(state);
+            keyboard.bridge.update(&state.text, (state.selection.start, state.selection.end), compose)
+        };
+        self.send_edits(edits, callback);
+    }
+
+    /// PATCH (hermes-android): what is being composed is typed, and the keyboard's buffer is
+    /// emptied for what comes next.
+    fn finish_typing<F>(&mut self, app: &AndroidApp, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        let edits = {
+            let mut keyboard = keyboard();
+            if !keyboard.allowed {
+                return;
+            }
+            // The newest state of the buffer first: it may not have been read yet.
+            let state = app.text_input_state();
+            let compose = keyboard.composing(&state);
+            let selection = (state.selection.start, state.selection.end);
+            let mut edits = keyboard.bridge.update(&state.text, selection, compose);
+            if !keyboard.bridge.is_empty() {
+                edits.extend(keyboard.bridge.finish());
+                app.set_text_input_state(TextInputState::default());
+            }
+            edits
+        };
+        self.send_edits(edits, callback);
+    }
+
+    /// PATCH (hermes-android): sends `edits` as winit's IME and key events.
+    fn send_edits<F>(&mut self, edits: Vec<ime::Edit>, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        for edit in edits {
+            match edit {
+                ime::Edit::Delete(count) => {
+                    for _ in 0..count {
+                        self.send_key(Keycode::Del, callback);
+                    }
+                },
+                ime::Edit::Commit(text) => self.send_ime(event::Ime::Commit(text), callback),
+                ime::Edit::Preedit(text, cursor) => {
+                    self.send_ime(event::Ime::Preedit(text, cursor), callback)
+                },
+            }
+        }
+    }
+
+    /// PATCH (hermes-android): sends `ime`, after `Ime::Enabled` if that has not been sent.
+    fn send_ime<F>(&mut self, ime: event::Ime, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        let enable = {
+            let mut keyboard = keyboard();
+            if matches!(ime, event::Ime::Disabled) {
+                if !std::mem::replace(&mut keyboard.enabled, false) {
+                    return;
+                }
+                false
+            } else {
+                !std::mem::replace(&mut keyboard.enabled, true)
+            }
+        };
+        let window_id = window::WindowId(WindowId);
+        if enable {
+            let event = event::WindowEvent::Ime(event::Ime::Enabled);
+            callback(event::Event::WindowEvent { window_id, event }, self.window_target());
+        }
+        let event = event::WindowEvent::Ime(ime);
+        callback(event::Event::WindowEvent { window_id, event }, self.window_target());
+    }
+
+    /// PATCH (hermes-android): a press and release of `keycode`, as a keyboard would send.
+    fn send_key<F>(&mut self, keycode: Keycode, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        let logical_key = keycodes::to_logical(None, keycode);
+        for state in [event::ElementState::Pressed, event::ElementState::Released] {
+            let text = match state {
+                event::ElementState::Pressed => logical_key.to_text().map(smol_str::SmolStr::new),
+                event::ElementState::Released => None,
+            };
+            let event = event::WindowEvent::KeyboardInput {
+                device_id: event::DeviceId(DeviceId(VIRTUAL_KEYBOARD)),
+                event: event::KeyEvent {
+                    state,
+                    physical_key: keycodes::to_physical_key(keycode),
+                    logical_key: logical_key.clone(),
+                    location: keycodes::to_location(keycode),
+                    repeat: false,
+                    text,
+                    platform_specific: KeyEventExtra {},
+                },
+                is_synthetic: false,
+            };
+            callback(
+                event::Event::WindowEvent { window_id: window::WindowId(WindowId), event },
+                self.window_target(),
+            );
+        }
     }
 
     pub fn run<F>(mut self, event_handler: F) -> Result<(), EventLoopError>
@@ -915,15 +1111,52 @@ impl Window {
 
     pub fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
 
+    // PATCH (hermes-android): the keyboard is shown and hidden explicitly: an implicit request
+    // may be refused. Allowed again while allowed (a touch on the field), it is shown again, as
+    // Back may have put it away. Typing in a newly focused field starts from an empty buffer.
     pub fn set_ime_allowed(&self, allowed: bool) {
+        let mut keyboard = keyboard();
         if allowed {
-            self.app.show_soft_input(true);
-        } else {
-            self.app.hide_soft_input(true);
+            if !keyboard.allowed {
+                keyboard.allowed = true;
+                let _ = keyboard.bridge.finish();
+                set_editor_info(&self.app, keyboard.password);
+                self.app.set_text_input_state(TextInputState::default());
+            }
+            self.app.show_soft_input(false);
+        } else if keyboard.allowed {
+            keyboard.allowed = false;
+            // What is being composed is typed into the field that had it, as the field may
+            // only have lost the window's focus. Sent once the loop runs again.
+            let edits = keyboard.bridge.finish();
+            keyboard.pending.extend(edits.into_iter().filter_map(|edit| match edit {
+                ime::Edit::Commit(text) => Some(event::Ime::Commit(text)),
+                ime::Edit::Preedit(text, cursor) => Some(event::Ime::Preedit(text, cursor)),
+                ime::Edit::Delete(_) => None,
+            }));
+            keyboard.pending.push(event::Ime::Disabled);
+            self.app.set_text_input_state(TextInputState::default());
+            self.app.hide_soft_input(false);
+            drop(keyboard);
+            self.redraw_requester.waker.wake();
         }
     }
 
-    pub fn set_ime_purpose(&self, _purpose: ImePurpose) {}
+    // PATCH (hermes-android): a password field gets a keyboard for passwords. Another kind of
+    // field is another field, so typing starts afresh; what a field was composing was typed
+    // when the touch that moved the focus came down.
+    pub fn set_ime_purpose(&self, purpose: ImePurpose) {
+        let password = purpose == ImePurpose::Password;
+        let mut keyboard = keyboard();
+        if keyboard.password != password {
+            keyboard.password = password;
+            if keyboard.allowed {
+                let _ = keyboard.bridge.finish();
+                set_editor_info(&self.app, password);
+                self.app.set_text_input_state(TextInputState::default());
+            }
+        }
+    }
 
     pub fn focus_window(&self) {}
 

@@ -104,11 +104,13 @@ jobs:
             ~/.cargo/git/db
           key: cargo-registry-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-
-      # The runner image ships an NDK. API 28 is the app's minSdk.
+      # The runner image ships an NDK. API 28 is the app's minSdk. GameActivity's native glue is
+      # C and C++, compiled by the android-activity crate.
       - name: Build the Android library
         run: |
           bin="${ANDROID_NDK_LATEST_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_aarch64_linux_android="$bin/aarch64-linux-android28-clang"
+          export CXX_aarch64_linux_android="$bin/aarch64-linux-android28-clang++"
           export AR_aarch64_linux_android="$bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo build --locked --target aarch64-linux-android -p hermes-android

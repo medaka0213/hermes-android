@@ -7,7 +7,9 @@
 //! so older pages are prepended without moving what is on screen.
 //!
 //! With `touch` (the Android build), a drag that starts on a row still scrolls, a tap is a touch
-//! that moved less than [`TOUCH_SLOP`], and a flick carries on and slows down.
+//! that moved less than [`TOUCH_SLOP`], and a flick carries on and slows down. A touch held for
+//! [`LONG_PRESS`] without moving that far is a long press: it copies the message under it, and its
+//! release taps nothing.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -49,6 +51,11 @@ const FLING_MIN_SPEED: f32 = 300.0;
 /// A flick's speed falls to 1/e in this many seconds, and it stops below `FLING_STOP_SPEED`.
 const FLING_DECAY: f32 = 0.35;
 const FLING_STOP_SPEED: f32 = 40.0;
+/// A touch held this long without moving [`TOUCH_SLOP`] is a long press (Android's is 400 to
+/// 500 ms).
+const LONG_PRESS: Duration = Duration::from_millis(500);
+/// Room kept between a field being typed in and the edge of what is in view.
+const REVEAL_MARGIN: f32 = 8.0;
 
 #[derive(Debug, Clone)]
 pub struct Bench {
@@ -73,6 +80,8 @@ pub struct Options {
     /// them over the app and says nothing when they move, so it is asked again after a resize
     /// and while the screen is being touched.
     pub insets: Option<fn() -> Insets>,
+    /// Puts text on the clipboard, where iced's own clipboard has no support (Android).
+    pub copy: Option<fn(String)>,
 }
 
 /// The edges of the window something else covers, in logical pixels.
@@ -106,12 +115,28 @@ enum Scroller {
 /// The finger on the screen, followed to tell taps from drags and to measure flicks.
 struct Gesture {
     finger: touch::Finger,
+    /// Counts touches: a long press timer for an earlier one does nothing.
+    seq: u64,
     start: Point,
     scroller: Scroller,
     /// Farthest from `start` so far.
     moved: f32,
     /// Recent (time, y) positions, oldest first.
     samples: VecDeque<(Instant, f32)>,
+    /// What a long press here does (see `Msg::Hold`).
+    hold: Option<Box<Msg>>,
+    /// It became a long press: its release is not a tap.
+    held: bool,
+}
+
+/// What a touch event leaves to do.
+enum Touched {
+    Nothing,
+    /// A finger came down and is followed: it is a long press if it stays put.
+    Started(u64),
+    /// A finger lifted without dragging, with what a control under it asked for if the touch was a
+    /// tap.
+    Released(Option<Box<Msg>>),
 }
 
 /// A flick carrying on after the finger left: `velocity` is in scroll offset pixels a second.
@@ -231,6 +256,10 @@ pub struct App {
     /// What a touch control asked for on its release, waiting for the finger's own release to say
     /// whether the touch was a tap (see `Msg::Tap`).
     pending_tap: Option<Box<Msg>>,
+    /// What a long press would do, waiting for the finger's own press (see `Msg::Hold`).
+    pending_hold: Option<Box<Msg>>,
+    /// Touches so far (`Gesture::seq`).
+    touches: u64,
     fling: Option<Fling>,
     insets: Insets,
     /// Until when the insets are asked for again (`INSETS_SETTLE`).
@@ -262,6 +291,12 @@ pub enum Msg {
     ListScrolled(ListView),
     /// A release on a touch row: acted on only if the touch did not drag.
     Tap(Box<Msg>),
+    /// A press on something a long press acts on: what it does.
+    Hold(Box<Msg>),
+    /// The touch with this number has been down for [`LONG_PRESS`].
+    LongPress(u64),
+    /// Puts the text of the row with this key on the clipboard.
+    CopyEntry(i64),
     Gateway(Event),
     UrlChanged(String),
     UserChanged(String),
@@ -286,6 +321,10 @@ fn scroller_id() -> iced::widget::Id {
 
 fn list_id() -> iced::widget::Id {
     iced::widget::Id::new("list")
+}
+
+fn signin_id() -> iced::widget::Id {
+    iced::widget::Id::new("signin")
 }
 
 /// Window sizes, Back, and touches, whoever else handled them.
@@ -342,6 +381,8 @@ impl App {
             pane: Pane::List,
             gesture: None,
             pending_tap: None,
+            pending_hold: None,
+            touches: 0,
             fling: None,
             insets: Insets::default(),
             insets_until: None,
@@ -509,55 +550,95 @@ impl App {
         if thread { Scroller::Thread } else { Scroller::List }
     }
 
-    /// Follows one finger: how far it moved (for taps) and how fast it left (for flicks). On its
-    /// release, gives what a control asked for, if the touch was a tap.
-    fn on_touch(&mut self, event: touch::Event) -> Option<Box<Msg>> {
+    /// Follows one finger: how far it moved (for taps and long presses) and how fast it left (for
+    /// flicks). On its release, gives what a control asked for, if the touch was a tap.
+    fn on_touch(&mut self, event: touch::Event) -> Touched {
         let now = Instant::now();
         match event {
             touch::Event::FingerPressed { id, position } => {
-                if self.gesture.is_none() {
-                    self.fling = None;
-                    let scroller = self.scroller_at(position);
-                    self.gesture = Some(Gesture {
-                        finger: id,
-                        start: position,
-                        scroller,
-                        moved: 0.0,
-                        samples: VecDeque::from([(now, position.y)]),
-                    });
+                // Asked for by what is under this finger, so not for a finger already followed.
+                let hold = self.pending_hold.take();
+                if self.gesture.is_some() {
+                    return Touched::Nothing;
                 }
-                None
+                self.fling = None;
+                self.touches += 1;
+                let scroller = self.scroller_at(position);
+                self.gesture = Some(Gesture {
+                    finger: id,
+                    seq: self.touches,
+                    start: position,
+                    scroller,
+                    moved: 0.0,
+                    samples: VecDeque::from([(now, position.y)]),
+                    hold,
+                    held: false,
+                });
+                Touched::Started(self.touches)
             }
             touch::Event::FingerMoved { id, position } => {
-                let g = self.gesture.as_mut().filter(|g| g.finger == id)?;
+                let Some(g) = self.gesture.as_mut().filter(|g| g.finger == id) else { return Touched::Nothing };
                 g.moved = g.moved.max(position.distance(g.start));
                 g.samples.push_back((now, position.y));
                 while g.samples.len() > 2 && now.duration_since(g.samples[0].0) > FLING_SAMPLES {
                     g.samples.pop_front();
                 }
-                None
+                Touched::Nothing
             }
             touch::Event::FingerLifted { id, position } => {
                 let Some(g) = self.gesture.take_if(|g| g.finger == id) else {
                     // Another finger (a second one, not followed): what its control asked for
                     // goes with it, so a later release of the followed finger does not act on it.
                     self.pending_tap = None;
-                    return None;
+                    return Touched::Nothing;
                 };
                 // Where it lifted counts too: the moves in between may come in one batch with it.
                 let dragged = g.moved.max(position.distance(g.start)) >= TOUCH_SLOP;
+                let tap = self.pending_tap.take();
                 if dragged {
                     self.fling = flick(&g, position, now);
+                    Touched::Nothing
+                } else {
+                    Touched::Released(tap.filter(|_| !g.held))
                 }
-                self.pending_tap.take().filter(|_| !dragged)
             }
             touch::Event::FingerLost { id, .. } => {
                 if self.gesture.take_if(|g| g.finger == id).is_some() {
                     self.pending_tap = None;
                 }
-                None
+                Touched::Nothing
             }
         }
+    }
+
+    /// The touch numbered `seq` has been down for [`LONG_PRESS`]: if it is still down and has not
+    /// dragged, it is a long press.
+    fn long_press(&mut self, seq: u64) -> Task<Msg> {
+        let Some(g) = self.gesture.as_mut().filter(|g| g.seq == seq && !g.held && g.moved < TOUCH_SLOP) else {
+            return Task::none();
+        };
+        g.held = true;
+        let hold = g.hold.take();
+        self.pending_tap = None;
+        hold.map_or_else(Task::none, |msg| self.update(*msg))
+    }
+
+    /// Whether the sign-in form is what the window shows.
+    fn signing_in(&self) -> bool {
+        match &self.phase {
+            Phase::SignIn => true,
+            Phase::Offline(_) => self.opts.token_file.is_none() && self.gateway.is_none() && self.sessions.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Scrolls the sign-in form so that the field being typed in is not under the keyboard.
+    fn reveal_field(&self) -> Task<Msg> {
+        if !self.opts.touch || !self.signing_in() {
+            return Task::none();
+        }
+        iced::advanced::widget::operate(FocusedField::default())
+            .then(|dy| operation::scroll_by(signin_id(), scrollable::AbsoluteOffset { x: 0.0, y: dy }))
     }
 
     fn fling_frame(&mut self, now: Instant) -> Task<Msg> {
@@ -623,7 +704,7 @@ impl App {
                 let was_narrow = self.narrow();
                 self.width = size.width;
                 self.watch_insets();
-                return self.restore(self.reappearing(was_narrow));
+                return Task::batch([self.restore(self.reappearing(was_narrow)), self.reveal_field()]);
             }
             Msg::Rescaled(id) => return window::size(id).map(Msg::Resized),
             Msg::Back => return self.back(),
@@ -631,8 +712,21 @@ impl App {
                 if matches!(event, touch::Event::FingerPressed { .. }) {
                     self.watch_insets();
                 }
-                if let Some(msg) = self.on_touch(event) {
-                    return self.update(*msg);
+                match self.on_touch(event) {
+                    Touched::Nothing => {}
+                    // Desktop touch screens keep what they did: no long press.
+                    Touched::Started(seq) if self.opts.touch => {
+                        // Made when polled: the timer needs the runtime, which tests do not have.
+                        let timer = async { tokio::time::sleep(LONG_PRESS).await };
+                        return Task::perform(timer, move |()| Msg::LongPress(seq));
+                    }
+                    Touched::Started(_) => {}
+                    Touched::Released(tap) => {
+                        // A field tapped while the keyboard is up already brings no new insets.
+                        let reveal = self.reveal_field();
+                        let tap = tap.map_or_else(Task::none, |msg| self.update(*msg));
+                        return Task::batch([tap, reveal]);
+                    }
                 }
             }
             Msg::FlingFrame(now) => return self.fling_frame(now),
@@ -648,11 +742,13 @@ impl App {
             }
             Msg::Insets(now) => {
                 let was_narrow = self.narrow();
+                let before = self.insets;
                 self.read_insets();
                 if self.insets_until.is_some_and(|until| now >= until) {
                     self.insets_until = None;
                 }
-                return self.restore(self.reappearing(was_narrow));
+                let reveal = if self.insets == before { Task::none() } else { self.reveal_field() };
+                return Task::batch([self.restore(self.reappearing(was_narrow)), reveal]);
             }
             // A control's release comes before the finger's own last moves and release: the
             // control's message is handled with the widgets' events, the finger's come later from
@@ -660,6 +756,16 @@ impl App {
             // controls are used on Android only, where winit 0.30 reports a mouse button as a
             // touch pointer going down and up, so a mouse click ends in that release too.
             Msg::Tap(msg) => self.pending_tap = Some(msg),
+            // Likewise, a control's press comes before the finger's own: kept for the touch that
+            // press starts.
+            Msg::Hold(msg) => self.pending_hold = Some(msg),
+            Msg::LongPress(seq) => return self.long_press(seq),
+            Msg::CopyEntry(key) => {
+                let entry = self.thread.as_ref().and_then(|t| t.entries.iter().find(|e| e.key == key));
+                if let (Some(copy), Some(entry)) = (self.opts.copy, entry.filter(|e| !e.text.is_empty())) {
+                    copy(entry.text.clone());
+                }
+            }
             Msg::UrlChanged(v) => self.url_input = v,
             Msg::UserChanged(v) => self.user_input = v,
             Msg::PasswordChanged(v) => self.password_input = v,
@@ -1138,9 +1244,7 @@ impl App {
     pub fn view(&self) -> Element<'_, Msg> {
         let main = match &self.phase {
             Phase::SignIn => self.sign_in(None),
-            Phase::Offline(reason) if self.opts.token_file.is_none() && self.gateway.is_none() && self.sessions.is_empty() => {
-                self.sign_in(Some(reason))
-            }
+            Phase::Offline(reason) if self.signing_in() => self.sign_in(Some(reason)),
             // Two places in every layout, each pane always in its own. Containers are transparent
             // in iced's widget tree, so with one place the list's scroller would take over the
             // conversation's scroll position, and the other way round.
@@ -1215,8 +1319,10 @@ impl App {
             form = form.push(text(error).style(text::danger));
         }
         if self.opts.touch {
-            // Near the top: the on-screen keyboard covers the lower half.
-            container(form).center_x(Fill).padding(Padding { top: 32.0, ..Padding::new(16.0) }).into()
+            // Near the top: the on-screen keyboard covers the lower half. Where it leaves too
+            // little room (a phone on its side), the form scrolls, to the field being typed in.
+            let form = container(form).center_x(Fill).padding(Padding { top: 32.0, ..Padding::new(16.0) });
+            scrollable(form).id(signin_id()).width(Fill).height(Fill).into()
         } else {
             container(form).center(Fill).into()
         }
@@ -1380,7 +1486,13 @@ impl App {
             Role::Notice => text(entry.text.as_str()).size(13).style(text::secondary).into(),
             Role::Error => text(entry.text.as_str()).size(14).style(text::danger).into(),
         };
-        container(body).padding([8, 16]).width(Fill).into()
+        let row = container(body).padding([8, 16]).width(Fill);
+        if self.opts.touch && !entry.text.is_empty() {
+            // A long press copies what was said: text in iced cannot be selected.
+            crate::touch::on_hold(row, Msg::Hold(Box::new(Msg::CopyEntry(entry.key))))
+        } else {
+            row.into()
+        }
     }
 
     fn work_view<'a>(&'a self, key: i64, work: &'a Work) -> Element<'a, Msg> {
@@ -1409,6 +1521,70 @@ impl App {
             );
         }
         column![toggle, calls].spacing(6).into()
+    }
+}
+
+/// Finds how far the sign-in form scrolls for the focused field to be in view: see [`reveal`].
+#[derive(Default)]
+struct FocusedField {
+    /// Where the form's scroller is on screen, and how far it is scrolled.
+    viewport: Option<(iced::Rectangle, f32)>,
+    field: Option<iced::Rectangle>,
+}
+
+impl iced::advanced::widget::Operation<f32> for FocusedField {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<f32>)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        _content: iced::Rectangle,
+        translation: iced::Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&signin_id()) {
+            self.viewport = Some((bounds, translation.y));
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if state.is_focused() {
+            self.field = Some(bounds);
+        }
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<f32> {
+        use iced::advanced::widget::operation::Outcome;
+        match (self.viewport, self.field) {
+            (Some((viewport, offset)), Some(field)) => {
+                let dy = reveal(viewport, offset, field);
+                if dy == 0.0 { Outcome::None } else { Outcome::Some(dy) }
+            }
+            _ => Outcome::None,
+        }
+    }
+}
+
+/// How far to scroll a view that is at `viewport` on screen and scrolled by `offset` for `field`
+/// (laid out as if not scrolled) to be in it, [`REVEAL_MARGIN`] from its edges. Where the field
+/// cannot fit, its top is kept in view.
+fn reveal(viewport: iced::Rectangle, offset: f32, field: iced::Rectangle) -> f32 {
+    let above = field.y - offset - (viewport.y + REVEAL_MARGIN);
+    let below = field.y + field.height - offset - (viewport.y + viewport.height - REVEAL_MARGIN);
+    if above < 0.0 {
+        above
+    } else if below > 0.0 {
+        below.min(above)
+    } else {
+        0.0
     }
 }
 
@@ -1994,5 +2170,111 @@ mod tests {
         finger(&mut app, pressed, 100.0, 500.0);
         finger(&mut app, lifted, 100.0, 504.0);
         assert!(app.fling.is_none());
+    }
+
+    thread_local! {
+        static COPIED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn copy_here(text: String) {
+        COPIED.with(|c| c.borrow_mut().push(text));
+    }
+
+    fn copied() -> Vec<String> {
+        COPIED.with(|c| c.borrow().clone())
+    }
+
+    /// A narrow conversation in front, driven by touch, copying to [`copied`].
+    fn touching() -> App {
+        let mut app = showing(1..=3, None);
+        app.opts.touch = true;
+        app.opts.copy = Some(copy_here);
+        resize(&mut app, 400.0);
+        app.pane = Pane::Thread;
+        app
+    }
+
+    fn long_press(app: &mut App) {
+        let seq = app.gesture.as_ref().expect("a finger is down").seq;
+        let _ = app.update(Msg::LongPress(seq));
+    }
+
+    #[test]
+    fn a_long_press_copies_the_row_and_its_release_taps_nothing() {
+        let mut app = touching();
+        // The row's press comes before the finger's own (see `Msg::Hold`).
+        let _ = app.update(Msg::Hold(Box::new(Msg::CopyEntry(2))));
+        finger(&mut app, pressed, 100.0, 300.0);
+        finger(&mut app, moved, 103.0, 302.0);
+        long_press(&mut app);
+        assert_eq!(copied(), ["row 2"]);
+        // What the control under the finger asked for on release is not done.
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        finger(&mut app, lifted, 103.0, 302.0);
+        assert_eq!(app.pane, Pane::Thread);
+        // Held on with nothing to copy, the touch still only stops the tap.
+        finger(&mut app, pressed, 100.0, 300.0);
+        long_press(&mut app);
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        finger(&mut app, lifted, 100.0, 300.0);
+        assert_eq!(app.pane, Pane::Thread);
+        assert_eq!(copied(), ["row 2"]);
+    }
+
+    #[test]
+    fn a_touch_that_moves_or_lifts_first_is_not_a_long_press() {
+        let mut app = touching();
+        // Moved as far as the slop: a drag, which scrolls.
+        let _ = app.update(Msg::Hold(Box::new(Msg::CopyEntry(1))));
+        finger(&mut app, pressed, 100.0, 300.0);
+        finger(&mut app, moved, 100.0, 300.0 + TOUCH_SLOP);
+        long_press(&mut app);
+        finger(&mut app, moved, 100.0, 300.0);
+        finger(&mut app, lifted, 100.0, 300.0);
+        // Lifted before the timer: a tap, and the timer that comes later does nothing to the next
+        // touch, which is a tap too.
+        let _ = app.update(Msg::Hold(Box::new(Msg::CopyEntry(1))));
+        finger(&mut app, pressed, 100.0, 300.0);
+        let first = app.gesture.as_ref().unwrap().seq;
+        finger(&mut app, lifted, 100.0, 300.0);
+        let _ = app.update(Msg::LongPress(first));
+        finger(&mut app, pressed, 100.0, 300.0);
+        let _ = app.update(Msg::LongPress(first));
+        let _ = app.update(Msg::Tap(Box::new(Msg::Back)));
+        finger(&mut app, lifted, 100.0, 300.0);
+        assert_eq!(app.pane, Pane::List);
+        assert!(copied().is_empty());
+    }
+
+    #[test]
+    fn a_second_finger_does_not_give_its_row_to_the_first() {
+        let mut app = touching();
+        finger(&mut app, pressed, 100.0, 300.0);
+        let _ = app.update(Msg::Hold(Box::new(Msg::CopyEntry(3))));
+        let _ = app.update(Msg::Touch(pressed(touch::Finger(2), Point::new(200.0, 500.0))));
+        long_press(&mut app);
+        finger(&mut app, lifted, 100.0, 300.0);
+        let _ = app.update(Msg::Touch(lifted(touch::Finger(2), Point::new(200.0, 500.0))));
+        // Nor is it kept for the next touch.
+        finger(&mut app, pressed, 100.0, 300.0);
+        long_press(&mut app);
+        assert!(copied().is_empty());
+    }
+
+    #[test]
+    fn a_field_is_scrolled_into_view_by_as_little_as_needed() {
+        use iced::Rectangle;
+        let viewport = Rectangle { x: 0.0, y: 50.0, width: 400.0, height: 200.0 };
+        let field = |y| Rectangle { x: 16.0, y, width: 300.0, height: 40.0 };
+        // In view: no scroll.
+        assert_eq!(reveal(viewport, 0.0, field(100.0)), 0.0);
+        // Under the keyboard: up until its bottom is in view.
+        assert_eq!(reveal(viewport, 0.0, field(300.0)), 300.0 + 40.0 - (50.0 + 200.0 - REVEAL_MARGIN));
+        assert_eq!(reveal(viewport, 100.0, field(400.0)), 440.0 - 100.0 - 242.0);
+        // Scrolled past: back until its top is in view.
+        assert_eq!(reveal(viewport, 200.0, field(150.0)), 150.0 - 200.0 - (50.0 + REVEAL_MARGIN));
+        // Taller than what is in view: its top.
+        let tall = Rectangle { height: 400.0, ..field(300.0) };
+        assert_eq!(reveal(viewport, 0.0, tall), 300.0 - (50.0 + REVEAL_MARGIN));
     }
 }

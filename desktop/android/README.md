@@ -1,7 +1,7 @@
 # Hermes Lite（Android 上の Rust 版・試作）
 
 Rust 版クライアント（[`desktop/`](../README.md)）の画面を、そのまま Android アプリとして動かす試作です（[#29](https://github.com/medaka0213/hermes-android/issues/29)）。
-UI は PC 版と同じ iced のコード（`hermes-desktop`）で、この crate は NativeActivity の入口（`android_main`）と、Android でしか要らない設定（フォント、画面の余白、引数の読み方）だけを持ちます。
+UI は PC 版と同じ iced のコード（`hermes-desktop`）で、この crate は GameActivity の入口（`android_main`）と、Android でしか要らないもの（フォント、画面の余白、クリップボード、引数の読み方）だけを持ちます。Java 側は `apk/` の `HermesActivity`（GameActivity を継承し、余白の通知とクリップボードだけを受け持つ）です。
 
 - パッケージ名は `io.github.medaka0213.hermes.lite`。Java 版（`io.github.medaka0213.hermes.trial`）と並べて入れられます
 - 読み取り専用です（会話一覧と履歴の表示）。送信・承認・通知はありません。Java 版との差は [docs/rust-migration.md](../../docs/rust-migration.md) にまとめています
@@ -16,7 +16,7 @@ desktop/android/build-apk.sh     # ライブラリを cargo-ndk で、APK を Gr
 adb install -r desktop/android/apk/build/outputs/apk/debug/HermesLite-debug.apk
 ```
 
-`build-apk.sh` は `cargo ndk -t arm64-v8a --platform 28 build --release -p hermes-android` で `libhermes_android.so` を `apk/src/main/jniLibs/` に置き、リポジトリの Gradle Wrapper で `desktop/android/apk` だけを組み立てます（Java 版のビルドと CI には触りません）。
+`build-apk.sh` は `cargo ndk -t arm64-v8a --platform 28 build --release -p hermes-android` で `libhermes_android.so` を `apk/src/main/jniLibs/` に置き、リポジトリの Gradle Wrapper で `desktop/android/apk` だけを組み立てます（Java 版のビルドと CI には触りません）。GameActivity の Java 側（`androidx.games:games-activity`）は Gradle が取ってきます。C/C++ 側は android-activity crate がライブラリに組み込むので、cargo-ndk を使わずにビルドするときは `CC_aarch64_linux_android` に加えて `CXX_aarch64_linux_android` も NDK の clang++ に向けます（CI の `android` ジョブを参照）。
 
 ## 起動と引数
 
@@ -28,7 +28,7 @@ adb reverse tcp:9120 tcp:9120
 adb shell "run-as io.github.medaka0213.hermes.lite sh -c 'mkdir -p files && cat > files/session-token'" < "$HERMES_HOME/webapp/session-token"
 printf '%s\n' --url http://127.0.0.1:9120 --token-file session-token |
   adb shell "run-as io.github.medaka0213.hermes.lite sh -c 'cat > files/args'"
-adb shell am start -n io.github.medaka0213.hermes.lite/android.app.NativeActivity
+adb shell am start -n io.github.medaka0213.hermes.lite/.HermesActivity
 ```
 
 `--bench` などの計測用の出力と、起動・会話を開いたときの時間は logcat のタグ `hermes` に出ます（`adb logcat -s hermes`）。使い終わったら `run-as ... rm -f files/args files/session-token` で消してください。
@@ -40,18 +40,21 @@ adb shell am start -n io.github.medaka0213.hermes.lite/android.app.NativeActivit
 - 指で 1:1 にスクロールし、はじくと慣性で流れて減速します。タップは指が 10 dp 以上動いたら取り消します
 - コードブロックや表の上で縦に動かしても会話がスクロールします（横に動かしたときだけ、その中が横へ動きます）
 - ステータスバー・ナビゲーションバー・キーボードに隠れる分は余白にします
+- 入力欄はソフトウェアキーボードで入力できます（日本語の変換中の文字も欄に表示）。キーボードの「完了」はサインインです。戻るキーで閉じたキーボードは、欄をもう一度タップすると出ます
+- サインイン画面は、キーボードで狭くなる（横持ちなど）とスクロールし、入力中の欄をキーボードの上に出します
+- メッセージを長押し（約 0.5 秒、指を 10 dp 以上動かさない）すると本文をクリップボードにコピーします。長押しのあとに指を離してもタップにはなりません
 
 ## Android で足りないもの（winit 0.30 / iced 0.14 の制約）
 
 | 項目 | 状態 | 対処の候補 |
 | --- | --- | --- |
-| ソフトウェアキーボードからの文字入力（日本語を含む） | **できない**。NativeActivity に InputConnection がなく、IME を開いても文字が届かない。ハードウェアキーの入力だけ届く | GameActivity + GameTextInput に替え、winit に IME イベントを渡すパッチを当てる |
-| クリップボード（長押しコピー） | できない（window_clipboard が Android 未対応） | JNI で `ClipboardManager` を呼ぶ |
+| ソフトウェアキーボードからの文字入力（日本語を含む） | GameActivity + GameTextInput で入力する。winit 0.30 がその文字を捨てるので、[`vendor/winit`](../vendor/winit/PATCH.md) にパッチを当てて iced の IME イベントにする。キーボードがバッファの途中（キャレットより前）を書き換える変換の直し方は、末尾を消して打ち直す形で届く | winit 側に取り込まれたら外す |
+| クリップボード | メッセージの長押しコピーだけ（JNI で `ClipboardManager`）。入力欄の Ctrl+C / Ctrl+V などは window_clipboard が Android 未対応のため使えない | 同じ JNI を iced の Clipboard につなぐ |
 | 通知・バックグラウンド受信 | ない | Java/Kotlin の小さなサービスと JNI |
 | アクセシビリティ（TalkBack） | ない（iced に支援技術向けの木がない） | iced の accesskit 対応を待つ |
 | システムフォント | fontdb が見つけないので、`/system/fonts` から CJK・等幅・記号・絵文字を名指しで読む | 端末ごとの差は要確認 |
-| 画面の余白（insets） | winit が ContentRectChanged を無視するので、`content_rect()` を自分で読む | 同左 |
+| 画面の余白（insets） | GameActivity はシステムバーとキーボードの下にも描くので、`HermesActivity` が `onApplyWindowInsets` の値を渡し、それを余白にする | 同左 |
 | 一時停止と再開 | iced_winit 0.14.1 が Surface の作り直しに対応していないので、[`vendor/iced_winit`](../vendor/iced_winit/PATCH.md) にパッチを当てて使う | iced 側に取り込まれたら外す |
 | 描画 | ソフトウェア（tiny-skia）。AQUOS sense6 の全画面スクロールで約 37 fps | `--features wgpu`（Vulkan/GLES）は未検証 |
 
-`vendor/iced_winit` のパッチは `cfg(target_os = "android")` の中だけで、PC 版のビルドには影響しません。
+`vendor/iced_winit` と `vendor/winit` のパッチは Android 向けのコードの中だけで、PC 版のビルドには影響しません。
