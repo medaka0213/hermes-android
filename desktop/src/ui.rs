@@ -35,6 +35,7 @@ use crate::metrics::{Open, Record, Recorder};
 mod chat;
 mod list;
 mod notices;
+mod reply;
 mod settings;
 
 pub use notices::{Notices, Reception};
@@ -386,6 +387,10 @@ pub enum Msg {
     ToggleWork(i64),
     Frame,
     OpenLink(String),
+    /// Puts this text on the clipboard.
+    CopyText(String),
+    /// Back to the newest message.
+    JumpToLatest,
     Compose(iced::widget::text_editor::Action),
     /// The composer's main button: send, or steer the running turn.
     Submit,
@@ -1164,6 +1169,15 @@ impl App {
                 }
             }
             Msg::Frame => return self.on_frame(),
+            Msg::CopyText(text) => match self.opts.copy {
+                Some(copy) => copy(text),
+                None => return iced::clipboard::write(text),
+            },
+            Msg::JumpToLatest => {
+                self.fling = None;
+                self.window.from_bottom = 0.0;
+                return operation::snap_to(scroller_id(), scrollable::RelativeOffset::START);
+            }
             Msg::OpenLink(url) => {
                 if let Some(open) = self.opts.open.filter(|_| is_web_link(&url)) {
                     open(url);
@@ -1848,7 +1862,8 @@ impl App {
         if let Some(tail) = self.tail_view() {
             items = items.push(tail);
         }
-        scrollable(items).id(scroller_id()).anchor_bottom().on_scroll(Msg::Scrolled).height(Fill).width(Fill).into()
+        let rows = scrollable(items).id(scroller_id()).anchor_bottom().on_scroll(Msg::Scrolled).height(Fill).width(Fill);
+        self.with_latest_button(rows.into())
     }
 
     fn entry_view<'a>(&'a self, session: &str, entry: &'a Entry) -> Element<'a, Msg> {
@@ -1882,48 +1897,6 @@ impl App {
         } else {
             row.into()
         }
-    }
-
-    /// A reply body, with links that open in the browser.
-    fn markdown_view<'a>(&'a self, items: &'a [markdown::Item]) -> Element<'a, Msg> {
-        let mut settings = markdown::Settings::with_text_size(15, &self.theme());
-        settings.style.link_color = self.link_color();
-        if self.opts.touch {
-            // A link is followed on a tap only: not by a drag that starts on it.
-            let md = markdown::view_with(items, settings, &crate::touch::Viewer)
-                .map(|url| Msg::Tap(Box::new(Msg::OpenLink(url))));
-            crate::touch::tap_as_click(md)
-        } else {
-            markdown::view(items, settings).map(Msg::OpenLink)
-        }
-    }
-
-    fn work_view<'a>(&'a self, key: i64, work: &'a Work) -> Element<'a, Msg> {
-        let open = self.expanded.contains(&key);
-        let label = text(format!("{} ツール {} 件", if open { "▾" } else { "▸" }, work.calls.len())).size(12);
-        let toggle = self.tappable(label, Msg::ToggleWork(key), false, Length::Shrink, self.target([2, 4], [10, 6]));
-        if !open {
-            return toggle;
-        }
-        // Built only when opened: a long chain of large outputs costs nothing until then.
-        let mut calls = Column::new().spacing(8);
-        for call in &work.calls {
-            let preview: String = call.output.lines().take(TOOL_PREVIEW_LINES).collect::<Vec<_>>().join("\n");
-            let more = if call.output_bytes > call.output.len() || call.output.lines().count() > TOOL_PREVIEW_LINES {
-                format!("\n…（全 {} バイト）", call.output_bytes)
-            } else {
-                String::new()
-            };
-            calls = calls.push(
-                column![
-                    text(call.name.as_str()).size(12),
-                    text(call.args.as_str()).size(11).font(Font::MONOSPACE).style(text::secondary),
-                    container(text(preview + &more).size(11).font(Font::MONOSPACE)).padding(6).width(Fill).style(container::bordered_box),
-                ]
-                .spacing(2),
-            );
-        }
-        column![toggle, calls].spacing(6).into()
     }
 }
 
@@ -2169,7 +2142,7 @@ mod tests {
     #[test]
     fn the_old_trailing_row_gives_way_to_the_reply_that_followed() {
         let mut app = showing(1..=4, None);
-        let tools = Work { calls: vec![transcript::ToolCall::default()] };
+        let tools = Work { calls: vec![transcript::ToolCall::default()], ..Work::default() };
         app.thread.as_mut().unwrap().entries = with_trailing(rows(1..=4), tools.clone(), Work::default());
         app.calls.insert(7, latest(&app, Fetch::Refresh));
         reply(&mut app, 7, Reply::Transcript(page("s", rows(3..=5), None)));
@@ -2232,7 +2205,7 @@ mod tests {
     #[test]
     fn earlier_tools_join_the_first_reply_past_notices_but_not_past_a_user_turn() {
         let mut app = showing(1..=1, Some("c"));
-        let tools = Work { calls: vec![transcript::ToolCall::default()] };
+        let tools = Work { calls: vec![transcript::ToolCall::default()], ..Work::default() };
         app.thread.as_mut().unwrap().entries = vec![row(10, Role::Notice), row(11, Role::Assistant)];
         app.prepend(*page("s", vec![row(9, Role::User)], None), tools.clone());
         let t = app.thread.as_ref().unwrap();
@@ -2557,7 +2530,7 @@ mod tests {
         let mut tool_pages = 0;
         loop {
             let mut tools = page("s", Vec::new(), Some("c3"));
-            tools.trailing = Work { calls: vec![transcript::ToolCall::default()] };
+            tools.trailing = Work { calls: vec![transcript::ToolCall::default()], ..Work::default() };
             reply(&mut app, id, Reply::Transcript(tools));
             tool_pages += 1;
             if app.calls.is_empty() {
@@ -2576,10 +2549,10 @@ mod tests {
 
     #[test]
     fn a_page_joins_at_its_first_stored_row() {
-        let shown = with_trailing(rows(1..=6), Work { calls: vec![transcript::ToolCall::default()] }, Work::default());
+        let shown = with_trailing(rows(1..=6), Work { calls: vec![transcript::ToolCall::default()], ..Work::default() }, Work::default());
         assert_eq!(overlap(&shown, &rows(4..=8)), Some((4, 1)));
         assert_eq!(overlap(&shown, &rows(7..=8)), None);
-        assert_eq!(overlap(&rows(1..=3), &with_trailing(Vec::new(), Work { calls: vec![transcript::ToolCall::default()] }, Work::default())), None);
+        assert_eq!(overlap(&rows(1..=3), &with_trailing(Vec::new(), Work { calls: vec![transcript::ToolCall::default()], ..Work::default() }, Work::default())), None);
     }
 
     #[test]

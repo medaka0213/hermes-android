@@ -7,6 +7,8 @@
 
 use serde_json::Value;
 
+use crate::transcript::{self, ToolCall, Work};
+
 /// A Gateway event, as `gateway::serve` passes it on.
 #[derive(Debug, Clone, Default)]
 pub struct GatewayEvent {
@@ -121,6 +123,10 @@ impl Prompt {
     }
 }
 
+/// Bytes of a live tool call's arguments and result kept to show.
+const ARGS_SHOWN: usize = 512;
+const OUTPUT_SHOWN: usize = 2048;
+
 /// What an event changed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
@@ -158,6 +164,8 @@ pub struct Live {
     segment: Option<i64>,
     /// The tool running now.
     pub tool: Option<String>,
+    /// The turn's reasoning and tool calls so far.
+    pub work: Work,
     /// The turn's status line, such as "formulating…".
     pub status: String,
     /// Why the last turn failed.
@@ -222,6 +230,7 @@ impl Live {
             self.stream = earlier.stream;
             self.segment = earlier.segment;
             self.tool = earlier.tool;
+            self.work = earlier.work;
             self.status = earlier.status;
             self.partial = earlier.partial;
         }
@@ -261,6 +270,7 @@ impl Live {
                 self.partial = false;
                 self.segment = None;
                 self.tool = None;
+                self.work = Work::default();
                 self.status.clear();
                 self.error = None;
                 Change::Started
@@ -304,14 +314,34 @@ impl Live {
                 self.error = Some(if message.is_empty() { "Gateway でエラーが起きました".into() } else { message.into() });
                 Change::Updated
             }
+            "reasoning.delta" => {
+                self.work.think(text(payload, "text"));
+                Change::Updated
+            }
+            // The whole of it, where it did not stream.
+            "reasoning.available" if self.work.thinking.is_empty() => {
+                self.work.think(text(payload, "text"));
+                Change::Updated
+            }
             "tool.start" => {
                 let name = text(payload, "name");
                 let context = text(payload, "context");
                 self.tool = Some(if context.is_empty() { name.to_string() } else { format!("{name}: {context}") });
+                if !name.is_empty() {
+                    let shown = [context, text(payload, "preview"), text(payload, "args_text")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+                    self.work.calls.push(ToolCall {
+                        id: text(payload, "tool_id").to_string(),
+                        name: name.to_string(),
+                        args: transcript::truncate(shown, ARGS_SHOWN).to_string(),
+                        path: transcript::changed_path(name, payload.get("args"), ""),
+                        ..ToolCall::default()
+                    });
+                }
                 Change::Updated
             }
             "tool.complete" => {
                 self.tool = None;
+                self.finish_tool(payload);
                 Change::Updated
             }
             "thinking.delta" => {
@@ -353,6 +383,25 @@ impl Live {
             },
             "approval.settled" | "clarify.settled" | "approval.cancelled" => self.settle(text(payload, "prompt_id")),
             _ => Change::Ignored,
+        }
+    }
+
+    /// Records how a tool call ended, on the call its start added.
+    fn finish_tool(&mut self, payload: &Value) {
+        let (id, name) = (text(payload, "tool_id"), text(payload, "name"));
+        let found = self.work.calls.iter_mut().rev().find(|c| if id.is_empty() { c.name == name && c.output.is_empty() } else { c.id == id });
+        let Some(call) = found else { return };
+        let output = [text(payload, "summary"), text(payload, "result_text"), text(payload, "text")]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        call.output = transcript::truncate(output, OUTPUT_SHOWN).to_string();
+        call.output_bytes = output.len();
+        call.failed = payload.get("is_error").and_then(Value::as_bool) == Some(true)
+            || matches!(text(payload, "status"), "error" | "failed")
+            || payload.get("result").is_some_and(transcript::failed_result);
+        if call.path.is_empty() {
+            call.path = transcript::changed_path(&call.name, payload.get("args"), text(payload, "inline_diff"));
         }
     }
 
@@ -472,6 +521,24 @@ mod tests {
         let blind = json!({"kind": "approval", "prompt_id": "a", "execution_generation": 0, "choices": ["once", "deny"]});
         assert!(!Prompt::from_value(&blind).unwrap().reviewable());
         assert!(Prompt::from_value(&json!({"kind": "approval", "prompt_id": "a"})).is_none());
+    }
+
+    #[test]
+    fn the_turn_keeps_its_reasoning_and_tool_calls() {
+        let mut live = Live::from_snapshot(&snapshot()).unwrap();
+        live.apply(&event(5, "message.start", json!({})));
+        live.apply(&event(6, "reasoning.delta", json!({"text": "考える"})));
+        live.apply(&event(7, "reasoning.available", json!({"text": "全文"})));
+        live.apply(&event(8, "tool.start", json!({"tool_id": "t", "name": "write_file", "context": "a.rs", "args": {"path": "a.rs"}})));
+        live.apply(&event(9, "tool.start", json!({"tool_id": "u", "name": "terminal", "context": "ls"})));
+        live.apply(&event(10, "tool.complete", json!({"tool_id": "u", "name": "terminal", "result": {"error": "no"}})));
+        live.apply(&event(11, "tool.complete", json!({"tool_id": "t", "name": "write_file", "summary": "wrote"})));
+        assert_eq!(live.work.thinking, "考える", "streamed once");
+        let calls = &live.work.calls;
+        assert_eq!((calls[0].output.as_str(), calls[0].failed, calls[1].failed), ("wrote", false, true));
+        assert_eq!(live.work.changed_files(), vec!["a.rs"]);
+        live.apply(&event(12, "message.start", json!({})));
+        assert!(live.work.is_empty());
     }
 
     #[test]

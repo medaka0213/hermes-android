@@ -76,6 +76,7 @@ impl Chat {
             self.stream = markdown::Content::new();
             if let Some(live) = &mut self.live {
                 live.stream.clear();
+                live.work = Default::default();
             }
         }
     }
@@ -649,7 +650,14 @@ impl App {
 
     /// Whether anything is shown below the stored rows.
     pub(super) fn has_tail(&self) -> bool {
-        self.chat.live.as_ref().is_some_and(|l| !l.stream.is_empty() || l.running || !l.queued.is_empty() || l.error.is_some())
+        self.chat.live.as_ref().is_some_and(|l| !l.stream.is_empty() || self.shows_work(l) || l.running || !l.queued.is_empty() || l.error.is_some())
+    }
+
+    /// The turn's work is below the rows until they show it: a turn that ended without a
+    /// reply leaves its work as the rows' trailing entry.
+    fn shows_work(&self, live: &Live) -> bool {
+        let trailing = self.thread.as_ref().and_then(|t| t.entries.last()).is_some_and(|e| e.key == i64::MIN);
+        !live.work.is_empty() && !(self.chat.stream_done && trailing)
     }
 
     pub(super) fn tail_height(&self) -> f32 {
@@ -670,6 +678,9 @@ impl App {
     pub(super) fn tail_view(&self) -> Option<Element<'_, Msg>> {
         let live = self.chat.live.as_ref().filter(|_| self.has_tail())?;
         let mut parts = Column::new().spacing(6).width(Fill);
+        if self.shows_work(live) {
+            parts = parts.push(self.work_view(reply::LIVE_WORK, &live.work));
+        }
         if live.partial && !live.stream.is_empty() {
             parts = parts.push(text("…（途中から表示しています。返信が終わると全文を読み込みます）").size(12).style(text::secondary));
         }
@@ -679,7 +690,11 @@ impl App {
         if live.running && !self.chat.stream_done {
             let doing = match (&live.tool, live.status.as_str()) {
                 _ if live.waiting() => "回答を待っています".to_string(),
-                (Some(tool), _) => format!("ツールを実行中: {}", transcript::truncate(tool, 120)),
+                (Some(tool), _) => {
+                    let done = live.work.calls.iter().filter(|c| !c.output.is_empty() || c.failed).count();
+                    let done = if done == 0 { String::new() } else { format!(" · {done} 件完了") };
+                    format!("ツールを実行中: {}{done}", transcript::truncate(tool, 120))
+                }
                 (None, "") => "応答中…".to_string(),
                 (None, status) => status.to_string(),
             };
@@ -1080,6 +1095,41 @@ mod tests {
     }
 
     #[test]
+    fn the_running_turn_shows_its_work_until_the_rows_hold_it() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "reasoning.delta", json!({"text": "考える"}));
+        t.event(3, "tool.start", json!({"tool_id": "c", "name": "terminal", "context": "ls"}));
+        assert!(t.app.has_tail());
+        assert_eq!(t.app.chat.live.as_ref().unwrap().work.calls.len(), 1);
+        t.drain();
+        t.event(4, "message.complete", json!({"status": "complete"}));
+        let (id, _) = t.call("session.transcript");
+        let work = t.app.chat.live.as_ref().unwrap().work.clone();
+        let rows = vec![Entry { key: 2, role: Role::Assistant, text: "done".into(), work: Some(work) }];
+        let page = Page { session_id: "s".into(), rows: 1, entries: rows, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(id, Reply::Transcript(Box::new(page)));
+        assert!(!t.app.has_tail());
+    }
+
+    #[test]
+    fn a_turn_stopped_during_a_tool_shows_its_work_once() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "tool.start", json!({"tool_id": "c", "name": "terminal", "context": "ls"}));
+        t.drain();
+        t.event(3, "message.complete", json!({"status": "interrupted"}));
+        let (id, _) = t.call("session.transcript");
+        assert!(t.app.has_tail(), "shown until the rows are read");
+        let work = t.app.chat.live.as_ref().unwrap().work.clone();
+        let page = Page { session_id: "s".into(), rows: 1, entries: Vec::new(), trailing: work, next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(id, Reply::Transcript(Box::new(page)));
+        assert!(!t.app.has_tail() && t.app.thread.as_ref().unwrap().entries.last().is_some_and(|e| e.work.is_some()));
+    }
+
+    #[test]
     fn a_receipt_of_a_turn_already_over_starts_and_queues_nothing() {
         let mut t = Bench::new();
         t.open();
@@ -1141,6 +1191,16 @@ mod tests {
         let (next, _) = t.call("session.transcript");
         t.answer(next, page(vec![user, Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None }]));
         assert!(!t.app.has_tail());
+    }
+
+    #[test]
+    fn a_code_block_is_copied_and_the_newest_message_is_one_tap_away() {
+        let mut t = Bench::new();
+        t.open();
+        assert!(t.app.update(Msg::CopyText("fn main() {}".into())).units() > 0, "the desktop's own clipboard");
+        t.app.window.from_bottom = 900.0;
+        let _ = t.app.update(Msg::JumpToLatest);
+        assert_eq!(t.app.window.from_bottom, 0.0);
     }
 
     #[test]

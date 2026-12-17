@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use hermes_core::live::Live;
 use hermes_core::transcript::{self, Activity};
+use hermes_core::watch::plain;
 
 use super::*;
 
@@ -523,7 +524,8 @@ impl App {
             let about = if when.is_empty() { count } else { format!("{when} · {count}") };
             detail = detail.push(text(about).size(11).style(text::secondary));
             let mut label = column![text(format!("{pin}{}", name_of(session))).size(14), detail].spacing(2);
-            let reply = one_line(&session.last_reply, REPLY_BYTES);
+            // Without the Markdown marks: it is read here, not rendered.
+            let reply = one_line(&plain(&session.last_reply), REPLY_BYTES);
             if !reply.is_empty() {
                 label = label.push(text(reply).size(11).style(text::secondary));
             }
