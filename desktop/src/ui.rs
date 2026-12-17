@@ -277,7 +277,7 @@ enum Call {
     /// The projects a conversation can be moved to.
     Projects { session: String },
     /// A change to a conversation; `again` once it has been sent with the current fences.
-    Mutate { session: String, change: list::Mutation, again: bool },
+    Mutate { session: String, change: list::Mutation, again: bool, profile: Option<String> },
     /// Nothing to do with the reply.
     Ignore,
 }
@@ -1556,7 +1556,7 @@ impl App {
             (Call::Leaving { profile }, reply) => self.on_left(profile, reply),
             (Call::Check { session, count, again }, reply) => self.on_checked(session, count, again, reply),
             (Call::Projects { session }, reply) => self.on_projects(&session, reply),
-            (Call::Mutate { session, change, again }, reply) => return self.on_mutated(session, change, again, reply),
+            (Call::Mutate { session, change, again, profile }, reply) => return self.on_mutated(session, change, again, profile, reply),
             (Call::Command(asked), reply) => return self.on_command(asked, reply),
             (Call::Attach { session, visit }, reply) => return self.on_attached(session, visit, reply),
             (Call::Create { visit }, reply) => return self.on_created(visit, reply),
