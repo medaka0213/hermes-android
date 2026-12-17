@@ -7,10 +7,13 @@ import android.app.Service;
 import android.content.Intent;
 import android.os.IBinder;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.Objects;
 
 /**
  * Receives what happens in the account's conversations while the app is not open, in a process of
@@ -46,13 +49,41 @@ public final class WatchService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        // Also anew when reception was ended and wanted again while this service still stood.
-        if (receiver == null || receiver.since != Notices.ended(this)) {
+        // Also anew when reception was ended and wanted again while this service still stood, and
+        // when another account has signed in: a connection that stays up never reads the sign-in again.
+        String account = account();
+        if (receiver == null || receiver.since != Notices.ended(this) || !Objects.equals(receiver.account, account)) {
+            if (receiver != null) {
+                nativeStop();
+            }
             System.loadLibrary("hermes_android");
-            receiver = new Receiver(Notices.ended(this));
+            receiver = new Receiver(Notices.ended(this), account);
             nativeStart(receiver);
         }
         return START_STICKY;
+    }
+
+    /** The saved sign-in, unsealed; null when there is none or it cannot be read. */
+    private byte[] savedLogin() {
+        try {
+            return Keys.unseal(Files.readAllBytes(new File(getFilesDir(), "login").toPath()));
+        } catch (IOException absent) {
+            return null;
+        }
+    }
+
+    /** The account of the saved sign-in ("origin#user"), or null when there is none. */
+    private String account() {
+        byte[] plain = savedLogin();
+        if (plain == null) {
+            return null;
+        }
+        try {
+            JSONObject saved = new JSONObject(new String(plain, java.nio.charset.StandardCharsets.UTF_8));
+            return saved.getString("origin") + "#" + saved.getString("user");
+        } catch (org.json.JSONException unreadable) {
+            return null;
+        }
     }
 
     @Override
@@ -85,18 +116,17 @@ public final class WatchService extends Service {
     private final class Receiver {
         /** {@link Notices#ended} when it started. */
         private final long since;
+        /** The account it started for ("origin#user"), or null when none was signed in. */
+        private final String account;
 
-        Receiver(long since) {
+        Receiver(long since, String account) {
             this.since = since;
+            this.account = account;
         }
 
         /** The saved sign-in, read anew each time: the app may have renewed it. */
         public byte[] login() {
-            try {
-                return Keys.unseal(Files.readAllBytes(new File(getFilesDir(), "login").toPath()));
-            } catch (IOException absent) {
-                return null;
-            }
+            return savedLogin();
         }
 
         /** Keeps cookies the server renewed. */
