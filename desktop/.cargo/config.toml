@@ -1,0 +1,4 @@
+# Link the C runtime into the Windows program, so the release zip starts on a
+# PC without the Visual C++ Redistributable (vcruntime140.dll).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

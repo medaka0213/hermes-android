@@ -40,7 +40,7 @@
 
 初回は横置きが維持できず、デバッグ版の Manifest で横向きに固定して再試験した。端末全体の回転設定は変更していない。試験後は中継を終了し、試験用の転送・ペアリング・アプリの削除と、元のアプリへの復帰を確認した。
 
-**この記録は公開前の実機検証版のもの。** 公開にあたりパッケージ名と署名を変更した。GitHub Actions は実機を使わない。公開 APK の動作を再確認する場合は [セットアップ](../README.md) に従うこと。
+**この記録は公開前の実機検証版のもの。** 公開にあたりパッケージ名と署名を変更した。GitHub Actions は実機を使わない。公開 APK の動作を再確認する場合は、[v0.5.0-trial の README](https://github.com/medaka0213/hermes-android/blob/v0.5.0-trial/README.md) のセットアップに従い、[v0.5.0-trial のリリース](https://github.com/medaka0213/hermes-android/releases/tag/v0.5.0-trial) の Java 版 APK を使うこと（現行の Rust 版には送信・通知・画像表示がない）。
 
 ---
 
