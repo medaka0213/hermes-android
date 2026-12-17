@@ -348,7 +348,13 @@ impl App {
                     self.act(Mutation::Delete);
                 }
             }
-            ListMsg::Poll => self.catch_up_list(),
+            ListMsg::Poll => {
+                // The Gateway does not say when another profile's list changes: it is read.
+                if self.profiles.chosen.is_some() {
+                    self.list.stale = true;
+                }
+                self.catch_up_list();
+            }
             ListMsg::Profile(name) => return self.switch_profile(name),
             ListMsg::Projects => {
                 if let Some(acting) = self.list.acting.as_mut().filter(|a| !a.busy) {
@@ -1024,6 +1030,11 @@ mod tests {
         let _ = t.app.select("w".into());
         let (_, params) = t.call("session.resume");
         assert_eq!((params["session_id"].as_str(), params["profile"].as_str()), (Some("w"), Some("work")));
+        // Nothing says when that profile's list changes, so the poll reads it.
+        t.drain();
+        t.app.calls.clear();
+        t.send(ListMsg::Poll);
+        assert_eq!(t.call("session.list").1["profile"], "work");
         // Back: the default is not named, and what was half typed is where it was.
         t.drain();
         t.send(ListMsg::Profile(None));

@@ -23,6 +23,8 @@ use crate::transcript::{self, SessionRow};
 
 /// How often everything is compared again, to cover a change that was not told.
 const RECONCILE: Duration = Duration::from_secs(120);
+/// For a profile that is not the server's default, whose changes the Gateway does not announce.
+const RECONCILE_UNANNOUNCED: Duration = Duration::from_secs(30);
 /// Changes told close together are looked at once.
 const SETTLE: Duration = Duration::from_millis(350);
 const RETRY_FIRST: Duration = Duration::from_secs(2);
@@ -824,7 +826,7 @@ async fn connection(
     let drive = async {
         let mut handle: Option<Handle> = None;
         let mut calls: HashMap<u64, Purpose> = HashMap::new();
-        let mut tick = tokio::time::interval(RECONCILE);
+        let mut tick = tokio::time::interval(if profile.is_some() { RECONCILE_UNANNOUNCED } else { RECONCILE });
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await;
         let mut soon: Option<tokio::time::Instant> = None;
