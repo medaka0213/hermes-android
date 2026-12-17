@@ -3,6 +3,7 @@
 //! The iced UI, shared by the desktop program (`main.rs`) and the Android app (`android/`). What
 //! does not depend on the UI is in `hermes-core`.
 
+pub mod access;
 pub mod cli;
 mod clock;
 mod link;

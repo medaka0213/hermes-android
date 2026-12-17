@@ -12,12 +12,15 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityManager;
 import android.view.View;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -114,11 +117,38 @@ public final class HermesActivity extends GameActivity {
     /** The extra of a notification's intent: which conversation it is about. */
     static final String CONVERSATION = "conversation";
 
+    /** What a screen reader reads, as the native code last said. */
+    private ScreenNodes nodes;
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Notices.setViewing(this, null);
+        nodes = new ScreenNodes(mSurfaceView, this::tap);
+        mSurfaceView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        ViewCompat.setAccessibilityDelegate(mSurfaceView, nodes);
+        // Exploring by touch: the screen reader follows the finger over the nodes.
+        mSurfaceView.setOnHoverListener((surface, event) -> nodes.dispatchHoverEvent(event));
+        AccessibilityManager reader = getSystemService(AccessibilityManager.class);
+        reader.addAccessibilityStateChangeListener(on -> onReading(on));
+        onReading(reader.isEnabled());
         open(getIntent());
+    }
+
+    /** A screen reader's press of a node: a finger down and up in its middle (on the surface). */
+    private void tap(float x, float y) {
+        long now = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(now, now, action, x, y, 0);
+            event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            mSurfaceView.dispatchTouchEvent(event);
+            event.recycle();
+        }
+    }
+
+    /** What is on screen, for a screen reader: called by the native code after it changes. */
+    public void describe(String labels, float[] places) {
+        runOnUiThread(() -> nodes.show(labels.split("\u001f", -1), places, getResources().getDisplayMetrics().density));
     }
 
     @Override
@@ -251,6 +281,9 @@ public final class HermesActivity extends GameActivity {
 
     /** Implemented in desktop/android/src/lib.rs. */
     private static native void onShare(String text);
+
+    /** Implemented in desktop/android/src/lib.rs. */
+    private static native void onReading(boolean on);
 
     /** In pixels. Implemented in desktop/android/src/lib.rs. */
     private static native void onInsets(int left, int top, int right, int bottom);

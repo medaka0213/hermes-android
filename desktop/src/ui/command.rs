@@ -501,7 +501,7 @@ impl App {
             }
         };
         let face = container(text(label).size(12)).padding(self.target([3, 8], [10, 12])).style(filled);
-        mouse_area(face).on_press(Msg::Tap(Box::new(msg))).into()
+        crate::access::pressable(mouse_area(face).on_press(Msg::Tap(Box::new(msg))))
     }
 
     fn panel_view<'a>(&'a self, panel: &'a Panel) -> Element<'a, Msg> {

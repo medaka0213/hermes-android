@@ -526,7 +526,8 @@ impl App {
         let chip = |label: String, filter: Filter| {
             let msg = Msg::List(ListMsg::Filter(filter));
             let padding = self.target([4, 8], [9, 10]);
-            self.tappable(text(label).size(12), msg, self.list.filter == filter, Length::Shrink, padding)
+            let chosen = self.list.filter == filter;
+            crate::access::choice(self.tappable(text(label).size(12), msg, chosen, Length::Shrink, padding), chosen)
         };
         let filters = row![
             chip("すべて".into(), Filter::All),
@@ -568,9 +569,11 @@ impl App {
                 label = label.push(text(reply).size(11).style(text::secondary));
             }
             let open = self.tappable(label, Msg::Select(session.id.clone()), selected, Fill, padding);
+            let open = crate::access::choice(open, selected);
             let entry: Element<'_, Msg> = if self.gateway.is_some() {
                 let msg = Msg::List(ListMsg::Open(session.id.clone()));
                 let more = self.tappable(text("…").size(16), msg, false, Length::Shrink, self.target([6, 8], [14, 12]));
+                let more = crate::access::pressable_as(more, crate::access::Button { name: Some("会話の操作"), ..Default::default() });
                 row![open, more].spacing(2).align_y(iced::Alignment::Center).into()
             } else {
                 open

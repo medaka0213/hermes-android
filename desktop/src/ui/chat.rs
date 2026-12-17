@@ -17,6 +17,7 @@ use iced::widget::{Column, column, container, markdown, row, sensor, text};
 use hermes_core::live::{GatewayEvent, Live, Prompt, PromptKind};
 
 use super::clipboard::ClipMsg;
+use crate::access;
 use super::*;
 
 /// What a conversation is called until it has a title.
@@ -959,8 +960,8 @@ impl App {
         };
         let face = container(label).padding([13, 16]).style(style);
         match msg {
-            Some(msg) => mouse_area(face).on_release(Msg::Tap(Box::new(msg))).into(),
-            None => face.into(),
+            Some(msg) => access::pressable(mouse_area(face).on_release(Msg::Tap(Box::new(msg)))),
+            None => access::pressable_as(face, access::Button { disabled: true, ..Default::default() }),
         }
     }
 
@@ -988,7 +989,8 @@ impl App {
         // iced's editor answers only the mouse; by touch a long press offers to paste.
         if touch {
             let offer = Msg::Hold(Box::new(Msg::Clip(ClipMsg::Offer)));
-            crate::touch::on_hold(crate::touch::tap_as_click(editor), offer)
+            let editor = crate::touch::on_hold(crate::touch::tap_as_click(editor), offer);
+            access::editable(editor, format!("{placeholder} {}", self.chat.composer.text()).trim().to_string())
         } else {
             editor.into()
         }

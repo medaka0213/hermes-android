@@ -28,6 +28,8 @@ dependencies {
     // has its own glue (see android-activity's README).
     implementation 'androidx.games:games-activity:4.4.0'
     implementation 'androidx.appcompat:appcompat:1.7.0'
+    // For the screen reader's nodes over the surface; AppCompat already brings it.
+    implementation 'androidx.customview:customview:1.0.0'
     // AppCompat brings Kotlin 1.8's stdlib and an older library its jdk7/jdk8 parts: one version.
     implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
 }

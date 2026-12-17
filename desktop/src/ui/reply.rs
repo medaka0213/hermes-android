@@ -24,6 +24,10 @@ pub enum Md {
     Copy(String),
 }
 
+fn plain_words(words: &markdown::Text, settings: markdown::Settings) -> String {
+    words.spans(settings.style).iter().map(|span| span.text.as_ref()).collect()
+}
+
 /// Markdown with a copy button on each code block; by touch, code and tables scroll sideways only
 /// once the finger goes that way.
 struct Viewer {
@@ -47,7 +51,26 @@ impl<'a> markdown::Viewer<'a, Md> for Viewer {
         let language = text(language.unwrap_or_default()).size(12).style(text::secondary).width(Fill);
         let padding = if self.touch { [10, 16] } else { [2, 8] };
         let copy = button(text("コピー").size(12)).style(button::text).padding(padding).on_press_with(move || Md::Copy(code.to_string()));
+        let copy = if self.touch { crate::access::pressable(copy) } else { copy.into() };
+        let block = if self.touch { crate::access::said(block, code.to_string()) } else { block };
         column![row![language, copy].align_y(iced::Alignment::Center), block].spacing(2).width(Fill).into()
+    }
+
+    // Rich text does not say its words itself, so for a screen reader they are said for it.
+    fn paragraph(&self, settings: markdown::Settings, words: &markdown::Text) -> Element<'a, Md> {
+        let shown = markdown::paragraph(settings, words, Self::on_link_click);
+        if !self.touch {
+            return shown;
+        }
+        crate::access::said(shown, plain_words(words, settings))
+    }
+
+    fn heading(&self, settings: markdown::Settings, level: &'a markdown::HeadingLevel, words: &'a markdown::Text, index: usize) -> Element<'a, Md> {
+        let shown = markdown::heading(settings, level, words, index, Self::on_link_click);
+        if !self.touch {
+            return shown;
+        }
+        crate::access::said(shown, plain_words(words, settings))
     }
 
     fn table(&self, settings: markdown::Settings, columns: &'a [markdown::Column], rows: &'a [markdown::Row]) -> Element<'a, Md> {

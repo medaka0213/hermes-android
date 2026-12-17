@@ -68,13 +68,22 @@ adb shell am start -n io.github.medaka0213.hermes.lite/.HermesActivity
 - サインインの状態は、サービスも `files/login` から読みます。サーバーが更新した Cookie は書き戻します。期限が切れたら受信を止めて、サインインを促す通知を出します
 - 端末の再起動後は、アプリを開くまで受信しません。省電力（Doze）中は届くのが遅れることがあります
 
+## TalkBack
+
+iced には支援技術向けの木がないので、アプリが画面の部品を読んで渡します。
+
+- 読み上げが有効な間だけ、画面が変わった 150 ms 後にウィジェットを順にたどり、文・ボタン・入力欄とその位置を集めます（[`desktop/src/access.rs`](../src/access.rs)）。スクロールで隠れた部分は含めません
+- `HermesActivity` が描画面の上に同じ数の仮想ビューを置きます（`ScreenNodes`、AndroidX の `ExploreByTouchHelper`）。指でなぞると項目名を読み、ダブルタップするとその中央をタップします
+- ボタンは中の文をまとめて 1 項目にします。記号だけのボタン（会話の「…」）には名前を付けています。選択中のもの（絞り込み・テーマ・開いている会話）と、今は押せないもの（空の「送信」など）も伝えます
+- 返信の中のリンクは 1 つずつは選べません。リンクを開くには、読み上げを一時的に切ってタップします
+- 一覧や会話のスクロールは、2 本指で行います
+
 ## Android で足りないもの（winit 0.30 / iced 0.14 の制約）
 
 | 項目 | 状態 | 対処の候補 |
 | --- | --- | --- |
 | ソフトウェアキーボードからの文字入力（日本語を含む） | GameActivity + GameTextInput で入力する。winit 0.30 がその文字を捨てるので、[`vendor/winit`](../vendor/winit/PATCH.md) にパッチを当てて iced の IME イベントにする。キーボードがバッファの途中（キャレットより前）を書き換える変換の直し方は、末尾を消して打ち直す形で届く | winit 側に取り込まれたら外す |
 | クリップボード | コピー（長押し、「コピー」、選択画面）と貼り付け（入力欄の長押し）は JNI で `ClipboardManager`。外付けキーボードの Ctrl+C / Ctrl+V は window_clipboard が Android 未対応のため使えない | 同じ JNI を iced の Clipboard につなぐ |
-| アクセシビリティ（TalkBack） | ない（iced に支援技術向けの木がない） | iced の accesskit 対応を待つ |
 | システムフォント | fontdb が見つけないので、`/system/fonts` から CJK・等幅・記号・絵文字を名指しで読む | 端末ごとの差は要確認 |
 | 画面の余白（insets） | GameActivity はシステムバーとキーボードの下にも描くので、`HermesActivity` が `onApplyWindowInsets` の値を渡し、それを余白にする | 同左 |
 | 一時停止と再開 | iced_winit 0.14.1 が Surface の作り直しに対応していないので、[`vendor/iced_winit`](../vendor/iced_winit/PATCH.md) にパッチを当てて使う | iced 側に取り込まれたら外す |
