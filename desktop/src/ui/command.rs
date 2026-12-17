@@ -64,8 +64,16 @@ enum Panel {
     Checkpoint { reference: String, label: String, diff: Option<String> },
 }
 
+/// The conversation a call of a command was made for, when its answer may mean something ran.
+pub(super) fn ran_for(call: &Call) -> Option<&str> {
+    match call {
+        Call::Command(Asked::Slash { session, .. } | Asked::Dispatch { session, .. } | Asked::Restore { session }) => Some(session),
+        _ => None,
+    }
+}
+
 /// Said where a command's answer did not come.
-const UNCONFIRMED_COMMAND: &str = "結果を確認できませんでした。会話を確かめてください";
+pub(super) const UNCONFIRMED_COMMAND: &str = "結果を確認できませんでした。会話を確かめてください";
 
 /// A call made for a command or a completion.
 #[derive(Debug, Clone)]
@@ -291,9 +299,8 @@ impl App {
             .calls
             .values()
             .filter_map(|call| match call {
-                Call::Command(Asked::Slash { session, .. } | Asked::Dispatch { session, .. } | Asked::Restore { session }) => Some(session.clone()),
                 Call::Mutate { session, change: list::Mutation::Compress | list::Mutation::Branch(_), .. } => Some(session.clone()),
-                _ => None,
+                call => ran_for(call).map(str::to_string),
             })
             .collect();
         for session in lost {
