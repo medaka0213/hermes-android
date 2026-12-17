@@ -162,6 +162,8 @@ pub struct Live {
     /// The stream began before this attach: what came before it is not here.
     pub partial: bool,
     segment: Option<i64>,
+    /// The model response being received has given its reasoning.
+    reasoned: bool,
     /// The tool running now.
     pub tool: Option<String>,
     /// The turn's reasoning and tool calls so far.
@@ -273,6 +275,7 @@ impl Live {
         let payload = &event.payload;
         match event.kind.as_str() {
             "message.start" => {
+                self.reasoned = false;
                 self.running = true;
                 self.stream.clear();
                 self.partial = false;
@@ -323,15 +326,25 @@ impl Live {
                 Change::Updated
             }
             "reasoning.delta" => {
+                // Set apart from what an earlier response of the turn reasoned.
+                if !std::mem::replace(&mut self.reasoned, true) && !self.work.thinking.is_empty() {
+                    self.work.think("\n\n");
+                }
                 self.work.think(text(payload, "text"));
                 Change::Updated
             }
-            // The whole of it, where it did not stream.
-            "reasoning.available" if self.work.thinking.is_empty() => {
+            // The whole of it, where this response did not stream it.
+            "reasoning.available" if !self.reasoned => {
+                if !self.work.thinking.is_empty() {
+                    self.work.think("\n\n");
+                }
+                self.reasoned = true;
                 self.work.think(text(payload, "text"));
                 Change::Updated
             }
             "tool.start" => {
+                // What it reasons after this is another response.
+                self.reasoned = false;
                 let name = text(payload, "name");
                 let context = text(payload, "context");
                 self.tool = Some(if context.is_empty() { name.to_string() } else { format!("{name}: {context}") });
@@ -568,7 +581,10 @@ mod tests {
         let calls = &live.work.calls;
         assert_eq!((calls[0].output.as_str(), calls[0].failed, calls[1].failed), ("wrote", false, true));
         assert_eq!(live.work.changed_files(), vec!["a.rs"]);
-        live.apply(&event(12, "message.start", json!({})));
+        // The next response's reasoning is kept too, apart from the first's.
+        live.apply(&event(12, "reasoning.available", json!({"text": "次の考え"})));
+        assert_eq!(live.work.thinking, "考える\n\n次の考え");
+        live.apply(&event(13, "message.start", json!({})));
         assert!(live.work.is_empty());
     }
 
