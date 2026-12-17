@@ -193,6 +193,19 @@ struct TapAsClick<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
 }
 
+/// Where a press at `at` lands in `bounds`, or nowhere. The cursor that comes with a batch of
+/// events is where the batch ended, so a finger that came down just inside and has slid less than
+/// a tap allows still pressed inside. (The touch's own position would not do: unlike the cursor,
+/// it is not moved by the scrolling around the widget.)
+fn pressed_at(bounds: Rectangle, at: Point) -> Option<Point> {
+    let near = at.x >= bounds.x - SLOP && at.x <= bounds.x + bounds.width + SLOP && at.y >= bounds.y - SLOP && at.y <= bounds.y + bounds.height + SLOP;
+    near.then(|| {
+        let x = at.x.clamp(bounds.x, bounds.x + (bounds.width - 1.0).max(0.0));
+        let y = at.y.clamp(bounds.y, bounds.y + (bounds.height - 1.0).max(0.0));
+        Point::new(x, y)
+    })
+}
+
 /// The mouse event a touch event stands for.
 fn click_of(event: &Event) -> Option<Event> {
     let button = mouse::Button::Left;
@@ -268,8 +281,10 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         let Some(click) = click_of(event) else { return };
         // A press elsewhere would take the focus from a field, and hide the keyboard under it;
         // a release is passed wherever it is, to end what a press began.
-        if matches!(click, Event::Mouse(mouse::Event::ButtonPressed(_))) && !cursor.is_over(layout.bounds()) {
-            return;
+        let mut cursor = cursor;
+        if matches!(click, Event::Mouse(mouse::Event::ButtonPressed(_))) {
+            let Some(at) = cursor.position().and_then(|at| pressed_at(layout.bounds(), at)) else { return };
+            cursor = mouse::Cursor::Available(at);
         }
         let mut messages = Vec::new();
         let mut local = Shell::new(&mut messages);
@@ -471,4 +486,13 @@ mod tests {
         assert_eq!(decide(Lock::Idle, &press, None, Some(Point::ORIGIN)), (Lock::Idle, Pass::Nothing));
         assert_eq!(decide(Lock::Idle, &moved(50.0, 0.0), None, Some(Point::new(50.0, 0.0))), (Lock::Idle, Pass::Nothing));
     }
+
+    #[test]
+    fn a_press_just_past_the_edge_by_the_batch_s_end_is_still_a_press_inside() {
+        let field = Rectangle { x: 10.0, y: 10.0, width: 100.0, height: 40.0 };
+        assert_eq!(pressed_at(field, Point::new(50.0, 30.0)), Some(Point::new(50.0, 30.0)));
+        assert_eq!(pressed_at(field, Point::new(50.0, 52.0)), Some(Point::new(50.0, 49.0)));
+        assert_eq!(pressed_at(field, Point::new(50.0, 80.0)), None);
+    }
+
 }

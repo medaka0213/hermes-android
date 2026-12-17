@@ -19,6 +19,9 @@ use crate::live::GatewayEvent;
 use crate::net::{self, Auth, Cookies, Endpoint, Refusal};
 use crate::transcript::{self, Page, SessionRow};
 
+/// Why a call failed that was given no answer: it may still have been carried out.
+pub const UNANSWERED: &str = "Gateway が時間内に応答しませんでした";
+
 /// A call the Gateway has not answered by then fails, though the socket stays open.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -181,7 +184,7 @@ where
                 // Its reply, if it comes later, no longer matches a pending call and is dropped.
                 for id in expire(&mut pending, tokio::time::Instant::now()) {
                     let at = Instant::now();
-                    let reply = Reply::Failed("Gateway が時間内に応答しませんでした".into());
+                    let reply = Reply::Failed(UNANSWERED.into());
                     if out.send(Event::Reply { id, reply, received: at, decoded: at }).await.is_err() {
                         return;
                     }
