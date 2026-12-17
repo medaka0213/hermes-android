@@ -72,8 +72,13 @@ impl Chat {
         }
     }
 
+    /// A conversation left while it ran, still subscribed to.
+    pub(super) fn parked(&self, session: &str) -> Option<&Live> {
+        self.parked.get(session)
+    }
+
     /// An id no other prompt or request has.
-    fn new_id(&mut self) -> String {
+    pub(super) fn new_id(&mut self) -> String {
         self.ids += 1;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         // Each RandomState is seeded from the system's randomness.
@@ -136,6 +141,14 @@ impl App {
         self.chat.steering = false;
         self.chat.composing = false;
         self.chat.notice = None;
+    }
+
+    /// The conversation is no more: its draft and its subscription go.
+    pub(super) fn forget_chat(&mut self, session: &str) {
+        self.chat.drafts.remove(session);
+        if let Some(live) = self.chat.parked.remove(session) {
+            self.detach(&live);
+        }
     }
 
     /// `session` is chosen: its draft comes back and it is attached.
@@ -496,6 +509,7 @@ impl App {
         let request_id = self.chat.new_id();
         let kind = if self.opts.touch { "mobile" } else { "desktop" };
         let params = json!({"source": "gui", "request_id": request_id, "client": {"name": "hermes-lite", "kind": kind}});
+        self.close_actions();
         self.leave_conversation();
         if let Some(previous) = self.thread.take() {
             self.history.put(previous);
@@ -535,7 +549,8 @@ impl App {
                 self.thread_epoch += 1;
                 self.chat.live = Some(live);
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-                let row = SessionRow { id, title: String::new(), preview: String::new(), messages: 0, running: false, last_active: now };
+                self.list.fresh = Some(id.clone());
+                let row = SessionRow { id, last_active: now, ..SessionRow::default() };
                 self.sessions.insert(0, row);
                 Task::none()
             }
@@ -738,8 +753,8 @@ impl App {
         card.push(text(hint).size(12).style(text::secondary))
     }
 
-    /// A button of the composer, greyed and dead without a message.
-    fn command<'a>(&self, label: impl text::IntoFragment<'a>, msg: Option<Msg>, primary: bool) -> Element<'a, Msg> {
+    /// A button, greyed and dead without a message.
+    pub(super) fn command<'a>(&self, label: impl text::IntoFragment<'a>, msg: Option<Msg>, primary: bool) -> Element<'a, Msg> {
         let label = text(label).size(14);
         if !self.opts.touch {
             let style = if primary { button::primary } else { button::secondary };

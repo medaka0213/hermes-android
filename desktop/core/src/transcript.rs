@@ -3,6 +3,8 @@
 //! Mirrors `Room.renderRows` in the Android client: tool rows collapse into the work of the reply that
 //! follows them, and a page with no readable reply is not mistaken for an empty conversation.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 /// Rows per read. Small pages keep the first screen fast on slow links (same as Android).
@@ -112,7 +114,7 @@ pub struct Page<M = ()> {
     pub markdown: Vec<(i64, M)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionRow {
     pub id: String,
     pub title: String,
@@ -122,6 +124,49 @@ pub struct SessionRow {
     pub running: bool,
     /// Seconds since 1970 of the last activity; 0 when the row has none.
     pub last_active: f64,
+    /// Kept at the top of the list.
+    pub pinned: bool,
+    pub cwd: String,
+    pub model: String,
+    pub source: String,
+    /// How the last reply began.
+    pub last_reply: String,
+}
+
+impl SessionRow {
+    /// Whether what is listed about the conversation holds `query`, which is in lower case.
+    pub fn matches(&self, query: &str) -> bool {
+        [&self.title, &self.preview, &self.last_reply, &self.cwd, &self.model, &self.source]
+            .iter()
+            .any(|field| field.to_lowercase().contains(query))
+    }
+}
+
+/// What a resident conversation is doing now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Activity {
+    #[default]
+    Idle,
+    Working,
+    /// A question or an approval holds its turn.
+    Waiting,
+}
+
+/// Decodes a `session.active_list` result. `None` when it is not one.
+pub fn activities(result: &Value) -> Option<HashMap<String, Activity>> {
+    let rows = result.get("sessions")?.as_array()?;
+    Some(
+        rows.iter()
+            .filter_map(|row| {
+                let activity = match text(row, "status").as_str() {
+                    "waiting" => Activity::Waiting,
+                    "working" | "starting" => Activity::Working,
+                    _ => Activity::Idle,
+                };
+                Some((text(row, "id"), activity)).filter(|(id, _)| !id.is_empty())
+            })
+            .collect(),
+    )
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -337,6 +382,11 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
                 messages: row.get("message_count").and_then(Value::as_u64).unwrap_or(0),
                 running: row.get("running").and_then(Value::as_bool).unwrap_or(false),
                 last_active: ["last_active_at", "started_at"].iter().find_map(|k| row.get(k).and_then(Value::as_f64)).unwrap_or(0.0),
+                pinned: row.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+                cwd: text(row, "cwd"),
+                model: text(row, "model"),
+                source: text(row, "source"),
+                last_reply: text(row, "last_reply"),
                 id,
             })
         })
@@ -437,7 +487,7 @@ mod tests {
     #[test]
     fn sessions_without_an_id_are_dropped() {
         let rows = sessions(&json!({"sessions": [{"id": "a", "title": "t", "message_count": 3}, {"title": "no id"}]}));
-        let expected = SessionRow { id: "a".into(), title: "t".into(), preview: String::new(), messages: 3, running: false, last_active: 0.0 };
+        let expected = SessionRow { id: "a".into(), title: "t".into(), messages: 3, ..SessionRow::default() };
         assert_eq!(rows, Some(vec![expected]));
     }
 
@@ -510,6 +560,15 @@ mod tests {
     #[test]
     fn a_malformed_list_is_not_an_empty_one() {
         assert_eq!(sessions(&json!({"sessions": []})), Some(Vec::new()));
+        let listed = sessions(&json!({"sessions": [{"session_id": "s", "pinned": true, "cwd": "C:\\Work", "model": "M-1", "source": "gui", "last_reply": "できました"}]})).unwrap();
+        assert!(listed[0].pinned);
+        for query in ["work", "m-1", "gui", "でき"] {
+            assert!(listed[0].matches(query), "{query}");
+        }
+        assert!(!listed[0].matches("pinned"));
+        let now = activities(&json!({"sessions": [{"id": "a", "status": "waiting"}, {"id": "b", "status": "working"}, {"id": "c", "status": "starting"}, {"id": "d", "status": "idle"}, {"status": "working"}]})).unwrap();
+        assert_eq!((now["a"], now["b"], now["c"], now["d"], now.len()), (Activity::Waiting, Activity::Working, Activity::Working, Activity::Idle, 4));
+        assert_eq!(activities(&json!({})), None);
         assert_eq!(sessions(&json!(null)), None);
         assert_eq!(sessions(&json!({"sessions": null})), None);
         assert_eq!(sessions(&json!({"sessions": {"id": "a"}})), None);
