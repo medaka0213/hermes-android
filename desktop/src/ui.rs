@@ -1116,7 +1116,8 @@ impl App {
 
     /// Keeps the read marks in step with what is on screen.
     fn note_viewed(&mut self) {
-        let now = self.on_screen().map(str::to_string);
+        // Read once its rows are in: a conversation not yet loaded has not been seen.
+        let now = self.on_screen().filter(|id| self.thread.as_ref().is_some_and(|t| t.loaded && t.session_id == *id)).map(str::to_string);
         let (live, chat, sessions) = (self.chat.live.as_ref(), &self.chat, &self.sessions);
         let next = self.list.requested + 1;
         // One left while its turn runs still has its reply to come.
@@ -1185,6 +1186,10 @@ impl App {
     }
 
     fn on_checked(&mut self, session: String, count: u64, again: bool, reply: Reply) {
+        // Superseded by a check of a newer count: what it found is not about what is listed now.
+        if !self.marks.latest_check(&session, count) {
+            return;
+        }
         let Reply::Value(result) = reply else {
             self.marks.uncheck(&session);
             return;

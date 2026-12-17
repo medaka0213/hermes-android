@@ -113,13 +113,20 @@ impl App {
         self.profiles.unlisted.insert(self.profiles.chosen.clone(), drafted);
         let unsent = self.chat.take_unsent();
         // What is still being subscribed to is left when its answer comes.
+        // What was sent for the profile left: a prompt, a change or an answer still happens and is
+        // answered to its conversation; the lists and pages of the profile left are not used.
         let old = self.profiles.chosen.clone();
-        self.calls.retain(|_, call| matches!(call, Call::Attach { .. } | Call::Create { .. } | Call::Leaving { .. }));
         for call in self.calls.values_mut() {
-            if !matches!(call, Call::Leaving { .. }) {
+            if let Call::Attach { .. } = call {
                 *call = Call::Leaving { profile: old.clone() };
             }
         }
+        self.calls.retain(|_, call| {
+            !matches!(
+                call,
+                Call::LiveSessions | Call::Sessions(_) | Call::Activities | Call::Profiles | Call::Check { .. } | Call::Latest { .. } | Call::Older { .. }
+            )
+        });
         self.forget_conversations();
         self.chat.restore_unsent(unsent);
         self.profiles.chosen = name;
