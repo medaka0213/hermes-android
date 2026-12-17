@@ -463,11 +463,12 @@ impl App {
     /// Sends the composer's text as a turn: now, or (`queued`) after the running one.
     pub(super) fn submit(&mut self, queued: bool) {
         if let Some(text) = self.chat.text() {
-            self.send_text(text, queued);
+            self.send_text(text, queued, true);
         }
     }
 
-    pub(super) fn send_text(&mut self, text: String, queued: bool) {
+    /// `composed`: the text is the composer's, not a message sent again.
+    pub(super) fn send_text(&mut self, text: String, queued: bool, composed: bool) {
         let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting() && (queued || !l.running)) else { return };
         if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
             return;
@@ -478,7 +479,7 @@ impl App {
         if queued {
             params["queued"] = json!(true);
         }
-        let call = Call::Submit { session: session.clone(), text, queued };
+        let call = Call::Submit { session: session.clone(), text, queued, composed };
         if self.call("prompt.submit", params, Decode::Value, call) {
             self.chat.sending = Some(session);
             self.chat.sent_on = Some(subscription);
@@ -526,7 +527,7 @@ impl App {
         }
     }
 
-    pub(super) fn on_submitted(&mut self, session: String, text: String, queued: bool, reply: Reply) -> Task<Msg> {
+    pub(super) fn on_submitted(&mut self, session: String, text: String, queued: bool, composed: bool, reply: Reply) -> Task<Msg> {
         if self.chat.sending.as_deref() == Some(session.as_str()) {
             self.chat.sending = None;
         }
@@ -542,7 +543,10 @@ impl App {
                     }
                     return Task::none();
                 }
-                self.clear_sent(&session, &text);
+                // What is typed stays when the message was sent again, even if it says the same.
+                if composed {
+                    self.clear_sent(&session, &text);
+                }
                 self.read_list();
                 if !current {
                     return Task::none();
@@ -1301,6 +1305,13 @@ mod tests {
         assert_eq!(t.typed(), "下書き\nq", "what is typed stays");
         t.answer(id, receipt("terminal"));
         t.drain();
+        // A draft that says just what is asked again stays.
+        t.type_text("q");
+        let _ = t.app.update(Msg::Message(MessageOp::Regenerate, 2));
+        let (id, _) = t.call("prompt.submit");
+        t.answer(id, receipt("started"));
+        assert_eq!(t.typed(), "q");
+        t.drain();
         let _ = t.app.update(Msg::Message(MessageOp::Branch, 2));
         let (id, params) = t.call("session.mutate");
         assert_eq!((params["operation"].as_str(), params["payload"]["through_message_id"].as_i64()), (Some("branch"), Some(2)));
@@ -1363,7 +1374,7 @@ mod tests {
         t.event(4, "message.start", json!({}));
         t.event(5, "message.delta", json!({"text": "二"}));
         t.event(6, "message.complete", json!({"status": "complete"}));
-        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "一".into(), work: None }];
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "一".into(), work: None, at: 0.0 }];
         let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(first, Reply::Transcript(Box::new(page)));
         assert!(t.app.has_tail(), "the second reply is not in it");
@@ -1384,7 +1395,7 @@ mod tests {
         again["running"] = json!(true);
         t.answer(attach, Reply::Value(again));
         let (read, _) = t.call("session.transcript");
-        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None }];
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None, at: 0.0 }];
         let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(read, Reply::Transcript(Box::new(page)));
         assert_eq!(t.app.chat.live.as_ref().unwrap().stream, "");
@@ -1400,7 +1411,7 @@ mod tests {
         let _ = t.app.read_latest("s", Fetch::Refresh);
         let (newer, _) = t.call("session.transcript");
         let page = |text: &str| {
-            let entries = vec![Entry { key: 5, role: Role::Assistant, text: text.into(), work: None }];
+            let entries = vec![Entry { key: 5, role: Role::Assistant, text: text.into(), work: None, at: 0.0 }];
             Reply::Transcript(Box::new(Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() }))
         };
         t.answer(newer, page("新しい"));

@@ -84,7 +84,7 @@ impl App {
             self.chat.notice = Some("いまは再生成できません。返信が終わってから試してください".into());
             return Task::none();
         }
-        self.send_text(prompt, false);
+        self.send_text(prompt, false, false);
         Task::none()
     }
 

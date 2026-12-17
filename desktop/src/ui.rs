@@ -234,7 +234,8 @@ enum Call {
     /// `session.resume` for the selection numbered `visit`.
     Attach { session: String, visit: u64 },
     Create { visit: u64 },
-    Submit { session: String, text: String, queued: bool },
+    /// `composed`: it came from the composer, which empties once it is accepted.
+    Submit { session: String, text: String, queued: bool, composed: bool },
     Steer { session: String, text: String },
     /// `turn`: the one it was asked to stop.
     Interrupt { session: String, turn: u64 },
@@ -1342,7 +1343,7 @@ impl App {
             (Call::Mutate { session, change, again }, reply) => return self.on_mutated(session, change, again, reply),
             (Call::Attach { session, visit }, reply) => return self.on_attached(session, visit, reply),
             (Call::Create { visit }, reply) => return self.on_created(visit, reply),
-            (Call::Submit { session, text, queued }, reply) => return self.on_submitted(session, text, queued, reply),
+            (Call::Submit { session, text, queued, composed }, reply) => return self.on_submitted(session, text, queued, composed, reply),
             (Call::Steer { session, text }, reply) => self.on_steered(&session, &text, reply),
             (Call::Interrupt { session, turn }, reply) => self.on_interrupted(&session, turn, reply),
             (Call::Respond { session, prompt, typed }, reply) => self.on_responded(&session, &prompt, typed, reply),
