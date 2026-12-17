@@ -448,7 +448,7 @@ impl App {
                 self.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
             }
             Word::Path { line, start, end, .. } => {
-                let mut lines: Vec<String> = self.chat.composer.text().trim_end_matches('\n').split('\n').map(str::to_string).collect();
+                let mut lines: Vec<String> = self.chat.composer.text().split('\n').map(str::to_string).collect();
                 let Some(held) = lines.get_mut(line) else { return Task::none() };
                 // A folder, or a kind such as "@file:", goes on being completed.
                 let open = item.insert.ends_with('/') || item.insert.ends_with(':');
