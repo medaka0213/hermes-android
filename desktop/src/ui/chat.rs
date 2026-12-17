@@ -34,6 +34,8 @@ pub(super) struct Chat {
     pub live: Option<Live>,
     /// Conversations left while a turn ran: still subscribed to, so their reply is whole on return.
     parked: HashMap<String, Live>,
+    /// Where each parked conversation's running turn began: its `stream_after`.
+    boundaries: HashMap<String, i64>,
     pub composer: text_editor::Content,
     /// Unsent text of the conversations left, by session.
     drafts: HashMap<String, String>,
@@ -200,7 +202,7 @@ impl App {
         self.call("session.resume", json!({"session_id": session, "omit_messages": true}), Decode::Value, call);
     }
 
-    fn detach(&mut self, live: &Live) {
+    pub(super) fn detach(&mut self, live: &Live) {
         let params = json!({"session_id": live.session_id, "subscription_id": live.subscription_id});
         self.call("session.detach", params, Decode::Value, Call::Ignore);
     }
@@ -229,6 +231,7 @@ impl App {
         if let Some(live) = self.chat.live.take() {
             // One from a lost connection says nothing any more: it is attached anew on return.
             if live.running && self.gateway.is_some() && self.chat.followed_on == self.generation {
+                self.chat.boundaries.insert(live.session_id.clone(), self.chat.stream_after);
                 self.chat.parked.insert(live.session_id.clone(), live);
             } else {
                 self.detach(&live);
@@ -264,6 +267,8 @@ impl App {
         match self.chat.parked.remove(session) {
             Some(live) => {
                 self.chat.stream = markdown::Content::parse(&live.stream);
+                // Not the boundary of whatever was shown meanwhile.
+                self.chat.stream_after = self.chat.boundaries.remove(session).unwrap_or_else(|| last_stored(&self.thread));
                 self.chat.follow(live, self.generation);
                 self.follow_question();
             }
@@ -823,7 +828,7 @@ impl App {
             parts = parts.push(self.work_view(reply::LIVE_WORK, &live.work));
         }
         if live.partial && !live.stream.is_empty() {
-            parts = parts.push(text("…（途中から表示しています。返信が終わると全文を読み込みます）").size(12).style(text::secondary));
+            parts = parts.push(text("…（一部が抜けています。返信が終わると全文を読み込みます）").size(12).style(text::secondary));
         }
         if !live.stream.is_empty() {
             parts = parts.push(self.markdown_view(self.chat.stream.items()));
@@ -1600,6 +1605,17 @@ mod tests {
     }
 
     #[test]
+    fn a_command_cut_off_says_it_is_unconfirmed() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("/review");
+        let _ = t.app.update(Msg::Submit);
+        t.call("slash.exec");
+        let _ = t.app.on_gateway(Event::Disconnected { reason: "reset".into(), sign_in: false });
+        assert_eq!(t.app.chat.notice.as_deref(), Some("結果を確認できませんでした。会話を確かめてください"));
+    }
+
+    #[test]
     fn a_commands_prompt_leaves_the_composers_send_waiting() {
         let mut t = Bench::new();
         t.open();
@@ -1943,6 +1959,19 @@ mod tests {
         let _ = t.app.update(Msg::SendPicked);
         let (_, params) = t.call("clarify.respond");
         assert_eq!(params["answer"], r#"["開発","本番, 予備"]"#);
+    }
+
+    #[test]
+    fn a_parked_conversation_keeps_where_its_turn_began() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.chat.stream_after = 7;
+        t.event(1, "message.start", json!({}));
+        t.app.chat.stream_after = 7;
+        let _ = t.app.select("t".into());
+        t.app.chat.stream_after = 0;
+        let _ = t.app.select("s".into());
+        assert_eq!(t.app.chat.stream_after, 7);
     }
 
     #[test]

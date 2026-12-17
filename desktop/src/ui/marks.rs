@@ -35,8 +35,9 @@ pub(super) struct Marks {
     scope: String,
     /// The conversation on screen.
     viewing: Option<String>,
-    /// Off screen since the list was last read: what it holds at the next read was seen.
-    left: HashSet<String>,
+    /// Just off screen: what a list read sent from then on says they hold was on screen. By the
+    /// number of the first such read.
+    left: HashMap<String, u64>,
     /// Looked into for a failure at this many messages.
     checked: HashMap<String, u64>,
     dirty: bool,
@@ -89,13 +90,14 @@ impl Marks {
         }
     }
 
-    /// The list was read.
-    pub fn listed(&mut self, rows: &[SessionRow]) {
+    /// The list was read, by the read numbered `request`.
+    pub fn listed(&mut self, rows: &[SessionRow], request: u64) {
         // The first list of a server, account or profile holds no news.
         let first = !self.all.contains_key(&self.scope);
         let marks = self.all.entry(self.scope.clone()).or_default();
         for row in rows {
-            let seen = self.viewing.as_deref() == Some(&row.id) || (self.left.contains(&row.id) && !row.running);
+            let just_left = self.left.get(&row.id).is_some_and(|&first| request >= first);
+            let seen = self.viewing.as_deref() == Some(&row.id) || (just_left && !row.running);
             let known = marks.get(&row.id).copied();
             let mark = match known {
                 Some(_) | None if seen => Mark { read: row.messages, failed: 0 },
@@ -109,7 +111,7 @@ impl Marks {
                 self.dirty = true;
             }
         }
-        self.left.clear();
+        self.left.retain(|_, &mut first| request < first);
         if marks.len() > KEPT {
             let listed: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
             marks.retain(|id, _| listed.contains(id.as_str()));
@@ -118,15 +120,19 @@ impl Marks {
         self.dirty |= first;
     }
 
-    /// The conversation on screen is now `now`; `running` says whether a turn runs in one.
-    pub fn viewing(&mut self, now: Option<&str>, rows: &[SessionRow], running: impl Fn(&str) -> bool) {
+    /// The conversation on screen is now `now`; `running` says whether a turn runs in one, and
+    /// `next` numbers the list read sent from here on. `true` when the list is to be read, for
+    /// what one just left held.
+    pub fn viewing(&mut self, now: Option<&str>, rows: &[SessionRow], running: impl Fn(&str) -> bool, next: u64) -> bool {
         if self.viewing.as_deref() == now {
-            return;
+            return false;
         }
+        let mut left = false;
         if let Some(before) = self.viewing.take().filter(|before| !running(before)) {
-            self.left.insert(before);
+            self.left.insert(before, next);
+            left = true;
         }
-        let Some(now) = now else { return };
+        let Some(now) = now else { return left };
         self.viewing = Some(now.to_string());
         self.left.remove(now);
         let row = rows.iter().find(|r| r.id == now);
@@ -134,6 +140,17 @@ impl Marks {
             let read = Mark { read: row.messages, failed: 0 };
             self.dirty |= marks.insert(row.id.clone(), read) != Some(read);
         }
+        left
+    }
+
+    /// The connection is gone: a list read later tells of more than was on screen.
+    pub fn disconnected(&mut self) {
+        self.left.clear();
+    }
+
+    /// The failure check of `session` was not answered: it is made again.
+    pub fn uncheck(&mut self, session: &str) {
+        self.checked.remove(session);
     }
 
     pub fn badge(&self, row: &SessionRow) -> Option<Badge> {
@@ -183,11 +200,11 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut marks = Marks::load(Some(path.clone()));
         marks.scope("server#me".into());
-        marks.listed(&[row("a", 2, false), row("b", 4, false)]);
+        marks.listed(&[row("a", 2, false), row("b", 4, false)], 1);
         assert_eq!(marks.badge(&row("a", 2, false)), None, "the first list holds no news");
         // One made elsewhere, and a reply in another.
         let rows = [row("a", 4, false), row("b", 4, false), row("c", 2, false), row("d", 1, true)];
-        marks.listed(&rows);
+        marks.listed(&rows, 2);
         let badges: Vec<_> = rows.iter().map(|r| marks.badge(r)).collect();
         assert_eq!(badges, [Some(Badge::Unread), None, Some(Badge::Unread), None]);
         // A failed turn says so.
@@ -197,23 +214,29 @@ mod tests {
         assert_eq!(marks.badge(&rows[0]), Some(Badge::Failed));
         // Opened, it is read; left while the list lags, what came meanwhile was seen too.
         let idle = |_: &str| false;
-        marks.viewing(Some("a"), &rows, idle);
+        marks.viewing(Some("a"), &rows, idle, 3);
         assert_eq!(marks.badge(&rows[0]), None);
-        marks.viewing(None, &rows, idle);
-        marks.listed(&[row("a", 6, false)]);
+        assert!(marks.viewing(None, &rows, idle, 3), "the list is read for what it held");
+        marks.listed(&[row("a", 6, false)], 3);
         assert_eq!(marks.badge(&row("a", 6, false)), None);
         // Left while its turn ran: that reply is still to be read.
-        marks.viewing(Some("a"), &rows, idle);
-        marks.viewing(None, &rows, |_| true);
-        marks.listed(&[row("a", 8, false)]);
+        marks.viewing(Some("a"), &rows, idle, 4);
+        marks.viewing(None, &rows, |_| true, 4);
+        marks.listed(&[row("a", 8, false)], 4);
         assert_eq!(marks.badge(&row("a", 8, false)), Some(Badge::Unread));
+        // A list read only after the connection came back says nothing of what was seen.
+        marks.viewing(Some("b"), &rows, idle, 5);
+        marks.viewing(None, &rows, idle, 5);
+        marks.disconnected();
+        marks.listed(&[row("b", 6, false)], 6);
+        assert_eq!(marks.badge(&row("b", 6, false)), Some(Badge::Unread));
         marks.keep();
         // Kept for the next start, and apart from another account's.
         let mut again = Marks::load(Some(path.clone()));
         again.scope("server#me".into());
         assert_eq!(again.badge(&row("c", 2, false)), Some(Badge::Unread));
         again.scope("server#other".into());
-        again.listed(&[row("c", 2, false)]);
+        again.listed(&[row("c", 2, false)], 1);
         assert_eq!(again.badge(&row("c", 2, false)), None);
         let _ = std::fs::remove_file(path);
     }

@@ -444,9 +444,19 @@ impl Watcher {
         } else {
             let after = if seen.0 == epoch { seen.1 } else { 0 };
             let frames = result.get("events").and_then(Value::as_array).into_iter().flatten();
-            let missed = frames.filter_map(GatewayEvent::from_params).filter(|e| e.seq.is_some_and(|s| s > after));
+            let mut missed: Vec<GatewayEvent> =
+                frames.filter_map(GatewayEvent::from_params).filter(|e| e.seq.is_some_and(|s| s > after)).collect();
+            // Only its count was known: the turns before that are not news, however far back the
+            // replay goes.
+            if let Some(known) = known.as_ref().filter(|_| seen.0.is_empty()) {
+                let turns = row.messages.saturating_sub(known.messages).div_ceil(2).max(1) as usize;
+                let starts: Vec<usize> = missed.iter().enumerate().filter(|(_, e)| e.kind == "message.start").map(|(i, _)| i).collect();
+                if starts.len() > turns {
+                    missed.drain(..starts[starts.len() - turns]);
+                }
+            }
             let newer = self.told.get(&row.id).filter(|told| told.0 == epoch).map_or(i64::MIN, |told| told.1);
-            match last_news(missed).filter(|end| end.seq.unwrap_or_default() > newer) {
+            match last_news(missed.into_iter()).filter(|end| end.seq.unwrap_or_default() > newer) {
                 Some(end) if end.kind == "error" => steps.extend(self.broke(&row.id, &end)),
                 Some(end) => steps.extend(self.ended(&row.id, &end, "")),
                 None => {}
@@ -526,9 +536,16 @@ impl Watcher {
             return Vec::new();
         }
         if event.kind == "session.replay_gap" || event.kind == "session.reclaimed" {
-            // The server's side of the subscription is over: only a new one brings it back.
+            // The server's side of the subscription is over: only a new one brings it back. What
+            // came between is read from where it was heard up to.
             self.attached.remove(&id);
-            return vec![self.attach(&id)];
+            let known = self.memory.sessions.entry(id.clone()).or_default();
+            let cursor = (known.epoch.clone(), known.seq);
+            known.behind.get_or_insert(cursor);
+            self.dirty = true;
+            let mut steps = vec![self.attach(&id)];
+            steps.extend(self.reconcile());
+            return steps;
         }
         if let Some(seq) = event.seq {
             if event.replay_epoch == sub.epoch && seq <= sub.seq {
@@ -652,9 +669,19 @@ impl Watcher {
 }
 
 /// Whether the last turn that ended in these replayed events (`session.events.since`) failed.
+/// One stopped after a failure did not.
 pub fn ended_in_failure(replay: &Value) -> bool {
     let frames = replay.get("events").and_then(Value::as_array).into_iter().flatten();
-    last_news(frames.filter_map(GatewayEvent::from_params)).is_some_and(|end| end.kind == "error" || news(&end) == Some(Kind::Failed))
+    let mut failed = false;
+    for event in frames.filter_map(GatewayEvent::from_params) {
+        match event.kind.as_str() {
+            "message.start" => failed = false,
+            "error" => failed = true,
+            "message.complete" => failed = news(&event) == Some(Kind::Failed),
+            _ => {}
+        }
+    }
+    failed
 }
 
 /// How a question or an approval is told.
@@ -1161,6 +1188,40 @@ mod tests {
         assert_eq!(told[0].kind, Kind::Approval);
         let steps = watcher.event(&event(7, "approval.settled", "s", json!({"prompt_id": "p"})));
         assert_eq!(steps, vec![Step::Cancel("s".into())]);
+    }
+
+    #[test]
+    fn a_stopped_turn_does_not_bring_back_what_came_before_reception() {
+        let mut watcher = ready(vec![row("s", false, 2, 10.0, "")]);
+        watcher.reconcile();
+        let steps = compared(&mut watcher, vec![row("s", false, 4, 20.0, "")], vec![]);
+        let replay = calls(&steps)[0].2.clone();
+        let steps = watcher.reply(replay, Ok(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": true, "events": []})));
+        let replay = calls(&steps)[0].2.clone();
+        let old = vec![frame(1, "message.start", json!({})), frame(2, "message.complete", json!({"status": "complete", "admission_id": "old", "text": "前の返信"}))];
+        let new = vec![frame(3, "message.start", json!({})), frame(4, "message.complete", json!({"status": "interrupted", "admission_id": "stopped"}))];
+        assert!(alerts(&watcher.reply(replay, since([old, new].concat()))).is_empty());
+    }
+
+    #[test]
+    fn a_gap_in_the_subscription_is_read_from_where_it_was_heard() {
+        let (mut watcher, _) = following(json!([]));
+        watcher.event(&event(4, "message.delta", "s", json!({"text": "a"})));
+        let steps = watcher.event(&event(5, "session.replay_gap", "s", json!({})));
+        let called: Vec<_> = calls(&steps).iter().map(|c| c.0).collect();
+        assert_eq!(called, ["session.resume", "session.list"]);
+        watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
+        let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
+        let (method, params, _) = calls(&steps)[0].clone();
+        assert_eq!((method, params["last_sequence"].as_i64()), ("session.events.since", Some(4)));
+    }
+
+    #[test]
+    fn only_the_last_turn_says_whether_a_conversation_failed() {
+        let failed = vec![frame(1, "message.start", json!({})), frame(2, "message.complete", json!({"status": "error"}))];
+        assert!(ended_in_failure(&since(failed.clone()).unwrap()));
+        let stopped = vec![frame(3, "message.start", json!({})), frame(4, "message.complete", json!({"status": "interrupted"}))];
+        assert!(!ended_in_failure(&since([failed, stopped].concat()).unwrap()));
     }
 
     #[test]

@@ -269,6 +269,8 @@ enum Call {
     /// What the listed conversations are doing.
     Activities,
     Profiles,
+    /// A subscription still on its way for the profile left: it ends where it began.
+    Leaving { profile: Option<String> },
     /// What happened in an unread conversation that brought it to `count` messages; `again`
     /// once it is asked from the start of the server's replay.
     Check { session: String, count: u64, again: bool },
@@ -1046,6 +1048,7 @@ impl App {
             return;
         }
         self.list.stale = false;
+        self.list.requested += 1;
         self.read_activities();
         self.list_error = None;
         // Running conversations are not among the saved ones until they end: both are read.
@@ -1101,13 +1104,18 @@ impl App {
     fn note_viewed(&mut self) {
         let now = self.on_screen().map(str::to_string);
         let (live, chat, sessions) = (self.chat.live.as_ref(), &self.chat, &self.sessions);
+        let next = self.list.requested + 1;
         // One left while its turn runs still has its reply to come.
         let running = |id: &str| {
             live.filter(|l| l.session_id == id).or_else(|| chat.parked(id)).is_some_and(|l| l.running)
                 || sessions.iter().any(|s| s.id == id && s.running)
         };
-        self.marks.viewing(now.as_deref(), sessions, running);
+        let left = self.marks.viewing(now.as_deref(), sessions, running, next);
         self.marks.keep();
+        if left {
+            // What the one left held was on screen, and no more than this read says.
+            self.read_list();
+        }
     }
 
     /// A button for an image a reply names; dead while it is being read.
@@ -1149,15 +1157,24 @@ impl App {
 
     /// Records what the list says is new, and asks whether the unread ones ended in failure.
     fn check_unread(&mut self) {
-        self.marks.listed(&self.sessions);
-        for (session, count) in self.marks.to_check(&self.sessions, CHECKS) {
+        self.marks.listed(&self.sessions, self.list.requested);
+        self.check_more();
+    }
+
+    /// Looks into as many more of the unread conversations as may be asked about at once.
+    fn check_more(&mut self) {
+        let asked = self.calls.values().filter(|c| matches!(c, Call::Check { .. })).count();
+        for (session, count) in self.marks.to_check(&self.sessions, CHECKS.saturating_sub(asked)) {
             let call = Call::Check { session: session.clone(), count, again: false };
             self.call("session.events.since", json!({"session_id": session}), Decode::Value, call);
         }
     }
 
     fn on_checked(&mut self, session: String, count: u64, again: bool, reply: Reply) {
-        let Reply::Value(result) = reply else { return };
+        let Reply::Value(result) = reply else {
+            self.marks.uncheck(&session);
+            return;
+        };
         let epoch = result.get("replay_epoch").and_then(serde_json::Value::as_str).filter(|e| !e.is_empty());
         let missing = result.get("snapshot_required").and_then(serde_json::Value::as_bool).unwrap_or(false);
         match epoch {
@@ -1172,6 +1189,7 @@ impl App {
                     self.marks.failed(&session, count);
                     self.marks.keep();
                 }
+                self.check_more();
             }
         }
     }
@@ -1510,6 +1528,13 @@ impl App {
             Event::Disconnected { reason, sign_in } => {
                 self.recorder.note(&format!("disconnected reason={reason}"));
                 self.gateway = None;
+                self.commands_disconnected();
+                for call in self.calls.values() {
+                    if let Call::Check { session, .. } = call {
+                        self.marks.uncheck(session);
+                    }
+                }
+                self.marks.disconnected();
                 self.calls.clear();
                 self.opening = false;
                 self.older_pending = false;
@@ -1566,6 +1591,7 @@ impl App {
             }
             (Call::Activities, reply) => self.on_activities(reply),
             (Call::Profiles, reply) => return self.on_profiles(reply),
+            (Call::Leaving { profile }, reply) => self.on_left(profile, reply),
             (Call::Check { session, count, again }, reply) => self.on_checked(session, count, again, reply),
             (Call::Projects { session }, reply) => self.on_projects(&session, reply),
             (Call::Mutate { session, change, again }, reply) => return self.on_mutated(session, change, again, reply),
