@@ -1,10 +1,10 @@
 # Hermes Lite（Android 版）
 
 Rust 版クライアント（[`desktop/`](../README.md)）の画面を、そのまま Android アプリとして動かします（[#29](https://github.com/medaka0213/hermes-android/issues/29)、[#31](https://github.com/medaka0213/hermes-android/issues/31)）。v0.6.0-trial からは、これがこのリポジトリの Android アプリです（Java 版は削除しました）。
-UI は PC 版と同じ iced のコード（`hermes-desktop`）で、この crate は GameActivity の入口（`android_main`）と、Android でしか要らないもの（フォント、画面の余白、クリップボード、リンクを開く、サインインの保存、引数の読み方）だけを持ちます。Java 側は `apk/` の `HermesActivity`（GameActivity を継承し、余白の通知、クリップボード、リンク、Android Keystore だけを受け持つ）です。
+UI は PC 版と同じ iced のコード（`hermes-desktop`）で、この crate は GameActivity の入口（`android_main`）と、Android でしか要らないもの（フォント、画面の余白、クリップボード、リンクを開く、サインインの保存、引数の読み方、通知の受信）だけを持ちます。Java 側は `apk/` の `HermesActivity`（GameActivity を継承し、余白の通知、クリップボード、リンク、Android Keystore、通知の操作を受け持つ）、通知を受信する `WatchService`、通知を組み立てる `Notices` です。
 
 - パッケージ名は `io.github.medaka0213.hermes.lite`。Java 版（`io.github.medaka0213.hermes.trial`）とは別のアプリなので、並べて入れられます
-- 会話一覧（検索・絞り込み・要対応の表示・名前変更と削除など）と履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約、追加質問と承認への回答ができます。通知はまだありません。Java 版との差は [docs/rust-migration.md](../../docs/rust-migration.md) にまとめています
+- 会話一覧（検索・絞り込み・要対応の表示・名前変更と削除など）と履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約、追加質問と承認への回答、通知の受信ができます。Java 版との差は [docs/rust-migration.md](../../docs/rust-migration.md) にまとめています
 - 対応 ABI は arm64-v8a のみです
 - 配布版は `vX.Y.Z-trial` タグで CI が作ります（[README の「配布」](../../README.md#配布)）。`apk/build.gradle` の `versionName` をタグに合わせます
 
@@ -50,13 +50,24 @@ adb shell am start -n io.github.medaka0213.hermes.lite/.HermesActivity
 - 入力欄は改行できます（キーボードの Enter は改行、送るのは **送信** ボタン）。キーボードが出ている間も、欄と返信はキーボードの上に出ます。下書きは会話ごとにメモリに持ち、端末には保存しません
 - サインインの状態は `files/login` に、Android Keystore の AES-GCM の鍵で暗号化して保存します（`android:allowBackup="false"`）。パスワードは保存しません。ログアウトするとセッションの Cookie を消し、「保存した接続先を削除」でファイルごと消します
 
+## 通知
+
+一覧の上の **通知** で、受信の開始と停止、本文の表示の切り替え、テスト通知、端末の通知設定を扱います。パスワードでサインインしているときに使えます。
+
+- 受信はアプリとは別のプロセス（`:watch`）のフォアグラウンドサービス（`remoteMessaging`）が、自分の接続で行います。アプリの画面を閉じても続きます。判定の決まりは [`desktop/core/src/watch.rs`](../core/src/watch.rs) にあります
+- 実行中の会話は `session.resume` で購読し、見ていない間に終わった会話は `session.events.since` で読みます。`sessions.changed` を受けたときと 2 分ごとに一覧を照合します。切れたら 2 秒から最長 2 分の間隔でつなぎ直し、ping に応答がなくなった接続も切り直します
+- 同じ出来事は 1 回だけ知らせます。何を知らせたかは `files/watch.json` に持ち、受信の停止とログアウトで消します
+- 開いて見ている会話は知らせません。承認や質問が片付くと、その通知を消します。自分で停止したターンは知らせません
+- 通知は会話ごとに 1 件で、解除したロックの先では会話名・種類・本文の先頭（240 字まで）、ロック画面では種類だけを出します。会話ごとに別のグループにして、1 回のタップでその会話が開くようにしています
+- サインインの状態は、サービスも `files/login` から読みます。サーバーが更新した Cookie は書き戻します。期限が切れたら受信を止めて、サインインを促す通知を出します
+- 端末の再起動後は、アプリを開くまで受信しません。省電力（Doze）中は届くのが遅れることがあります
+
 ## Android で足りないもの（winit 0.30 / iced 0.14 の制約）
 
 | 項目 | 状態 | 対処の候補 |
 | --- | --- | --- |
 | ソフトウェアキーボードからの文字入力（日本語を含む） | GameActivity + GameTextInput で入力する。winit 0.30 がその文字を捨てるので、[`vendor/winit`](../vendor/winit/PATCH.md) にパッチを当てて iced の IME イベントにする。キーボードがバッファの途中（キャレットより前）を書き換える変換の直し方は、末尾を消して打ち直す形で届く | winit 側に取り込まれたら外す |
 | クリップボード | メッセージの長押しコピーだけ（JNI で `ClipboardManager`）。入力欄の Ctrl+C / Ctrl+V などは window_clipboard が Android 未対応のため使えない | 同じ JNI を iced の Clipboard につなぐ |
-| 通知・バックグラウンド受信 | ない | Java/Kotlin の小さなサービスと JNI |
 | アクセシビリティ（TalkBack） | ない（iced に支援技術向けの木がない） | iced の accesskit 対応を待つ |
 | システムフォント | fontdb が見つけないので、`/system/fonts` から CJK・等幅・記号・絵文字を名指しで読む | 端末ごとの差は要確認 |
 | 画面の余白（insets） | GameActivity はシステムバーとキーボードの下にも描くので、`HermesActivity` が `onApplyWindowInsets` の値を渡し、それを余白にする | 同左 |

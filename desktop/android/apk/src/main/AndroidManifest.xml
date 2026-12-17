@@ -4,6 +4,9 @@
      rotation, resizing and keyboard changes; the window is resized instead. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <application android:label="Hermes Lite" android:icon="@drawable/ic_launcher"
         android:allowBackup="false" android:supportsRtl="true"
         android:theme="@style/Lite">
@@ -16,5 +19,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- A process of its own: the app's ends with its window (see desktop/android/src/lib.rs). -->
+        <service android:name=".WatchService" android:exported="false" android:process=":watch"
+            android:foregroundServiceType="remoteMessaging" />
     </application>
 </manifest>

@@ -403,10 +403,13 @@ impl App {
 
     pub(super) fn sidebar(&self) -> Element<'_, Msg> {
         let width = if self.narrow() { Length::Fill } else { Length::Fixed(SIDEBAR_WIDTH) };
+        if self.notices.shown {
+            return panel(self.notices_view(), width);
+        }
         let session = self.list.acting.as_ref().and_then(|a| Some((a, self.sessions.iter().find(|s| s.id == a.session)?)));
         if let Some((acting, row)) = session {
             // Not a scroller itself: the list's own one is made anew when it comes back.
-            return panel(scrollable(self.actions(acting, row)).height(Fill).width(Fill).into(), width);
+            return panel(scrolled(self.actions(acting, row)), width);
         }
         // Where the connection stands stays in view; by touch the rest scrolls with the rows, so
         // that a short window (a phone on its side) is not all headings.
@@ -451,7 +454,12 @@ impl App {
             Some((endpoint, user)) => {
                 let who = text(format!("{user} @ {}", endpoint.host)).size(12).style(text::secondary).width(Fill);
                 let out = self.tappable(text("ログアウト").size(12), Msg::SignOut, true, Length::Shrink, self.target([4, 10], [10, 12]));
-                row![who, out].spacing(8).align_y(iced::Alignment::Center).into()
+                let mut line = row![who].spacing(8).align_y(iced::Alignment::Center);
+                if self.opts.notices.is_some() {
+                    let msg = Msg::Notify(notices::NoticeMsg::Show);
+                    line = line.push(self.tappable(text("通知").size(12), msg, true, Length::Shrink, self.target([4, 10], [10, 12])));
+                }
+                line.push(out).into()
             }
             None => Column::new().into(),
         };
@@ -596,6 +604,12 @@ impl App {
 /// The side of the window the list is in.
 fn panel(content: Element<'_, Msg>, width: Length) -> Element<'_, Msg> {
     container(content).width(width).height(Fill).padding(10).style(container::rounded_box).into()
+}
+
+/// Content that scrolls in the list's place, clear of the scroll bar.
+pub(super) fn scrolled(content: Element<'_, Msg>) -> Element<'_, Msg> {
+    let beside = Padding { right: BAR, ..Padding::ZERO };
+    scrollable(container(content).padding(beside)).height(Fill).width(Fill).into()
 }
 
 fn scroller(content: Element<'_, Msg>) -> scrollable::Scrollable<'_, Msg> {

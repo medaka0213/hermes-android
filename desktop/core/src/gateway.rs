@@ -21,6 +21,8 @@ use crate::transcript::{self, Page, SessionRow};
 
 /// A call the Gateway has not answered by then fails, though the socket stays open.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+/// How often the socket is pinged. Two pings in a row unanswered, and it is given up.
+const PING: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone, Copy)]
 pub enum Decode {
@@ -121,6 +123,13 @@ pub async fn serve<M, S>(endpoint: &Endpoint, auth: Option<Auth>, out: &mut S, p
 where
     S: Sink<Event<M>> + Unpin,
 {
+    serve_pinging(endpoint, auth, out, parse, PING).await;
+}
+
+async fn serve_pinging<M, S>(endpoint: &Endpoint, auth: Option<Auth>, out: &mut S, parse: fn(&str) -> M, every: Duration)
+where
+    S: Sink<Event<M>> + Unpin,
+{
     let Some(auth) = auth else {
         let _ = out.send(Event::Disconnected { reason: "サインインが必要です".into(), sign_in: true }).await;
         return;
@@ -144,7 +153,11 @@ where
     }
     let (mut sink, mut stream) = socket.split();
     let mut pending: HashMap<u64, Pending> = HashMap::new();
-    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(25), Duration::from_secs(25));
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    // A process that was frozen does not owe the pings it missed.
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Pings with nothing heard since: a socket can look open long after the other end is gone.
+    let mut unanswered = 0;
     let reason = loop {
         let next_deadline = pending.values().map(|p| p.deadline).min();
         tokio::select! {
@@ -158,6 +171,7 @@ where
             }
             frame = stream.next() => match frame {
                 Some(Ok(Ws::Text(text))) => {
+                    unanswered = 0;
                     let received = Instant::now();
                     let event = match decode(text.as_str(), &mut pending, parse) {
                         Some(Decoded::Reply(id, reply)) => Event::Reply { id, reply, received, decoded: Instant::now() },
@@ -170,9 +184,14 @@ where
                 }
                 Some(Ok(Ws::Close(_))) | None => break "Gateway が接続を閉じました",
                 Some(Err(_)) => break "Gateway との接続が切れました",
-                Some(Ok(_)) => {}
+                // A pong, or a ping of the server's own.
+                Some(Ok(_)) => unanswered = 0,
             },
             _ = ping.tick() => {
+                if unanswered >= 2 {
+                    break "Gateway が応答しなくなりました";
+                }
+                unanswered += 1;
                 if sink.send(Ws::Ping(Default::default())).await.is_err() {
                     break "Gateway との接続が切れました";
                 }
@@ -293,6 +312,30 @@ mod tests {
         let (mut waiting, _) = pending(&[(1, Decode::Value, 20)]);
         let (_, reply) = reply_of(decode(refusal, &mut waiting, no_markdown)).unwrap();
         assert!(matches!(reply, Reply::Failed(_)));
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_stops_answering_is_given_up() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint::parse(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
+        let server = tokio::spawn(async move {
+            let (conn, _) = listener.accept().await.unwrap();
+            let _socket = tokio_tungstenite::accept_async(conn).await.unwrap();
+            // Open, and never read again: no ping is answered.
+            std::future::pending::<()>().await;
+        });
+        let (events, mut heard) = cmd::unbounded_channel::<Event<()>>();
+        let out = futures_util::sink::unfold(events, |events, event| async move {
+            events.send(event).map_err(drop)?;
+            Ok::<_, ()>(events)
+        });
+        let mut out = std::pin::pin!(out);
+        let auth = Some(Auth::Token("t".into()));
+        let served = serve_pinging(&endpoint, auth, &mut out, no_markdown, Duration::from_millis(20));
+        tokio::time::timeout(Duration::from_secs(5), served).await.expect("given up");
+        assert!(matches!(heard.recv().await, Some(Event::Connected { .. })));
+        assert!(matches!(heard.recv().await, Some(Event::Disconnected { sign_in: false, reason }) if reason.contains("応答")));
+        server.abort();
     }
 
     #[test]

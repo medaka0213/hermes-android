@@ -26,3 +26,5 @@ jni = "0.22"
 log = "0.4"
 android_logger = { version = "0.15", default-features = false }
 libc = "0.2"
+# The runtime of the thread that receives notifications.
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "macros"] }
