@@ -35,6 +35,7 @@ use crate::clock;
 use crate::metrics::{Open, Record, Recorder};
 
 mod chat;
+mod clipboard;
 mod command;
 mod list;
 mod message;
@@ -100,6 +101,10 @@ pub struct Options {
     pub insets: Option<fn() -> Insets>,
     /// Puts text on the clipboard, where iced's own clipboard has no support (Android).
     pub copy: Option<fn(String)>,
+    /// What is on the clipboard, for the composer's paste offered by a long press (Android).
+    pub paste: Option<fn() -> Option<String>>,
+    /// Shows a text with the platform's own selection, where it has one (Android).
+    pub select: Option<fn(String)>,
     /// Keeps the sign-in between starts; without it, every start asks for the password.
     pub vault: Option<Arc<dyn Vault>>,
     /// Opens a web address in the browser, where a link is tapped.
@@ -360,6 +365,7 @@ pub struct App {
     retry_pending: Option<u64>,
     /// Completions, and the panel a command opened.
     commands: command::Commands,
+    clip: clipboard::Clip,
     /// Newest pages asked for, and the newest of those whose rows are shown.
     reads: u64,
     applied_read: u64,
@@ -420,6 +426,8 @@ pub enum Msg {
     Message(message::MessageOp, i64),
     /// Completions, and the panel a command opened.
     Command(command::CommandMsg),
+    /// Pasting, and selecting from what was said.
+    Clip(clipboard::ClipMsg),
     Compose(iced::widget::text_editor::Action),
     /// The composer's main button: send, or steer the running turn.
     Submit,
@@ -554,6 +562,7 @@ impl App {
             retries: 0,
             retry_pending: None,
             commands: command::Commands::default(),
+            clip: clipboard::Clip::default(),
             reads: 0,
             applied_read: 0,
             opts,
@@ -702,6 +711,7 @@ impl App {
     fn forget_conversations(&mut self) {
         self.chat = chat::Chat::default();
         self.commands = command::Commands::default();
+        self.clip = clipboard::Clip::default();
         self.list.forget_server();
         self.pane = Pane::List;
         self.sessions.clear();
@@ -832,7 +842,7 @@ impl App {
     }
 
     fn back(&mut self) -> Task<Msg> {
-        if self.thread_in_front() && self.close_panel() {
+        if self.thread_in_front() && (self.close_selection() || self.close_panel()) {
             return Task::none();
         }
         if self.list_visible() && (self.close_actions() || std::mem::take(&mut self.settings.shown)) {
@@ -1150,7 +1160,9 @@ impl App {
                     return self.reconnect();
                 }
             }
+            Msg::Clip(msg) => self.clip_update(msg),
             Msg::Compose(action) => {
+                self.composer_edited(&action);
                 self.chat.composer.perform(action);
                 self.complete();
             }

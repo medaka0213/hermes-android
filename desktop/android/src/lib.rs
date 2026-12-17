@@ -96,6 +96,8 @@ fn options(files: Option<&Path>) -> Options {
     opts.touch = true;
     opts.insets = Some(insets);
     opts.copy = Some(copy);
+    opts.paste = Some(paste);
+    opts.select = Some(select);
     opts.open = Some(open_link);
     if let Some(dir) = files {
         opts.vault = Some(Arc::new(KeystoreVault { path: dir.join("login") }));
@@ -306,6 +308,27 @@ fn copy(text: String) {
     with_activity(|env, activity| {
         let text = env.new_string(&text)?;
         env.call_method(activity, jni::jni_str!("copyText"), jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::Object(&text)])?;
+        Ok(())
+    });
+}
+
+/// What is on the clipboard, through `HermesActivity.clipboardText`.
+fn paste() -> Option<String> {
+    with_activity(|env, activity| {
+        let text = env.call_method(activity, jni::jni_str!("clipboardText"), jni::jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        if text.is_null() {
+            return Ok(None);
+        }
+        env.cast_local::<JString>(text)?.try_to_string(env).map(Some)
+    })
+    .flatten()
+}
+
+/// Shows a text to select from, through `HermesActivity.selectText`.
+fn select(text: String) {
+    with_activity(|env, activity| {
+        let text = env.new_string(&text)?;
+        env.call_method(activity, jni::jni_str!("selectText"), jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::Object(&text)])?;
         Ok(())
     });
 }

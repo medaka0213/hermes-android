@@ -14,6 +14,8 @@ pub enum MessageOp {
     Regenerate,
     /// Makes a conversation of this one up to this reply.
     Branch,
+    /// Shows the message to copy parts of it.
+    Select,
 }
 
 impl App {
@@ -32,6 +34,7 @@ impl App {
             line = line.push(text(said).size(11).style(text::secondary));
         }
         line = line.push(button("コピー", Msg::CopyEntry(entry.key)));
+        line = line.push(button("選択", Msg::Message(MessageOp::Select, entry.key)));
         if entry.role == Role::User {
             line = line.push(button("編集", Msg::Message(MessageOp::Edit, entry.key)));
             return Some(row![iced::widget::space::horizontal(), line].into());
@@ -60,6 +63,10 @@ impl App {
                 }
             }
             MessageOp::Branch => self.branch(key),
+            MessageOp::Select => {
+                let said = thread.entries[at].text.clone();
+                self.select_text(said);
+            }
         }
         Task::none()
     }

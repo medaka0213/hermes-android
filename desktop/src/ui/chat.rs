@@ -16,6 +16,7 @@ use iced::widget::{Column, column, container, markdown, row, sensor, text};
 
 use hermes_core::live::{GatewayEvent, Live, Prompt, PromptKind};
 
+use super::clipboard::ClipMsg;
 use super::*;
 
 /// What a conversation is called until it has a title.
@@ -217,6 +218,7 @@ impl App {
         }
         self.chat.composer = text_editor::Content::new();
         self.commands = Default::default();
+        self.clip = Default::default();
         self.chat.stream = markdown::Content::new();
         self.chat.stream_done = false;
         self.chat.tail_height = 0.0;
@@ -983,8 +985,13 @@ impl App {
                     Binding::from_key_press(press)
                 }
             });
-        // iced's editor answers only the mouse.
-        if touch { crate::touch::tap_as_click(editor) } else { editor.into() }
+        // iced's editor answers only the mouse; by touch a long press offers to paste.
+        if touch {
+            let offer = Msg::Hold(Box::new(Msg::Clip(ClipMsg::Offer)));
+            crate::touch::on_hold(crate::touch::tap_as_click(editor), offer)
+        } else {
+            editor.into()
+        }
     }
 
     pub(super) fn composer_view(&self) -> Element<'_, Msg> {
@@ -1025,7 +1032,8 @@ impl App {
             };
             self.command(label, (idle && has_text).then_some(Msg::Submit), true)
         };
-        let commands = self.command_view().unwrap_or_else(|| Column::new().into());
+        let above: Vec<Element<'_, Msg>> = [self.clip_view(), self.command_view()].into_iter().flatten().collect();
+        let commands: Element<'_, Msg> = Column::with_children(above).spacing(6).into();
         // Four places whatever they hold: the editor keeps its focus (and the keyboard) only
         // while it stays at the same place. An empty column, not a space of no height, which iced
         // would leave out of the column.
@@ -1492,6 +1500,33 @@ mod tests {
         let (id, _) = t.call("session.create");
         t.answer(id, Reply::Value(snapshot("n", "sub2")));
         assert_eq!(t.typed(), "共有");
+    }
+
+    #[test]
+    fn a_held_composer_offers_to_paste_at_the_cursor() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opts.paste = Some(|| Some("貼る".into()));
+        t.type_text("前後");
+        t.app.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        t.app.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::Left));
+        let _ = t.app.update(Msg::Clip(ClipMsg::Offer));
+        assert!(t.app.clip_view().is_some());
+        let _ = t.app.update(Msg::Clip(ClipMsg::Paste));
+        assert_eq!(t.typed(), "前貼る後");
+        assert!(t.app.clip_view().is_none(), "offered once");
+    }
+
+    #[test]
+    fn a_message_is_selected_from_without_being_changed() {
+        let mut t = Bench::new();
+        t.open();
+        let row = Entry { key: 1, role: Role::Assistant, text: "返信".into(), work: None, at: 0.0 };
+        t.app.thread.as_mut().unwrap().entries = vec![row];
+        let _ = t.app.update(Msg::Message(MessageOp::Select, 1));
+        let edit = text_editor::Action::Edit(text_editor::Edit::Insert('x'));
+        let _ = t.app.update(Msg::Clip(ClipMsg::Selection(edit)));
+        assert!(t.app.close_selection(), "a panel where the platform has no screen for it");
     }
 
     #[test]
