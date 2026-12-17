@@ -2,6 +2,8 @@
 
 2026-12-12（JST）｜実施：Hermes Agent｜対象：[受け入れシナリオ A15](requirements.md#7-初版の受け入れシナリオ) を中心とした試験
 
+> Java 版（v0.6.0-trial で削除）の試験記録です。使った APK と中継は [v0.5.0-trial のタグ](https://github.com/medaka0213/hermes-android/tree/v0.5.0-trial) に残っています。
+
 **端末を横置き・点灯した状態で、追加質問の通知 → テキスト回答 → 完了通知 → 画像の拡大 → 会話に戻る、という操作を実機で確認した。** 通知を受け取るだけでは前面は切り替わらなかった。端末のアプリを開き直してもテキストと画像を再取得できた。
 
 今回の通知は、裏で動いている検証アプリが PC からイベントを受信して Android に表示したもの。FCM 等の独立したプッシュ配信ではない。外出先でアプリが終了していても通知が届く、という初版要件はまだ満たしていない。
@@ -25,8 +27,8 @@
 ## 試験条件と判定の範囲
 
 - **端末**：AQUOS sense6、Android 13（API 33）、横置き・点灯・通知許可済み。検証版はバックグラウンドで動作中。
-- **経路**：Hermes Gateway 1.0.0 ↔ PC の [companion](../tools/companion.py) ↔ ADB reverse 上の一時 HTTPS 接続 ↔ 検証アプリ。PC のコンソールから試験会話に依頼した。既存の全会話の同期や Android からの直接ログインではない。
-- **画像**：AI の返信が事前に用意した [検証用 PNG](../tools/fixtures/aquos.png)（1600 × 720）を `MEDIA:` で参照した場合だけ配信。画像生成や端末からの画像送信の試験ではない。
+- **経路**：Hermes Gateway 1.0.0 ↔ PC の [companion](https://github.com/medaka0213/hermes-android/blob/v0.5.0-trial/tools/companion.py) ↔ ADB reverse 上の一時 HTTPS 接続 ↔ 検証アプリ。PC のコンソールから試験会話に依頼した。既存の全会話の同期や Android からの直接ログインではない。
+- **画像**：AI の返信が事前に用意した [検証用 PNG](https://github.com/medaka0213/hermes-android/blob/v0.5.0-trial/tools/fixtures/aquos.png)（1600 × 720）を `MEDIA:` で参照した場合だけ配信。画像生成や端末からの画像送信の試験ではない。
 - **時刻**：PC と端末の時計にずれがあったため、片道遅延や N06 の 30 秒目標は判定していない。
 
 | 要件 | 判定 | 未確認の範囲 |

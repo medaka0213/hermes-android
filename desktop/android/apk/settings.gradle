@@ -1,5 +1,5 @@
-// Packages the Rust client (desktop/android, a GameActivity) as an APK. A build of its own, so the
-// Java app's build and CI are not touched: run it with the repository's wrapper,
+// Packages the Rust client (desktop/android, a GameActivity) as an APK. Run it with the repository's
+// wrapper (the only Gradle build left in the repository),
 //   ./gradlew -p desktop/android/apk assembleDebug
 // after desktop/android/build-apk.sh (or cargo-ndk) has put libhermes_android.so in src/main/jniLibs.
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
