@@ -42,7 +42,8 @@ cargo test
 ```
 
 ```sh
-# サインイン画面から（Webapp のユーザー名とパスワード。パスワードは保存せず、セッションの Cookie を暗号化して次の起動に使います）
+# サインイン画面から（Webapp のユーザー名とパスワード。パスワードは保存しません。次の起動に使うセッションの
+# Cookie は、Windows では DPAPI で暗号化し、Linux では本人だけが読めるファイル（0600）に保存します）
 target/release/hermes-desktop --url https://hermes.example.com --user NAME
 
 # 同じ PC の Gateway にトークンでつなぐ（トークンは URL に載るので、127.0.0.1 などループバックの Gateway にだけ送る）

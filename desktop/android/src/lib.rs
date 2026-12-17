@@ -197,8 +197,8 @@ impl Vault for KeystoreVault {
             .map_err(|e| format!("サインインの状態を保存できませんでした（{}）", e.kind()))
     }
 
-    fn clear(&self) {
-        let _ = std::fs::remove_file(&self.path);
+    fn clear(&self) -> Result<(), String> {
+        hermes_core::session::remove_file(&self.path)
     }
 }
 
