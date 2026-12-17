@@ -238,6 +238,7 @@ impl Live {
             self.segment = earlier.segment;
             self.tool = earlier.tool;
             self.work = earlier.work;
+            self.reasoned = earlier.reasoned;
             self.status = earlier.status;
             self.partial = earlier.partial || missed;
             if missed && !self.stream.is_empty() && !self.stream.ends_with(GAP) {
@@ -586,6 +587,21 @@ mod tests {
         assert_eq!(live.work.thinking, "考える\n\n次の考え");
         live.apply(&event(13, "message.start", json!({})));
         assert!(live.work.is_empty());
+    }
+
+    #[test]
+    fn a_reattached_response_keeps_its_reasoning_state() {
+        let mut live = Live::from_snapshot(&snapshot()).unwrap();
+        live.apply(&event(5, "message.start", json!({})));
+        live.apply(&event(6, "reasoning.delta", json!({"text": "考える"})));
+        let mut snap = snapshot();
+        snap["running"] = json!(true);
+        snap["execution_generation"] = json!(live.execution_generation);
+        let mut again = Live::from_snapshot(&snap).unwrap();
+        again.keep_turn(live);
+        // The whole of the reasoning arrives after the reattach: it is what was streamed already.
+        again.apply(&event(7, "reasoning.available", json!({"text": "全文"})));
+        assert_eq!(again.work.thinking, "考える", "not added twice");
     }
 
     #[test]
