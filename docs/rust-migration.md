@@ -2,7 +2,7 @@
 
 [#29](https://github.com/medaka0213/hermes-android/issues/29) の調査と判断の記録です。Rust 版は [`desktop/`](../desktop/README.md)（PC）と [`desktop/android/`](../desktop/android/README.md)（Android, Hermes Lite）です。Java 版（`app/`）は v0.6.0-trial で削除しました。最後の配布は v0.5.0-trial で、ソースは [そのタグ](https://github.com/medaka0213/hermes-android/tree/v0.5.0-trial/app) に残っています。
 
-> **2026-12-17 の判断: Java 版を捨てて Rust 版に完全に移る。** 下の「段階 1〜5 がそろうまで Java 版を残す」計画はやめ、v0.6.0-trial から Rust 版だけを配布します。Rust 版は Java 版とは別のパッケージ（`io.github.medaka0213.hermes.lite`）なので、入っている Java 版が読み取り専用の Rust 版に置き換わることはありません。下の「Java 版にあって Rust 版にないもの」は、これから Rust 版に入れる機能の一覧として使います。
+> **2026-12-17 の判断: Java 版を捨てて Rust 版に完全に移る。** 下の「段階 1〜5 がそろうまで Java 版を残す」計画はやめ、v0.6.0-trial から Rust 版だけを配布します。Rust 版は Java 版とは別のパッケージ（`io.github.medaka0213.hermes.lite`）なので、入っている Java 版が読み取り専用の Rust 版に置き換わることはありません。下の「Java 版にあって Rust 版にないもの」は、これから Rust 版に入れる機能の一覧として使います。すべてを置き換えるまでの進み具合は [#34](https://github.com/medaka0213/hermes-android/issues/34) で管理します。
 
 ## 結論
 
