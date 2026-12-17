@@ -189,6 +189,7 @@ impl App {
             }
         }
         self.chat.composer = text_editor::Content::new();
+        self.commands = Default::default();
         self.chat.stream = markdown::Content::new();
         self.chat.stream_done = false;
         self.chat.tail_height = 0.0;
@@ -426,6 +427,7 @@ impl App {
             if let Some(answer) = self.chat.text() {
                 self.respond(&prompt, answer.trim().to_string(), Some(answer));
             }
+        } else if self.run_typed_command() {
         } else if self.chat.live.as_ref().is_some_and(|l| l.running) {
             self.steer();
         } else {
@@ -974,7 +976,8 @@ impl App {
             };
             self.command(label, (idle && has_text).then_some(Msg::Submit), true)
         };
-        // Three places whatever they hold: the editor keeps its focus (and the keyboard) only
+        let commands = self.command_view().unwrap_or_else(|| Column::new().into());
+        // Four places whatever they hold: the editor keeps its focus (and the keyboard) only
         // while it stays at the same place. An empty column, not a space of no height, which iced
         // would leave out of the column.
         let note: Element<'_, Msg> = match (&self.phase, &self.chat.notice) {
@@ -1001,7 +1004,7 @@ impl App {
         } else {
             Column::new().into()
         };
-        container(column![note, line, more].spacing(4)).padding([6, 10]).width(Fill).into()
+        container(column![commands, note, line, more].spacing(4)).padding([6, 10]).width(Fill).into()
     }
 }
 
@@ -1011,6 +1014,7 @@ mod tests {
     use hermes_core::gateway::Command;
     use tokio::sync::mpsc::UnboundedReceiver;
 
+    use super::super::command::CommandMsg;
     use super::super::message::MessageOp;
 
     struct Bench {
@@ -1321,6 +1325,76 @@ mod tests {
     }
 
     #[test]
+    fn a_command_is_run_and_never_sent_as_a_prompt() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("/usage");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("session.stats");
+        assert_eq!(t.typed(), "");
+        t.answer(id, Reply::Value(json!({"input_tokens": 1})));
+        assert!(t.app.close_panel(), "the usage is shown");
+
+        // Refused by one way of running it, then an alias of the other, then its output.
+        t.type_text("/h");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("slash.exec");
+        t.answer(id, Reply::Failed("unsupported_command".into()));
+        let (id, params) = t.call("command.dispatch");
+        assert_eq!(params["name"], "h");
+        t.answer(id, Reply::Value(json!({"type": "alias", "target": "help"})));
+        let (id, params) = t.call("slash.exec");
+        assert_eq!(params["command"], "/help");
+        t.answer(id, Reply::Value(json!({"type": "exec", "output": "commands"})));
+        assert!(t.app.close_panel());
+
+        // A command that asks for a prompt sends it.
+        t.drain();
+        t.type_text("/skill");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("slash.exec");
+        t.answer(id, Reply::Value(json!({"type": "send", "message": "do it"})));
+        let (_, params) = t.call("prompt.submit");
+        assert_eq!(params["text"], "do it");
+    }
+
+    #[test]
+    fn a_path_is_a_prompt_and_a_command_waits_for_the_turn_to_end() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("/etc/hosts");
+        let _ = t.app.update(Msg::Submit);
+        let (_, params) = t.call("prompt.submit");
+        assert_eq!(params["text"], "/etc/hosts");
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.drain();
+        t.type_text("/compact");
+        let _ = t.app.update(Msg::Submit);
+        assert!(t.drain().is_empty(), "neither run nor steered with");
+        assert_eq!(t.typed(), "/compact");
+    }
+
+    #[test]
+    fn a_reference_is_completed_where_the_cursor_is() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("見て @sr");
+        t.app.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        t.app.complete();
+        let (id, params) = t.call("complete.path");
+        assert_eq!(params["word"], "@sr");
+        t.answer(id, Reply::Value(json!({"items": [{"text": "@src/"}]})));
+        t.drain();
+        let _ = t.app.update(Msg::Command(CommandMsg::Choose(0)));
+        assert_eq!(t.typed(), "見て @src/");
+        // A folder goes on being completed.
+        let (_, params) = t.call("complete.path");
+        assert_eq!(params["word"], "@src/");
+    }
+
+    #[test]
     fn a_receipt_after_the_turns_end_does_not_start_it_again() {
         let mut t = Bench::new();
         t.open();
@@ -1445,12 +1519,12 @@ mod tests {
         t.open();
         // Moved, it would be a new widget without its focus, and the keyboard would go.
         let places = |t: &Bench| t.app.composer_view().as_widget().children().len();
-        assert_eq!(places(&t), 3);
+        assert_eq!(places(&t), 4);
         t.app.chat.notice = Some("次のターンに予約しました".into());
-        assert_eq!(places(&t), 3);
+        assert_eq!(places(&t), 4);
         t.event(1, "message.start", json!({}));
         t.type_text("x");
-        assert_eq!(places(&t), 3);
+        assert_eq!(places(&t), 4);
     }
 
     #[test]
