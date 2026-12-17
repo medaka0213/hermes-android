@@ -7,6 +7,8 @@
 use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hermes_core::gateway::UNANSWERED;
+
 use iced::keyboard::key::Named;
 use iced::widget::text_editor::{self, Binding};
 use iced::widget::{Column, column, container, markdown, row, sensor, text};
@@ -34,15 +36,21 @@ pub(super) struct Chat {
     sending: Option<String>,
     /// The receipt of the last prompt sent: it is shown as a row, not as queued too.
     sent: Option<String>,
-    steering: bool,
+    /// Conversations whose running turn is being steered.
+    steering: HashSet<String>,
     stopping: bool,
-    creating: bool,
+    /// The selection a conversation is being made for.
+    creating: Option<u64>,
     /// What the composer last has to say, such as why nothing was sent.
     pub notice: Option<String>,
     /// The streamed reply, parsed as it grows.
     stream: markdown::Content,
     /// The turn ended: the streamed reply goes once the stored rows are read.
     stream_done: bool,
+    /// The newest stored row when the turn began: its reply comes after it.
+    stream_after: i64,
+    /// A turn ended since the last prompt was sent.
+    ended_since_send: bool,
     /// The keyboard is composing (Japanese before conversion): the text is not in the editor yet.
     pub composing: bool,
     /// The measured height of what is below the rows.
@@ -63,6 +71,15 @@ impl Chat {
         }
     }
 
+    pub fn stream_done(&self) -> bool {
+        self.stream_done
+    }
+
+    /// Whether these stored rows hold what the turn that ended said.
+    pub fn holds_reply(&self, entries: &[Entry]) -> bool {
+        entries.iter().any(|e| e.role != Role::User && !transcript::synthetic(e.key) && e.key > self.stream_after)
+    }
+
     /// An id no other prompt or request has.
     fn new_id(&mut self) -> String {
         self.ids += 1;
@@ -75,6 +92,11 @@ impl Chat {
     fn text(&self) -> Option<String> {
         Some(self.composer.text()).filter(|t| !t.trim().is_empty())
     }
+}
+
+/// The newest row the server has, of those shown.
+fn last_stored(thread: &Option<Thread>) -> i64 {
+    thread.iter().flat_map(|t| &t.entries).map(|e| e.key).filter(|k| *k > 0).max().unwrap_or(0)
 }
 
 pub(super) fn composer_id() -> iced::widget::Id {
@@ -118,7 +140,6 @@ impl App {
         self.chat.stream_done = false;
         self.chat.tail_height = 0.0;
         self.chat.stopping = false;
-        self.chat.steering = false;
         self.chat.composing = false;
         self.chat.notice = None;
     }
@@ -159,6 +180,7 @@ impl App {
                 }
                 self.chat.stream = markdown::Content::parse(&live.stream);
                 self.chat.stream_done = false;
+                self.chat.stream_after = last_stored(&self.thread);
                 self.chat.stopping = false;
                 self.chat.live = Some(live);
             }
@@ -199,6 +221,7 @@ impl App {
             Change::Started => {
                 self.chat.stream = markdown::Content::new();
                 self.chat.stream_done = false;
+                self.chat.stream_after = last_stored(&self.thread);
                 self.chat.stopping = false;
                 self.chat.notice = None;
             }
@@ -206,6 +229,7 @@ impl App {
             Change::Finished => {
                 let session = live.session_id.clone();
                 self.chat.stream_done = true;
+                self.chat.ended_since_send = true;
                 self.chat.stopping = false;
                 self.chat.sent = None;
                 self.read_latest(&session, Fetch::Refresh);
@@ -231,10 +255,10 @@ impl App {
 
     /// Sends the composer's text as a turn: now, or (`queued`) after the running one.
     pub(super) fn submit(&mut self, queued: bool) {
-        if self.chat.sending.is_some() || self.chat.steering {
+        let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting && (queued || !l.running)) else { return };
+        if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
             return;
         }
-        let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting && (queued || !l.running)) else { return };
         let session = live.session_id.clone();
         let Some(text) = self.chat.text() else { return };
         let mut params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text});
@@ -244,20 +268,21 @@ impl App {
         let call = Call::Submit { session: session.clone(), text, queued };
         if self.call("prompt.submit", params, Decode::Value, call) {
             self.chat.sending = Some(session);
+            self.chat.ended_since_send = false;
             self.chat.notice = None;
         }
     }
 
     fn steer(&mut self) {
-        if self.chat.sending.is_some() || self.chat.steering {
+        let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !l.waiting) else { return };
+        if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
             return;
         }
-        let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !l.waiting) else { return };
         let Some(text) = self.chat.text() else { return };
         let session = live.session_id.clone();
         let params = json!({"session_id": session, "execution_generation": live.execution_generation, "text": text});
-        if self.call("session.steer", params, Decode::Value, Call::Steer { session, text }) {
-            self.chat.steering = true;
+        if self.call("session.steer", params, Decode::Value, Call::Steer { session: session.clone(), text }) {
+            self.chat.steering.insert(session);
             self.chat.notice = None;
         }
     }
@@ -303,18 +328,20 @@ impl App {
                 if !current {
                     return Task::none();
                 }
-                if queued {
+                // Over already: nothing is queued or running, and the rows have what it did.
+                if status == "terminal" {
+                    self.read_latest(&session, Fetch::Refresh);
+                    return Task::none();
+                }
+                if queued && status == "queued" {
                     self.chat.notice = Some("次のターンに予約しました".into());
                     return Task::none();
                 }
                 self.chat.sent = Some(admission.to_string());
-                if let Some(live) = &mut self.chat.live {
+                // Unless the turn was seen to end while the receipt was on its way.
+                if let Some(live) = self.chat.live.as_mut().filter(|_| !self.chat.ended_since_send) {
                     live.running = true;
                     live.error = None;
-                }
-                if status == "terminal" {
-                    self.read_latest(&session, Fetch::Refresh);
-                    return Task::none();
                 }
                 if let Some(thread) = &mut self.thread {
                     self.chat.local_rows += 1;
@@ -324,6 +351,12 @@ impl App {
                 self.window.from_bottom = 0.0;
                 return operation::snap_to(scroller_id(), scrollable::RelativeOffset::START);
             }
+            // No answer is not a refusal: the Gateway may have it, so it is not sent again unasked.
+            Reply::Failed(reason) if current && reason == UNANSWERED => {
+                self.chat.notice = Some(UNCONFIRMED.into());
+                self.attach(&session);
+                self.read_latest(&session, Fetch::Refresh);
+            }
             Reply::Failed(reason) if current => self.chat.notice = Some(format!("送信できませんでした（{reason}）")),
             _ => {}
         }
@@ -331,13 +364,14 @@ impl App {
     }
 
     pub(super) fn on_steered(&mut self, session: &str, text: &str, reply: Reply) {
-        self.chat.steering = false;
+        self.chat.steering.remove(session);
         let current = self.selected.as_deref() == Some(session);
         let notice = match reply {
             Reply::Value(ack) if value_text(&ack, "status") != "rejected" => {
                 self.clear_sent(session, text);
                 "方針変更を送信しました".to_string()
             }
+            Reply::Failed(reason) if reason == UNANSWERED => "方針変更の受付は未確認です。会話を確認してください。".to_string(),
             Reply::Failed(reason) => format!("方針変更を送信できませんでした（{reason}）"),
             _ => "方針変更を送信できませんでした".to_string(),
         };
@@ -370,7 +404,7 @@ impl App {
 
     /// Makes a conversation and opens it.
     pub(super) fn new_chat(&mut self) -> Task<Msg> {
-        if self.chat.creating || self.gateway.is_none() {
+        if self.chat.creating.is_some() || self.gateway.is_none() {
             return Task::none();
         }
         let request_id = self.chat.new_id();
@@ -390,7 +424,7 @@ impl App {
         self.thread_epoch += 1;
         self.pane = Pane::Thread;
         if self.call("session.create", params, Decode::Value, Call::Create { visit: self.open_seq }) {
-            self.chat.creating = true;
+            self.chat.creating = Some(self.open_seq);
             self.opening = true;
             self.thread = Some(Thread { title: UNTITLED.into(), ..Thread::default() });
         }
@@ -398,7 +432,7 @@ impl App {
     }
 
     pub(super) fn on_created(&mut self, visit: u64, reply: Reply) -> Task<Msg> {
-        self.chat.creating = false;
+        self.chat.creating = None;
         match reply {
             Reply::Value(snapshot) => {
                 let Some(live) = Live::from_snapshot(&snapshot) else {
@@ -437,10 +471,10 @@ impl App {
         if self.chat.sending.take().is_some() {
             self.chat.notice = Some(UNCONFIRMED.into());
         }
-        if std::mem::take(&mut self.chat.creating) {
+        if self.chat.creating.take() == Some(self.open_seq) {
             self.open_error = Some("接続が切れたため、新しい会話を作れませんでした".into());
         }
-        self.chat.steering = false;
+        self.chat.steering.clear();
         self.chat.stopping = false;
         // Their subscriptions went with the connection.
         self.chat.parked.clear();
@@ -448,7 +482,9 @@ impl App {
 
     pub(super) fn reconnect(&mut self) -> Task<Msg> {
         if self.opts.token_file.is_some() {
-            self.connect_with_token();
+            if self.connect_with_token() {
+                return self.retry_later();
+            }
         } else if !self.resume_login() {
             self.connection = None;
             self.phase = Phase::SignIn(None);
@@ -459,7 +495,8 @@ impl App {
     /// After a lost connection, tries again by itself, waiting longer each time.
     pub(super) fn retry_later(&mut self) -> Task<Msg> {
         let can = self.opts.token_file.is_some() || self.login.as_ref().is_some_and(|l| !l.cookies.is_empty());
-        if !can {
+        // One waiting try at a time, also when the reader pressed reconnect meanwhile.
+        if !can || std::mem::replace(&mut self.retry_pending, true) {
             return Task::none();
         }
         let delay = Duration::from_secs(1 << self.retries.min(5)).min(RETRY_MAX);
@@ -590,7 +627,8 @@ impl App {
         let running = live.is_some_and(|l| l.running);
         let waiting = live.is_some_and(|l| l.waiting);
         let has_text = self.chat.text().is_some();
-        let idle = online && self.chat.sending.is_none() && !self.chat.steering && !waiting;
+        let steering = self.selected.as_ref().is_some_and(|s| self.chat.steering.contains(s));
+        let idle = online && self.chat.sending.is_none() && !steering && !waiting;
 
         let placeholder = match (live, running) {
             // The editor draws its placeholder under text still being composed.
@@ -605,7 +643,7 @@ impl App {
         let primary = if running && !has_text {
             self.command(stop_label, stop.clone(), true)
         } else {
-            let label = match (self.chat.sending.is_some() || self.chat.steering, running) {
+            let label = match (self.chat.sending.is_some() || steering, running) {
                 (true, _) => "送信中…",
                 (false, true) => "方針変更",
                 (false, false) => "送信",
@@ -800,6 +838,107 @@ mod tests {
         t.answer(id, Reply::Transcript(Box::new(page)));
         assert_eq!(t.rows(), vec!["**途中**".to_string()]);
         assert!(!t.app.has_tail());
+    }
+
+    #[test]
+    fn a_receipt_of_a_turn_already_over_starts_and_queues_nothing() {
+        let mut t = Bench::new();
+        t.open();
+        for queued in [false, true] {
+            t.type_text("x");
+            let _ = t.app.update(if queued { Msg::Queue } else { Msg::Submit });
+            let (id, _) = t.call("prompt.submit");
+            t.answer(id, receipt("terminal"));
+            assert!(!t.app.chat.live.as_ref().unwrap().running && t.app.chat.notice.is_none());
+            t.call("session.transcript");
+        }
+    }
+
+    #[test]
+    fn a_receipt_after_the_turns_end_does_not_start_it_again() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("x");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.complete", json!({"status": "complete"}));
+        t.answer(id, receipt("started"));
+        assert!(!t.app.chat.live.as_ref().unwrap().running);
+    }
+
+    #[test]
+    fn a_prompt_given_no_answer_is_unconfirmed_not_refused() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("once");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.submit");
+        t.answer(id, Reply::Failed(UNANSWERED.into()));
+        assert_eq!((t.app.chat.notice.as_deref(), t.typed().as_str()), (Some(UNCONFIRMED), "once"));
+        t.call("session.resume");
+    }
+
+    #[test]
+    fn a_page_asked_for_before_the_end_leaves_the_streamed_reply() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "message.delta", json!({"text": "返信"}));
+        t.drain();
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (early, _) = t.call("session.transcript");
+        t.event(3, "message.complete", json!({"status": "complete"}));
+        let (late, _) = t.call("session.transcript");
+        let page = |entries: Vec<Entry>| {
+            Reply::Transcript(Box::new(Page { session_id: "s".into(), rows: entries.len(), entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() }))
+        };
+        let user = Entry { key: 1, role: Role::User, text: "q".into(), work: None };
+        t.answer(early, page(vec![user.clone()]));
+        assert!(t.app.has_tail(), "read before the end");
+        t.answer(late, page(vec![user.clone()]));
+        assert!(t.app.has_tail(), "the reply is not in it yet");
+        let _ = t.app.read_latest("s", Fetch::Refresh);
+        let (next, _) = t.call("session.transcript");
+        t.answer(next, page(vec![user, Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None }]));
+        assert!(!t.app.has_tail());
+    }
+
+    #[test]
+    fn steering_one_conversation_does_not_unlock_another() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.type_text("a");
+        let _ = t.app.update(Msg::Submit);
+        let (first, _) = t.call("session.steer");
+        let _ = t.app.select("t".into());
+        let (attach, _) = t.call("session.resume");
+        let mut other = snapshot("t", "sub2");
+        other["running"] = json!(true);
+        t.answer(attach, Reply::Value(other));
+        t.type_text("b");
+        let _ = t.app.update(Msg::Submit);
+        t.call("session.steer");
+        t.answer(first, Reply::Value(json!({"status": "queued"})));
+        t.drain();
+        let _ = t.app.update(Msg::Submit);
+        assert!(t.drain().is_empty(), "t's own steering is still on its way");
+    }
+
+    #[test]
+    fn choosing_a_conversation_again_retries_a_subscription_that_failed() {
+        let mut t = Bench::new();
+        let _ = t.app.select("s".into());
+        let (attach, _) = t.call("session.resume");
+        t.app.thread.as_mut().unwrap().loaded = true;
+        let _ = t.app.select("s".into());
+        assert!(t.drain().iter().all(|c| c.1 != "session.resume"), "not while one is on its way");
+        t.answer(attach, Reply::Failed(UNANSWERED.into()));
+        t.type_text("下書き");
+        let _ = t.app.select("s".into());
+        t.call("session.resume");
+        assert_eq!(t.typed(), "下書き");
     }
 
     #[test]
