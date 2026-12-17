@@ -1,0 +1,138 @@
+//! Profiles: whose conversations are shown. The Gateway takes `profile` with every call, so the
+//! choice goes with each one; it is kept for the next start, and read by what receives
+//! notifications.
+
+use std::path::PathBuf;
+
+use iced::widget::{Column, row, text};
+use serde_json::Value;
+
+use hermes_core::session::{chosen_profile, profile_choice};
+
+use super::*;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Profile {
+    name: String,
+    label: String,
+    is_default: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Profiles {
+    /// The one chosen, when it is not the server's default.
+    pub chosen: Option<String>,
+    /// As the server last listed them.
+    known: Vec<Profile>,
+    path: Option<PathBuf>,
+    context: String,
+}
+
+impl Profiles {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        Self { path, ..Self::default() }
+    }
+
+    /// Another server or account: the choice kept for it, if any.
+    pub fn enter(&mut self, context: &str) {
+        self.context = context.to_string();
+        self.known.clear();
+        let kept = self.path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+        self.chosen = kept.and_then(|data| chosen_profile(&data, context));
+    }
+
+    fn keep(&self) {
+        let Some(path) = &self.path else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Lost, the next start shows the default profile.
+        let _ = match &self.chosen {
+            Some(name) => std::fs::write(path, profile_choice(&self.context, name)),
+            None => std::fs::remove_file(path),
+        };
+    }
+
+    /// What the chosen profile's conversations are kept apart by.
+    pub fn scope(&self) -> String {
+        match &self.chosen {
+            Some(name) => format!("{}#profile:{name}", self.context),
+            None => self.context.clone(),
+        }
+    }
+}
+
+fn profiles(result: &Value) -> Vec<Profile> {
+    let listed = result.get("profiles").and_then(Value::as_array).into_iter().flatten();
+    listed
+        .filter_map(|profile| {
+            let name = profile.get("name")?.as_str()?.to_string();
+            let is_default = profile.get("is_default").and_then(Value::as_bool).unwrap_or(false);
+            let shown = profile.get("display_name").and_then(Value::as_str).filter(|s| !s.is_empty());
+            let label = match shown {
+                Some(shown) => shown.to_string(),
+                None if is_default && name == "default" => "既定".to_string(),
+                None => name.clone(),
+            };
+            Some(Profile { name, label, is_default })
+        })
+        .collect()
+}
+
+impl App {
+    pub(super) fn read_profiles(&mut self) {
+        self.call("profiles.list", json!({}), Decode::Value, Call::Profiles);
+    }
+
+    pub(super) fn on_profiles(&mut self, reply: Reply) -> Task<Msg> {
+        // A server that cannot list them has the one.
+        let Reply::Value(result) = reply else { return Task::none() };
+        self.profiles.known = profiles(&result);
+        let there = |name: &String| self.profiles.known.iter().any(|p| p.name == *name && !p.is_default);
+        if self.profiles.chosen.as_ref().is_some_and(|name| !there(name)) {
+            return self.switch_profile(None);
+        }
+        Task::none()
+    }
+
+    /// Shows another profile's conversations in place of these.
+    pub(super) fn switch_profile(&mut self, name: Option<String>) -> Task<Msg> {
+        if self.profiles.chosen == name {
+            return Task::none();
+        }
+        // What is followed belongs to the profile being left, and ends there.
+        self.leave_conversation();
+        self.detach_parked();
+        // Sessions have ids of their own, so what was half typed stays with its conversation.
+        let unsent = self.chat.take_unsent();
+        self.calls.clear();
+        self.forget_conversations();
+        self.chat.restore_unsent(unsent);
+        self.profiles.chosen = name;
+        self.profiles.keep();
+        self.marks.scope(self.profiles.scope());
+        // What receives notifications starts again, on the new choice.
+        if let Some(notices) = &self.opts.notices {
+            notices.signed_out();
+            notices.signed_in();
+        }
+        self.read_list();
+        self.restore(Some(Scroller::List))
+    }
+
+    /// The profiles to choose among; nothing where there is only one.
+    pub(super) fn profile_chips(&self) -> Element<'_, Msg> {
+        if self.profiles.known.len() < 2 {
+            return Column::new().into();
+        }
+        let mut chips = row![text("プロフィール").size(12).style(text::secondary)].spacing(4).align_y(iced::Alignment::Center);
+        for profile in &self.profiles.known {
+            let name = (!profile.is_default).then(|| profile.name.clone());
+            let chosen = self.profiles.chosen == name;
+            let msg = Msg::List(list::ListMsg::Profile(name));
+            let chip = self.tappable(text(profile.label.as_str()).size(12), msg, chosen, Length::Shrink, self.target([4, 8], [9, 10]));
+            chips = chips.push(crate::access::choice(chip, chosen));
+        }
+        chips.wrap().into()
+    }
+}

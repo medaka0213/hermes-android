@@ -47,6 +47,30 @@ pub enum ListMsg {
     Delete,
     ConfirmDelete,
     Poll,
+    /// Shows another profile's conversations; none for the default.
+    Profile(Option<String>),
+    Projects,
+    Project(Membership),
+}
+
+/// Which project a conversation is in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Membership {
+    Assigned(String),
+    /// In none, whatever folder it works in.
+    Detached,
+    /// The one its folder belongs to.
+    Auto,
+}
+
+impl Membership {
+    fn wire(&self) -> Value {
+        match self {
+            Self::Assigned(project) => json!({"state": "assigned", "project_id": project}),
+            Self::Detached => json!({"state": "detached"}),
+            Self::Auto => json!({"state": "auto"}),
+        }
+    }
 }
 
 /// What `session.mutate` is asked to change.
@@ -60,6 +84,7 @@ pub(super) enum Mutation {
     Branch(i64),
     /// The conversation's history summarised to free its context.
     Compress,
+    Project(Membership),
 }
 
 impl Mutation {
@@ -71,6 +96,7 @@ impl Mutation {
             Self::Delete => ("delete", json!({})),
             Self::Branch(row) => ("branch", json!({"through_message_id": row})),
             Self::Compress => ("compress", json!({})),
+            Self::Project(membership) => ("sidebar", json!({"project_membership": membership.wire()})),
         }
     }
 
@@ -89,6 +115,7 @@ impl Mutation {
             Self::Delete => "削除できませんでした",
             Self::Branch(_) => "分岐できませんでした",
             Self::Compress => "圧縮できませんでした",
+            Self::Project(_) => "プロジェクトを移動できませんでした",
         };
         format!("{what}（{reason}）")
     }
@@ -100,6 +127,8 @@ enum Step {
     Choose,
     Rename(String),
     Delete,
+    /// The projects to move to, once listed: their ids and names.
+    Projects(Option<Vec<(String, String)>>),
 }
 
 /// The conversation whose actions are shown instead of the list.
@@ -110,6 +139,8 @@ struct Acting {
     /// A change is on its way.
     busy: bool,
     notice: Option<String>,
+    /// A change that leaves the list as it was says that it was made.
+    done: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -271,7 +302,7 @@ impl App {
             ListMsg::Open(session) => {
                 if self.gateway.is_some() && self.sessions.iter().any(|s| s.id == session) {
                     self.fling = None;
-                    self.list.acting = Some(Acting { session, step: Step::Choose, busy: false, notice: None });
+                    self.list.acting = Some(Acting { session, step: Step::Choose, busy: false, notice: None, done: None });
                 }
             }
             ListMsg::Close => {
@@ -318,8 +349,35 @@ impl App {
                 }
             }
             ListMsg::Poll => self.catch_up_list(),
+            ListMsg::Profile(name) => return self.switch_profile(name),
+            ListMsg::Projects => {
+                if let Some(acting) = self.list.acting.as_mut().filter(|a| !a.busy) {
+                    let session = acting.session.clone();
+                    (acting.step, acting.notice, acting.done) = (Step::Projects(None), None, None);
+                    self.call("projects.list", json!({}), Decode::Value, Call::Projects { session });
+                }
+            }
+            ListMsg::Project(membership) => self.act(Mutation::Project(membership)),
         }
         Task::none()
+    }
+
+    /// The projects asked for, for the conversation whose actions are shown.
+    pub(super) fn on_projects(&mut self, session: &str, reply: Reply) {
+        let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) else { return };
+        let Step::Projects(listed) = &mut acting.step else { return };
+        let projects = match &reply {
+            Reply::Value(result) => result.get("projects").and_then(Value::as_array),
+            _ => None,
+        };
+        let Some(projects) = projects else {
+            acting.notice = Some("プロジェクトの一覧を読めませんでした".into());
+            *listed = Some(Vec::new());
+            return;
+        };
+        let open = projects.iter().filter(|p| p.get("archived").and_then(Value::as_bool) != Some(true));
+        let named = open.filter_map(|p| Some((p.get("id")?.as_str()?.to_string(), p.get("name")?.as_str()?.to_string())));
+        *listed = Some(named.collect());
     }
 
     /// Makes the change to the conversation whose actions are shown.
@@ -333,6 +391,7 @@ impl App {
             if let Some(acting) = self.list.acting.as_mut() {
                 acting.busy = true;
                 acting.notice = None;
+                acting.done = None;
             }
         }
     }
@@ -409,6 +468,14 @@ impl App {
                 }
             }
             Mutation::Archive | Mutation::Delete => self.remove_conversation(session),
+            Mutation::Project(_) => {
+                // A row does not say its project: the actions stay, and say it was done.
+                if let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) {
+                    (acting.step, acting.busy, acting.done) = (Step::Choose, false, Some("プロジェクトを変更しました"));
+                }
+                self.read_list();
+                return Task::none();
+            }
         }
         let shown = self.list.acting.as_ref().is_some_and(|a| a.session == session);
         if shown {
@@ -536,7 +603,7 @@ impl App {
         ]
         .spacing(4);
         let search = row![search, clear].spacing(4).align_y(iced::Alignment::Center);
-        column![account, status, failed, self.shared_banner(), new, search, filters]
+        column![account, status, failed, self.profile_chips(), self.shared_banner(), new, search, filters]
             .spacing(6)
             .into()
     }
@@ -557,6 +624,11 @@ impl App {
                 Activity::Waiting => detail.push(text("要対応").size(11).style(text::warning)),
                 Activity::Working => detail.push(text("実行中").size(11).style(text::success)),
                 Activity::Idle => detail,
+            };
+            detail = match self.marks.badge(session) {
+                Some(marks::Badge::Unread) => detail.push(text("● 未読").size(11)),
+                Some(marks::Badge::Failed) => detail.push(text("失敗").size(11).style(text::danger)),
+                None => detail,
             };
             let when = ago(session.last_active, now);
             let count = format!("{} 件", session.messages);
@@ -607,6 +679,7 @@ impl App {
                 panel
                     .push(self.command("名前を変更", choose(ListMsg::Rename), false))
                     .push(self.command(pin, choose(ListMsg::Pin(!session.pinned)), false))
+                    .push(self.command("プロジェクトへ移動", choose(ListMsg::Projects), false))
                     .push(self.command("アーカイブ", choose(ListMsg::Archive), false))
                     .push(self.command("削除", choose(ListMsg::Delete), false))
             }
@@ -621,6 +694,19 @@ impl App {
                 let buttons = row![self.command("保存", save, true), self.command("やめる", Some(Msg::List(ListMsg::Close)), false)];
                 panel.push(field).push(buttons.spacing(12))
             }
+            Step::Projects(None) => panel.push(text("プロジェクトを読み込み中…").size(12).style(text::secondary)),
+            Step::Projects(Some(projects)) => {
+                for (id, name) in projects {
+                    let into = ListMsg::Project(Membership::Assigned(id.clone()));
+                    panel = panel.push(self.command(name.as_str(), choose(into), false));
+                }
+                if projects.is_empty() {
+                    panel = panel.push(text("移せるプロジェクトがありません").size(12).style(text::secondary));
+                }
+                panel
+                    .push(self.command("どのプロジェクトにも入れない", choose(ListMsg::Project(Membership::Detached)), false))
+                    .push(self.command("作業フォルダーで自動的に決める", choose(ListMsg::Project(Membership::Auto)), false))
+            }
             Step::Delete => {
                 let warning = "この会話を完全に削除しますか？元に戻せません。";
                 let buttons = row![
@@ -632,6 +718,9 @@ impl App {
         };
         if acting.busy {
             panel = panel.push(text("送信中…").size(12).style(text::secondary));
+        }
+        if let Some(done) = acting.done {
+            panel = panel.push(text(done).size(12).style(text::success));
         }
         if let Some(notice) = &acting.notice {
             panel = panel.push(text(notice.as_str()).size(12).style(text::danger));
@@ -911,6 +1000,76 @@ mod tests {
         t.changed();
         t.read(vec![listed("a", "朝の相談", 200.0)]);
         assert!(t.app.list.acting.is_none());
+    }
+
+    #[test]
+    fn another_profiles_conversations_are_asked_for_by_name() {
+        let mut t = Bench::new();
+        let (id, params) = t.call("profiles.list");
+        assert_eq!(params, json!({}));
+        let profiles = json!([{"name": "default", "is_default": true}, {"name": "work", "is_default": false, "display_name": "仕事"}]);
+        t.answer(id, Reply::Value(json!({"profiles": profiles})));
+        t.drain();
+        let _ = t.app.select("a".into());
+        t.app.chat.composer = iced::widget::text_editor::Content::with_text("書きかけ");
+        t.drain();
+        t.send(ListMsg::Profile(Some("work".into())));
+        assert!(t.app.selected.is_none() && t.app.sessions.is_empty());
+        let (live, params) = t.call("session.list");
+        assert_eq!(params["profile"], "work");
+        t.answer(live, Reply::Sessions(vec![listed("w", "仕事の相談", 300.0)]));
+        let (stored, params) = t.call("session.list");
+        assert_eq!(params["profile"], "work");
+        t.answer(stored, Reply::Sessions(Vec::new()));
+        let _ = t.app.select("w".into());
+        let (_, params) = t.call("session.resume");
+        assert_eq!((params["session_id"].as_str(), params["profile"].as_str()), (Some("w"), Some("work")));
+        // Back: the default is not named, and what was half typed is where it was.
+        t.drain();
+        t.send(ListMsg::Profile(None));
+        let (_, params) = t.call("session.list");
+        assert!(params.get("profile").is_none());
+        let _ = t.app.select("a".into());
+        assert_eq!(t.app.chat.composer.text(), "書きかけ");
+    }
+
+    #[test]
+    fn a_conversation_is_moved_to_a_project() {
+        let mut t = Bench::new();
+        t.send(ListMsg::Open("a".into()));
+        t.send(ListMsg::Projects);
+        let (id, _) = t.call("projects.list");
+        let projects = json!([{"id": "p_1", "name": "確認用", "archived": false}, {"id": "p_2", "name": "昔の", "archived": true}]);
+        t.answer(id, Reply::Value(json!({"projects": projects})));
+        assert_eq!(t.app.list.acting.as_ref().unwrap().step, Step::Projects(Some(vec![("p_1".into(), "確認用".into())])));
+        t.send(ListMsg::Project(Membership::Assigned("p_1".into())));
+        let (id, params) = t.call("session.mutate");
+        assert_eq!(params["operation"], "sidebar");
+        assert_eq!(params["payload"], json!({"project_membership": {"state": "assigned", "project_id": "p_1"}}));
+        t.answer(id, Reply::Value(json!({"session_id": "a", "revision": 1})));
+        let acting = t.app.list.acting.as_ref().unwrap();
+        assert_eq!((acting.busy, acting.done), (false, Some("プロジェクトを変更しました")));
+    }
+
+    #[test]
+    fn an_unread_conversation_whose_turn_failed_says_so() {
+        let mut t = Bench::new();
+        t.drain();
+        t.changed();
+        let grown = SessionRow { messages: 2, ..listed("a", "朝の相談", 300.0) };
+        t.read(vec![grown.clone(), listed("b", "Build fix", 100.0)]);
+        assert_eq!(t.app.marks.badge(&grown), Some(marks::Badge::Unread));
+        let (id, params) = t.call("session.events.since");
+        assert_eq!(params, json!({"session_id": "a"}));
+        t.answer(id, Reply::Value(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": true, "events": []})));
+        let (id, params) = t.call("session.events.since");
+        assert_eq!((params["replay_epoch"].as_str(), params["last_sequence"].as_i64()), (Some("e"), Some(0)));
+        let failed = json!({"type": "message.complete", "session_id": "a", "seq": 8, "replay_epoch": "e", "payload": {"status": "error"}});
+        t.answer(id, Reply::Value(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": false, "events": [failed]})));
+        assert_eq!(t.app.marks.badge(&grown), Some(marks::Badge::Failed));
+        // Opened, it is read.
+        let _ = t.app.update(Msg::Select("a".into()));
+        assert_eq!(t.app.marks.badge(&grown), None);
     }
 
     #[test]

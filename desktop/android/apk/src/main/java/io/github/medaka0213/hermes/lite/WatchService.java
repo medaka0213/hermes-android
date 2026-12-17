@@ -123,6 +123,10 @@ public final class WatchService extends Service {
             return Notices.memory(WatchService.this);
         }
 
+        public String profile() {
+            return Notices.read(WatchService.this, "profile.json");
+        }
+
         public void remember(String memory) {
             Notices.during(WatchService.this, since, () -> Notices.remember(WatchService.this, memory));
         }

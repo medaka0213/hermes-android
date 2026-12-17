@@ -56,6 +56,24 @@ pub fn remove_file(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
+/// The profile chosen on one server and account, when it is not the server's default: its name,
+/// as [`chosen_profile`] reads it back. The app writes it and what receives notifications reads it.
+pub fn profile_choice(context: &str, name: &str) -> String {
+    json!({"context": context, "name": name}).to_string()
+}
+
+/// The profile [`profile_choice`] kept for this server and account, if one was.
+pub fn chosen_profile(data: &str, context: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(data).ok()?;
+    let name = value.get("name")?.as_str().filter(|n| !n.is_empty())?;
+    (value.get("context")?.as_str()? == context).then(|| name.to_string())
+}
+
+/// How a server and account are named where something is kept for them.
+pub fn account_context(origin: &str, user: &str) -> String {
+    format!("{origin}#user:{user}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

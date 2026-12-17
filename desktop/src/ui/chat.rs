@@ -132,6 +132,16 @@ impl Chat {
         self.parked.get(session)
     }
 
+    /// What was typed and left behind, by conversation, to carry over what forgets the rest.
+    pub(super) fn take_unsent(&mut self) -> (HashMap<String, String>, HashMap<String, String>) {
+        (std::mem::take(&mut self.drafts), std::mem::take(&mut self.notes))
+    }
+
+    pub(super) fn restore_unsent(&mut self, (drafts, notes): (HashMap<String, String>, HashMap<String, String>)) {
+        self.drafts = drafts;
+        self.notes = notes;
+    }
+
     /// The turn whose streamed reply waits for the stored rows, if one does.
     pub fn ended_turn(&self) -> Option<u64> {
         self.stream_done.then_some(self.turns)
@@ -193,6 +203,13 @@ impl App {
     fn detach(&mut self, live: &Live) {
         let params = json!({"session_id": live.session_id, "subscription_id": live.subscription_id});
         self.call("session.detach", params, Decode::Value, Call::Ignore);
+    }
+
+    /// Ends the subscriptions of the conversations left while a turn ran.
+    pub(super) fn detach_parked(&mut self) {
+        for live in std::mem::take(&mut self.chat.parked).into_values() {
+            self.detach(&live);
+        }
     }
 
     /// The selected conversation is being left: its draft is kept and its events end.

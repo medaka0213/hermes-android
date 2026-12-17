@@ -105,6 +105,17 @@ impl Host for Service {
         .flatten()
     }
 
+    fn profile_choice(&self) -> Option<String> {
+        self.with(|env, service| {
+            let result = env.call_method(service, jni_str!("profile"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            if result.is_null() {
+                return Ok(None);
+            }
+            env.cast_local::<JString>(result)?.try_to_string(env).map(Some)
+        })
+        .flatten()
+    }
+
     fn remember(&self, memory: &str) {
         self.with(|env, service| {
             let memory = env.new_string(memory)?;
