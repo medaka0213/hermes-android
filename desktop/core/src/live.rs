@@ -162,6 +162,8 @@ pub struct Live {
     /// The stream began before this attach: what came before it is not here.
     pub partial: bool,
     segment: Option<i64>,
+    /// The model response being received has given its reasoning.
+    reasoned: bool,
     /// The tool running now.
     pub tool: Option<String>,
     /// The turn's reasoning and tool calls so far.
@@ -186,6 +188,9 @@ fn queued(rows: &Value) -> Vec<Queued> {
         .map(|row| Queued { admission_id: text(row, "admission_id").into(), text: text(row, "text").into() })
         .collect()
 }
+
+/// Stands for the part of a streamed reply that was not received.
+const GAP: &str = "\n\n…\n\n";
 
 impl Live {
     /// From a `session.resume` or `session.create` result. `None` when it is not one.
@@ -224,15 +229,20 @@ impl Live {
     }
 
     /// Takes the turn in progress over from an earlier attach of the same conversation, which may
-    /// have streamed text a new snapshot does not carry.
+    /// have streamed text a new snapshot does not carry. When the server went on in between, what
+    /// was missed is marked: it comes with the stored reply.
     pub fn keep_turn(&mut self, earlier: Live) {
         if self.running && earlier.running && earlier.execution_generation == self.execution_generation {
+            let missed = earlier.replay_epoch != self.replay_epoch || earlier.last_sequence < self.last_sequence;
             self.stream = earlier.stream;
             self.segment = earlier.segment;
             self.tool = earlier.tool;
             self.work = earlier.work;
             self.status = earlier.status;
-            self.partial = earlier.partial;
+            self.partial = earlier.partial || missed;
+            if missed && !self.stream.is_empty() && !self.stream.ends_with(GAP) {
+                self.stream.push_str(GAP);
+            }
         }
         if self.title.is_none() {
             self.title = earlier.title;
@@ -265,6 +275,7 @@ impl Live {
         let payload = &event.payload;
         match event.kind.as_str() {
             "message.start" => {
+                self.reasoned = false;
                 self.running = true;
                 self.stream.clear();
                 self.partial = false;
@@ -315,15 +326,25 @@ impl Live {
                 Change::Updated
             }
             "reasoning.delta" => {
+                // Set apart from what an earlier response of the turn reasoned.
+                if !std::mem::replace(&mut self.reasoned, true) && !self.work.thinking.is_empty() {
+                    self.work.think("\n\n");
+                }
                 self.work.think(text(payload, "text"));
                 Change::Updated
             }
-            // The whole of it, where it did not stream.
-            "reasoning.available" if self.work.thinking.is_empty() => {
+            // The whole of it, where this response did not stream it.
+            "reasoning.available" if !self.reasoned => {
+                if !self.work.thinking.is_empty() {
+                    self.work.think("\n\n");
+                }
+                self.reasoned = true;
                 self.work.think(text(payload, "text"));
                 Change::Updated
             }
             "tool.start" => {
+                // What it reasons after this is another response.
+                self.reasoned = false;
                 let name = text(payload, "name");
                 let context = text(payload, "context");
                 self.tool = Some(if context.is_empty() { name.to_string() } else { format!("{name}: {context}") });
@@ -560,7 +581,10 @@ mod tests {
         let calls = &live.work.calls;
         assert_eq!((calls[0].output.as_str(), calls[0].failed, calls[1].failed), ("wrote", false, true));
         assert_eq!(live.work.changed_files(), vec!["a.rs"]);
-        live.apply(&event(12, "message.start", json!({})));
+        // The next response's reasoning is kept too, apart from the first's.
+        live.apply(&event(12, "reasoning.available", json!({"text": "次の考え"})));
+        assert_eq!(live.work.thinking, "考える\n\n次の考え");
+        live.apply(&event(13, "message.start", json!({})));
         assert!(live.work.is_empty());
     }
 
@@ -590,6 +614,13 @@ mod tests {
         let mut again = Live::from_snapshot(&snap).unwrap();
         again.keep_turn(live.clone());
         assert_eq!(again.stream, "half");
+        assert!(!again.partial);
+        // The server went on while not heard: what is missing is marked.
+        let mut moved = snap.clone();
+        moved["last_sequence"] = json!(12);
+        let mut after = Live::from_snapshot(&moved).unwrap();
+        after.keep_turn(live.clone());
+        assert_eq!((after.stream.as_str(), after.partial), ("half\n\n…\n\n", true));
         let mut later = Live::from_snapshot(&snapshot()).unwrap();
         later.keep_turn(live);
         assert_eq!(later.stream, "", "not running any more");
