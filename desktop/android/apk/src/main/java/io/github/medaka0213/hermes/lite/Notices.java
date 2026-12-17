@@ -16,6 +16,8 @@ import android.service.notification.StatusBarNotification;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
@@ -33,6 +35,8 @@ final class Notices {
 
     /** Files of the app's own storage. */
     private static final String WANTED = "notify", PRIVATE = "notify-private", VIEWING = "viewing", MEMORY = "watch.json";
+    /** How often reception was ended, and the lock the processes take around it. */
+    private static final String ENDED = "reception-ended", LOCK = "reception.lock";
 
     private Notices() {}
 
@@ -99,8 +103,47 @@ final class Notices {
         }
     }
 
+    /** How often reception has been ended: what was started before the last time writes nothing. */
+    static long ended(Context context) {
+        String count = read(context, ENDED);
+        try {
+            return count == null ? 0 : Long.parseLong(count);
+        } catch (NumberFormatException garbled) {
+            return 0;
+        }
+    }
+
+    /**
+     * Runs {@code work}, one that writes what reception keeps, unless reception has been ended
+     * since {@code since} ({@link #ended}). It cannot be ended while the work runs: the app and
+     * its receiving service are two processes.
+     */
+    static void during(Context context, long since, Runnable work) {
+        locked(context, () -> {
+            if (ended(context) == since) {
+                work.run();
+            }
+        });
+    }
+
+    private static synchronized void locked(Context context, Runnable work) {
+        File file = new File(context.getFilesDir(), LOCK);
+        try (RandomAccessFile held = new RandomAccessFile(file, "rw"); FileLock lock = held.getChannel().lock()) {
+            work.run();
+        } catch (IOException unlockable) {
+            // Without the lock nothing is written.
+        }
+    }
+
     /** Reception ended: what was seen is forgotten, and its notifications go. */
     static void forget(Context context) {
+        locked(context, () -> {
+            write(context, ENDED, Long.toString(ended(context) + 1));
+            clear(context);
+        });
+    }
+
+    private static void clear(Context context) {
         new File(context.getFilesDir(), MEMORY).delete();
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         for (StatusBarNotification shown : manager.getActiveNotifications()) {
