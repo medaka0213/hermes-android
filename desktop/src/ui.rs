@@ -217,7 +217,8 @@ enum Call {
     Create { visit: u64 },
     Submit { session: String, text: String, queued: bool },
     Steer { session: String, text: String },
-    Interrupt { session: String },
+    /// `turn`: the one it was asked to stop.
+    Interrupt { session: String, turn: u64 },
     /// An answer, with the composer's text it came from.
     Respond { session: String, prompt: String, typed: Option<String> },
     /// What the listed conversations are doing.
@@ -889,16 +890,22 @@ impl App {
             }
         }
         rows.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
-        // A conversation just made is not listed until its first prompt: while open, it stays on top.
-        if let Some(fresh) = self.list.fresh.clone() {
-            if rows.iter().any(|r| r.id == fresh) {
-                self.list.fresh = None;
-            } else if self.selected.as_deref() == Some(fresh.as_str()) {
-                if let Some(known) = self.sessions.iter().find(|s| s.id == fresh) {
-                    rows.insert(0, known.clone());
-                }
-            }
+        // A conversation just made is not listed until its first prompt: it stays on top while it
+        // is open, or while what was typed in it is not sent.
+        if self.list.fresh.as_ref().is_some_and(|fresh| rows.iter().any(|r| &r.id == fresh)) {
+            self.list.fresh = None;
         }
+        let unlisted: Vec<SessionRow> = self
+            .sessions
+            .iter()
+            .filter(|s| !rows.iter().any(|r| r.id == s.id))
+            .filter(|s| {
+                let open = self.list.fresh.as_deref() == Some(&s.id) && self.selected.as_deref() == Some(&s.id);
+                open || (s.messages == 0 && self.chat.has_draft(&s.id))
+            })
+            .cloned()
+            .collect();
+        rows.splice(0..0, unlisted);
         self.sessions = rows;
         self.drop_actions_of_the_gone();
         if let Some(thread) = &mut self.thread {
@@ -1203,7 +1210,7 @@ impl App {
             (Call::Create { visit }, reply) => return self.on_created(visit, reply),
             (Call::Submit { session, text, queued }, reply) => return self.on_submitted(session, text, queued, reply),
             (Call::Steer { session, text }, reply) => self.on_steered(&session, &text, reply),
-            (Call::Interrupt { session }, reply) => self.on_interrupted(&session, reply),
+            (Call::Interrupt { session, turn }, reply) => self.on_interrupted(&session, turn, reply),
             (Call::Respond { session, prompt, typed }, reply) => self.on_responded(&session, &prompt, typed, reply),
             // Replies for a conversation left since, or for rows replaced since, change nothing: not
             // what is shown, not the loading state, not the timing.
