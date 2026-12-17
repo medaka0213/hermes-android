@@ -1408,8 +1408,13 @@ impl App {
             // Replies for a conversation left since, or for rows replaced since, change nothing: not
             // what is shown, not the loading state, not the timing.
             (Call::Latest { visit, .. }, _) if visit != self.open_seq => {}
-            // Asked for before rows already shown: it holds less than they do.
-            (Call::Latest { read, .. }, _) if read < self.applied_read => {}
+            // Asked for before rows already shown: it holds less than they do. A read after a
+            // reset dropped here is asked for again by the earlier-messages control.
+            (Call::Latest { read, fetch, .. }, _) if read < self.applied_read => {
+                if fetch == Fetch::Reset {
+                    self.older_pending = false;
+                }
+            }
             (Call::Older { epoch, .. }, _) if epoch != self.thread_epoch => {}
             (Call::Latest { session, fetch, .. }, Reply::Transcript(page)) if page.session_id != session => {
                 return self.open_failed(fetch, "別の会話の履歴が届きました".into());
@@ -2588,6 +2593,24 @@ mod tests {
         let t = app.thread.as_ref().unwrap();
         assert!(!t.cursor_lost);
         assert_eq!(t.cursor.as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn a_reset_read_overtaken_by_a_newer_one_can_be_asked_again() {
+        let mut app = showing(1..=10, Some("older"));
+        let (handle, _sent) = Handle::detached();
+        app.gateway = Some(handle);
+        app.calls.insert(100, Call::Older { session: "s".into(), epoch: app.thread_epoch, skips: 0, carry: Work::default() });
+        let mut reset = page("s", Vec::new(), None);
+        reset.reset = true;
+        reply(&mut app, 100, Reply::Transcript(reset));
+        let id = *app.calls.keys().next().unwrap();
+        // A newer read of the newest page is applied first: the reset's page is then stale.
+        app.applied_read = app.reads + 1;
+        reply(&mut app, id, Reply::Transcript(page("s", rows(5..=10), Some("stale"))));
+        assert!(!app.older_pending);
+        let _ = app.update(Msg::LoadOlder);
+        assert!(app.calls.values().any(|c| matches!(c, Call::Latest { fetch: Fetch::Reset, .. })));
     }
 
     #[test]
