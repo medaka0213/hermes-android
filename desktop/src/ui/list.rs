@@ -56,6 +56,8 @@ pub(super) enum Mutation {
     Pin(bool),
     Archive,
     Delete,
+    /// A conversation of this one up to the row given.
+    Branch(i64),
 }
 
 impl Mutation {
@@ -65,18 +67,23 @@ impl Mutation {
             Self::Pin(pinned) => ("sidebar", json!({"pinned": pinned})),
             Self::Archive => ("archive", json!({"archived": true})),
             Self::Delete => ("delete", json!({})),
+            Self::Branch(row) => ("branch", json!({"through_message_id": row})),
         }
     }
 
     fn failed(&self, reason: &str) -> String {
         if reason == "session_busy" {
-            return "実行中の会話は削除できません。停止してから、もう一度試してください。".into();
+            return match self {
+                Self::Branch(_) => "実行中の会話は分岐できません。返信が終わってから、もう一度試してください。".into(),
+                _ => "実行中の会話は削除できません。停止してから、もう一度試してください。".into(),
+            };
         }
         let what = match self {
             Self::Rename(_) => "名前を変更できませんでした",
             Self::Pin(_) => "ピン留めを変更できませんでした",
             Self::Archive => "アーカイブできませんでした",
             Self::Delete => "削除できませんでした",
+            Self::Branch(_) => "分岐できませんでした",
         };
         format!("{what}（{reason}）")
     }
@@ -323,7 +330,7 @@ impl App {
         }
     }
 
-    fn mutate(&mut self, session: String, change: Mutation, revision: u64, generation: Option<u64>, again: bool) -> bool {
+    pub(super) fn mutate(&mut self, session: String, change: Mutation, revision: u64, generation: Option<u64>, again: bool) -> bool {
         let (operation, payload) = change.request();
         let request_id = self.chat.new_id();
         let mut params = json!({"session_id": session, "request_id": request_id, "expected_revision": revision,
@@ -337,7 +344,7 @@ impl App {
     pub(super) fn on_mutated(&mut self, session: String, change: Mutation, again: bool, reply: Reply) -> Task<Msg> {
         let reason = match reply {
             Reply::Stale { revision, generation } if !again => {
-                let generation = (change == Mutation::Delete).then_some(generation);
+                let generation = matches!(change, Mutation::Delete | Mutation::Branch(_)).then_some(generation);
                 if self.mutate(session.clone(), change.clone(), revision, generation, true) {
                     return Task::none();
                 }
@@ -345,10 +352,12 @@ impl App {
             }
             Reply::Stale { .. } => "ほかの画面で変更されました".to_string(),
             Reply::Failed(reason) => reason,
-            Reply::Value(_) => return self.applied(&session, change),
+            Reply::Value(result) => return self.applied(&session, change, &result),
             _ => "応答を読み取れませんでした".to_string(),
         };
-        if let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) {
+        if let Mutation::Branch(_) = change {
+            self.note(&session, change.failed(&reason));
+        } else if let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) {
             acting.busy = false;
             acting.notice = Some(change.failed(&reason));
         }
@@ -356,8 +365,21 @@ impl App {
     }
 
     /// The Gateway made the change: the list says so at once, and is read again.
-    fn applied(&mut self, session: &str, change: Mutation) -> Task<Msg> {
+    fn applied(&mut self, session: &str, change: Mutation, result: &Value) -> Task<Msg> {
         match change {
+            Mutation::Branch(_) => {
+                self.read_list();
+                let branch = result.get("branched_session_id").and_then(Value::as_str).filter(|id| !id.is_empty());
+                return match branch {
+                    // Opened only for whoever is still on the conversation it came from.
+                    Some(branch) if self.selected.as_deref() == Some(session) => self.select(branch.to_string()),
+                    Some(_) => Task::none(),
+                    None => {
+                        self.note(session, change.failed("分岐した会話が分かりません"));
+                        Task::none()
+                    }
+                };
+            }
             Mutation::Rename(title) => {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.title.clone_from(&title);

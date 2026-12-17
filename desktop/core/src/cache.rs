@@ -164,7 +164,7 @@ mod tests {
     fn thread(id: &str, text_bytes: usize) -> Thread {
         Thread {
             session_id: id.into(),
-            entries: vec![Entry { key: 1, role: Role::User, text: "x".repeat(text_bytes), work: None }],
+            entries: vec![Entry { key: 1, role: Role::User, text: "x".repeat(text_bytes), work: None, at: 0.0 }],
             loaded: true,
             ..Thread::default()
         }

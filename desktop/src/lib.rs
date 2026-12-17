@@ -4,6 +4,7 @@
 //! does not depend on the UI is in `hermes-core`.
 
 pub mod cli;
+mod clock;
 mod link;
 pub mod metrics;
 #[cfg(not(target_os = "android"))]

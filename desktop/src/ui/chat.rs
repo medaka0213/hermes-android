@@ -76,6 +76,16 @@ pub(super) struct Chat {
 }
 
 impl Chat {
+    /// Whether the composer is answering a question rather than holding a prompt.
+    pub(super) fn answering(&self) -> bool {
+        self.answering.is_some()
+    }
+
+    /// Whether a prompt is on its way.
+    pub(super) fn submitting(&self) -> bool {
+        self.sending.is_some()
+    }
+
     pub fn drop_finished_stream(&mut self) {
         if self.stream_done {
             self.stream_done = false;
@@ -408,13 +418,18 @@ impl App {
 
     /// Sends the composer's text as a turn: now, or (`queued`) after the running one.
     pub(super) fn submit(&mut self, queued: bool) {
+        if let Some(text) = self.chat.text() {
+            self.send_text(text, queued);
+        }
+    }
+
+    pub(super) fn send_text(&mut self, text: String, queued: bool) {
         let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting() && (queued || !l.running)) else { return };
         if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
             return;
         }
         let session = live.session_id.clone();
         let subscription = live.subscription_id.clone();
-        let Some(text) = self.chat.text() else { return };
         let mut params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text});
         if queued {
             params["queued"] = json!(true);
@@ -508,7 +523,7 @@ impl App {
                 if let Some(thread) = &mut self.thread {
                     self.chat.local_rows += 1;
                     let key = i64::MIN + self.chat.local_rows;
-                    thread.entries.push(Entry { key, role: Role::User, text, work: None });
+                    thread.entries.push(Entry { key, role: Role::User, text, work: None, at: clock::now() });
                 }
                 self.window.from_bottom = 0.0;
                 return operation::snap_to(scroller_id(), scrollable::RelativeOffset::START);
@@ -546,7 +561,7 @@ impl App {
     }
 
     /// Says `notice` under the conversation it is about: now, or when it is next chosen.
-    fn note(&mut self, session: &str, notice: String) {
+    pub(super) fn note(&mut self, session: &str, notice: String) {
         if self.selected.as_deref() == Some(session) {
             self.chat.notice = Some(notice);
         } else {
@@ -978,6 +993,8 @@ mod tests {
     use hermes_core::gateway::Command;
     use tokio::sync::mpsc::UnboundedReceiver;
 
+    use super::super::message::MessageOp;
+
     struct Bench {
         app: App,
         sent: UnboundedReceiver<Command>,
@@ -1126,7 +1143,7 @@ mod tests {
         t.event(3, "message.complete", json!({"status": "complete"}));
         let (id, _) = t.call("session.transcript");
         assert!(t.app.has_tail(), "shown until the rows are read");
-        let rows = vec![Entry { key: 7, role: Role::Assistant, text: "**途中**".into(), work: None }];
+        let rows = vec![Entry { key: 7, role: Role::Assistant, text: "**途中**".into(), work: None, at: 0.0 }];
         let page = Page { session_id: "s".into(), rows: 1, entries: rows, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(id, Reply::Transcript(Box::new(page)));
         assert_eq!(t.rows(), vec!["**途中**".to_string()]);
@@ -1146,7 +1163,7 @@ mod tests {
         t.event(4, "message.complete", json!({"status": "complete"}));
         let (id, _) = t.call("session.transcript");
         let work = t.app.chat.live.as_ref().unwrap().work.clone();
-        let rows = vec![Entry { key: 2, role: Role::Assistant, text: "done".into(), work: Some(work) }];
+        let rows = vec![Entry { key: 2, role: Role::Assistant, text: "done".into(), work: Some(work), at: 0.0 }];
         let page = Page { session_id: "s".into(), rows: 1, entries: rows, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(id, Reply::Transcript(Box::new(page)));
         assert!(!t.app.has_tail());
@@ -1219,6 +1236,32 @@ mod tests {
     }
 
     #[test]
+    fn a_message_is_edited_asked_again_or_branched_from() {
+        let mut t = Bench::new();
+        t.open();
+        let user = Entry { key: 1, role: Role::User, text: "q".into(), work: None, at: 0.0 };
+        let reply = Entry { key: 2, role: Role::Assistant, text: "a".into(), work: None, at: 0.0 };
+        t.app.thread.as_mut().unwrap().entries = vec![user, reply];
+        t.type_text("下書き");
+        let _ = t.app.update(Msg::Message(MessageOp::Edit, 1));
+        assert_eq!(t.typed(), "下書き\nq");
+        t.drain();
+        let _ = t.app.update(Msg::Message(MessageOp::Regenerate, 2));
+        let (id, params) = t.call("prompt.submit");
+        assert_eq!(params["text"], "q");
+        assert_eq!(t.typed(), "下書き\nq", "what is typed stays");
+        t.answer(id, receipt("terminal"));
+        t.drain();
+        let _ = t.app.update(Msg::Message(MessageOp::Branch, 2));
+        let (id, params) = t.call("session.mutate");
+        assert_eq!((params["operation"].as_str(), params["payload"]["through_message_id"].as_i64()), (Some("branch"), Some(2)));
+        let _ = t.app.update(Msg::Message(MessageOp::Branch, 2));
+        assert!(t.drain().is_empty(), "one branch at a time");
+        t.answer(id, Reply::Value(json!({"branched_session_id": "b"})));
+        assert_eq!(t.app.selected.as_deref(), Some("b"));
+    }
+
+    #[test]
     fn a_receipt_after_the_turns_end_does_not_start_it_again() {
         let mut t = Bench::new();
         t.open();
@@ -1259,14 +1302,14 @@ mod tests {
         let page = |entries: Vec<Entry>| {
             Reply::Transcript(Box::new(Page { session_id: "s".into(), rows: entries.len(), entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() }))
         };
-        let user = Entry { key: 1, role: Role::User, text: "q".into(), work: None };
+        let user = Entry { key: 1, role: Role::User, text: "q".into(), work: None, at: 0.0 };
         t.answer(early, page(vec![user.clone()]));
         assert!(t.app.has_tail(), "read before the end");
         t.answer(late, page(vec![user.clone()]));
         assert!(t.app.has_tail(), "the reply is not in it yet");
         let _ = t.app.read_latest("s", Fetch::Refresh);
         let (next, _) = t.call("session.transcript");
-        t.answer(next, page(vec![user, Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None }]));
+        t.answer(next, page(vec![user, Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None, at: 0.0 }]));
         assert!(!t.app.has_tail());
     }
 

@@ -30,10 +30,12 @@ use hermes_core::session::{SavedLogin, Vault};
 use hermes_core::transcript::{self, Entry, Role, SessionRow, Work};
 
 use crate::link::{self as gateway, Decode, Event, Handle, Markdown, Page, Reply};
+use crate::clock;
 use crate::metrics::{Open, Record, Recorder};
 
 mod chat;
 mod list;
+mod message;
 mod notices;
 mod reply;
 mod settings;
@@ -391,6 +393,8 @@ pub enum Msg {
     CopyText(String),
     /// Back to the newest message.
     JumpToLatest,
+    /// Something done with the message of this row.
+    Message(message::MessageOp, i64),
     Compose(iced::widget::text_editor::Action),
     /// The composer's main button: send, or steer the running turn.
     Submit,
@@ -1052,10 +1056,11 @@ impl App {
             Msg::LongPress(seq) => return self.long_press(seq),
             Msg::CopyEntry(key) => {
                 let entry = self.thread.as_ref().and_then(|t| t.entries.iter().find(|e| e.key == key));
-                if let (Some(copy), Some(entry)) = (self.opts.copy, entry.filter(|e| !e.text.is_empty())) {
-                    copy(entry.text.clone());
+                if let Some(text) = entry.filter(|e| !e.text.is_empty()).map(|e| e.text.clone()) {
+                    return self.update(Msg::CopyText(text));
                 }
             }
+            Msg::Message(op, key) => return self.on_message(op, key),
             Msg::UrlChanged(v) => self.url_input = v,
             Msg::UserChanged(v) => self.user_input = v,
             Msg::PasswordChanged(v) => self.password_input = v,
@@ -1550,7 +1555,7 @@ impl App {
                 .find(|e| e.role == Role::Assistant);
             match reply {
                 Some(reply) => reply.work.get_or_insert_with(Work::default).prepend(earlier),
-                None => entries.push(Entry { key: i64::MIN / 2 - thread.entries.len() as i64, role: Role::Assistant, text: String::new(), work: Some(earlier) }),
+                None => entries.push(Entry { key: i64::MIN / 2 - thread.entries.len() as i64, role: Role::Assistant, text: String::new(), work: Some(earlier), at: 0.0 }),
             }
         }
         entries.append(&mut thread.entries);
@@ -1893,6 +1898,10 @@ impl App {
             Role::Notice => text(entry.text.as_str()).size(13).style(text::secondary).into(),
             Role::Error => text(entry.text.as_str()).size(14).style(text::danger).into(),
         };
+        let body: Element<'a, Msg> = match self.message_actions(entry) {
+            Some(actions) => column![body, actions].spacing(2).into(),
+            None => body,
+        };
         let row = container(body).padding([8, 16]).width(Fill);
         if self.opts.touch && !entry.text.is_empty() {
             // A long press copies what was said: text in iced cannot be selected.
@@ -1981,7 +1990,7 @@ fn with_trailing(mut entries: Vec<Entry>, trailing: Work, mut carry: Work) -> Ve
     let trailing = carry;
     if !trailing.is_empty() {
         // Always last, so one key serves; it is never a stored row's (see `transcript::synthetic`).
-        entries.push(Entry { key: i64::MIN, role: Role::Assistant, text: String::new(), work: Some(trailing) });
+        entries.push(Entry { key: i64::MIN, role: Role::Assistant, text: String::new(), work: Some(trailing), at: 0.0 });
     }
     entries
 }
@@ -2009,7 +2018,8 @@ fn estimate(entry: &Entry, width: f32) -> f32 {
         })
         .sum();
     let work = if entry.work.is_some() { 30.0 } else { 0.0 };
-    16.0 + work + lines.max(1.0) * 22.0
+    let actions = if message::has_actions(entry) { 30.0 } else { 0.0 };
+    16.0 + work + actions + lines.max(1.0) * 22.0
 }
 
 /// Rows to build: `[first, end)`, plus the space above and below them.
@@ -2046,7 +2056,7 @@ mod tests {
     fn thread(n: usize) -> Thread {
         let mut t = Thread::default();
         for k in 0..n {
-            t.entries.push(Entry { key: k as i64, role: Role::User, text: "x".into(), work: None });
+            t.entries.push(Entry { key: k as i64, role: Role::User, text: "x".into(), work: None, at: 0.0 });
             t.heights.insert(k as i64, 100.0);
         }
         t
@@ -2075,7 +2085,7 @@ mod tests {
     }
 
     fn row(key: i64, role: Role) -> Entry {
-        Entry { key, role, text: format!("row {key}"), work: None }
+        Entry { key, role, text: format!("row {key}"), work: None, at: 0.0 }
     }
 
     fn rows(keys: std::ops::RangeInclusive<i64>) -> Vec<Entry> {
@@ -2576,8 +2586,8 @@ mod tests {
 
     #[test]
     fn unmeasured_rows_get_an_estimate_that_grows_with_text() {
-        let short = Entry { key: 1, role: Role::Assistant, text: "a".into(), work: None };
-        let long = Entry { key: 2, role: Role::Assistant, text: "あ".repeat(400), work: None };
+        let short = Entry { key: 1, role: Role::Assistant, text: "a".into(), work: None, at: 0.0 };
+        let long = Entry { key: 2, role: Role::Assistant, text: "あ".repeat(400), work: None, at: 0.0 };
         assert!(estimate(&long, 800.0) > estimate(&short, 800.0) * 3.0);
     }
 
