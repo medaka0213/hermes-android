@@ -151,6 +151,8 @@ pub(super) struct List {
     activities: HashMap<String, Activity>,
     /// The list changed while it was being read: it is read once more.
     pub stale: bool,
+    /// List reads sent, counted.
+    pub requested: u64,
     /// Made here and not listed yet: the Gateway lists a conversation after its first prompt.
     pub fresh: Option<String>,
     acting: Option<Acting>,
@@ -1042,6 +1044,31 @@ mod tests {
         assert!(params.get("profile").is_none());
         let _ = t.app.select("a".into());
         assert_eq!(t.app.chat.composer.text(), "書きかけ");
+    }
+
+    #[test]
+    fn a_profile_left_keeps_its_drafts_and_ends_its_subscriptions() {
+        let mut t = Bench::new();
+        t.drain();
+        // A conversation not listed yet, with something typed, and one still being subscribed to.
+        t.app.sessions.insert(0, SessionRow { id: "new".into(), ..SessionRow::default() });
+        let _ = t.app.select("new".into());
+        t.app.chat.composer = iced::widget::text_editor::Content::with_text("書きかけ");
+        let (attach, _) = t.call("session.resume");
+        t.send(ListMsg::Profile(Some("work".into())));
+        t.drain();
+        let snapshot = json!({"session_id": "new", "subscription_id": "sub", "replay_epoch": "e", "last_sequence": 0,
+                              "execution_generation": 1, "running": false, "pending": [], "prompts": []});
+        t.answer(attach, Reply::Value(snapshot));
+        let (_, params) = t.call("session.detach");
+        assert_eq!((params["session_id"].as_str(), params.get("profile")), (Some("new"), None), "where it began");
+        // Back: it is still there, with what was typed.
+        t.send(ListMsg::Profile(None));
+        assert!(t.app.sessions.iter().any(|s| s.id == "new"));
+        t.app.calls.clear();
+        t.app.read_list();
+        t.read(vec![listed("a", "朝の相談", 200.0)]);
+        assert!(t.app.sessions.iter().any(|s| s.id == "new"));
     }
 
     #[test]

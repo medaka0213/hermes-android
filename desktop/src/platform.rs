@@ -200,7 +200,9 @@ pub fn show_image(bytes: Vec<u8>, name: String) {
     }
     // Only what a file name can hold: the viewer is chosen by its extension.
     let name: String = name.chars().filter(|c| c.is_alphanumeric() || "._-".contains(*c)).collect();
-    let path = dir.join(name.trim_start_matches('.'));
+    // One file for each opening: it is not written over, and a viewer may still hold the last.
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let path = dir.join(format!("{at}-{}", name.trim_start_matches('.')));
     if write_private(&path, &bytes).is_ok() {
         open_url(path.to_string_lossy().into_owned());
     }
