@@ -64,6 +64,9 @@ enum Panel {
     Checkpoint { reference: String, label: String, diff: Option<String> },
 }
 
+/// Said where a command's answer did not come.
+const UNCONFIRMED_COMMAND: &str = "結果を確認できませんでした。会話を確かめてください";
+
 /// A call made for a command or a completion.
 #[derive(Debug, Clone)]
 pub(super) enum Asked {
@@ -279,6 +282,23 @@ impl App {
         }
     }
 
+    /// The connection is gone, and with it the answers of what may have run: each conversation
+    /// says so. Nothing is asked again by itself.
+    pub(super) fn commands_disconnected(&mut self) {
+        let lost: Vec<String> = self
+            .calls
+            .values()
+            .filter_map(|call| match call {
+                Call::Command(Asked::Slash { session, .. } | Asked::Dispatch { session, .. } | Asked::Restore { session }) => Some(session.clone()),
+                Call::Mutate { session, change: list::Mutation::Compress | list::Mutation::Branch(_), .. } => Some(session.clone()),
+                _ => None,
+            })
+            .collect();
+        for session in lost {
+            self.note(&session, UNCONFIRMED_COMMAND.into());
+        }
+    }
+
     pub(super) fn on_command(&mut self, asked: Asked, reply: Reply) -> Task<Msg> {
         let session = match &asked {
             Asked::Complete { session, .. }
@@ -346,7 +366,7 @@ impl App {
                 return self.command_said(session, command, followed, &result);
             }
             (_, Reply::Failed(reason)) if reason == UNANSWERED => {
-                self.note(&session, "結果を確認できませんでした。会話を確かめてください".into());
+                self.note(&session, UNCONFIRMED_COMMAND.into());
                 if current {
                     self.read_latest(&session, Fetch::Refresh);
                 }
