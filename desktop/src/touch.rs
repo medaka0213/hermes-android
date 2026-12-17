@@ -179,9 +179,10 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
     }
 }
 
-/// `content` (Markdown), which also gets a finger landing and lifting on it as a mouse button
-/// going down and up, so a tap on a link follows it. Only the messages of that come out: the
-/// touch itself is not taken, and still scrolls what is around it.
+/// `content` (Markdown, or a text editor), which also gets a finger landing on it and lifting as
+/// a mouse button going down and up, so a tap on a link follows it and a tap on an editor
+/// focuses it. Only the messages of that come out: the touch itself is not taken, and still
+/// scrolls what is around it.
 pub fn tap_as_click<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Renderer + 'a>(
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
 ) -> Element<'a, Message, Theme, Renderer> {
@@ -255,6 +256,11 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
     ) {
         self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
         let Some(click) = click_of(event) else { return };
+        // A press elsewhere would take the focus from a field, and hide the keyboard under it;
+        // a release is passed wherever it is, to end what a press began.
+        if matches!(click, Event::Mouse(mouse::Event::ButtonPressed(_))) && !cursor.is_over(layout.bounds()) {
+            return;
+        }
         let mut messages = Vec::new();
         let mut local = Shell::new(&mut messages);
         self.content.as_widget_mut().update(&mut tree.children[0], &click, layout, cursor, renderer, clipboard, &mut local, viewport);

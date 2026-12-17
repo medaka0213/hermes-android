@@ -24,12 +24,15 @@ use iced::{Element, Fill, Font, Length, Padding, Point, Size, Subscription, Task
 use serde_json::json;
 
 use hermes_core::cache::{HistoryCache, Thread};
+use hermes_core::live::Change;
 use hermes_core::net::{self, Auth, Cookies, Endpoint};
 use hermes_core::session::{SavedLogin, Vault};
 use hermes_core::transcript::{self, Entry, Role, SessionRow, Work};
 
 use crate::link::{self as gateway, Decode, Event, Handle, Markdown, Page, Reply};
 use crate::metrics::{Open, Record, Recorder};
+
+mod chat;
 
 type MarkdownCache = hermes_core::cache::MarkdownCache<Markdown>;
 
@@ -197,12 +200,23 @@ enum Fetch {
 
 /// Why a call was made, so its reply lands in the right place.
 enum Call {
-    Sessions,
+    /// The running conversations; the saved ones are asked for next.
+    LiveSessions,
+    /// The saved conversations, to go after these running ones.
+    Sessions(Vec<SessionRow>),
     /// The newest page of `session` for the selection numbered `visit`; `carry` is work from newer
     /// tool-only pages already read.
     Latest { session: String, visit: u64, skips: u32, carry: Work, fetch: Fetch },
     /// An older page for the rows shown as of `epoch`.
     Older { session: String, epoch: u64, skips: u32, carry: Work },
+    /// `session.resume` for the selection numbered `visit`.
+    Attach { session: String, visit: u64 },
+    Create { visit: u64 },
+    Submit { session: String, text: String, queued: bool },
+    Steer { session: String, text: String },
+    Interrupt { session: String },
+    /// Nothing to do with the reply.
+    Ignore,
 }
 
 struct BenchRun {
@@ -284,6 +298,10 @@ pub struct App {
     /// The list's viewport and content sizes when it last reported, to tell a move by the reader
     /// from one that only follows a new size.
     list_sizes: Option<(Size, Size)>,
+    /// The attached conversation and the composer.
+    chat: chat::Chat,
+    /// Reconnects tried since the last connection, which sets how long the next one waits.
+    retries: u32,
 }
 
 /// Where the list's scroller is, and the sizes that bound it.
@@ -331,6 +349,17 @@ pub enum Msg {
     ToggleWork(i64),
     Frame,
     OpenLink(String),
+    Compose(iced::widget::text_editor::Action),
+    /// The composer's main button: send, or steer the running turn.
+    Submit,
+    /// Sends what is in the composer as the next turn.
+    Queue,
+    Stop,
+    NewChat,
+    StreamMeasured(Size),
+    AutoReconnect(u64),
+    /// Whether the keyboard is composing text.
+    Composing(bool),
     BenchNext,
     BenchTimeout(u64),
 }
@@ -360,6 +389,10 @@ fn platform_event(event: iced::Event, status: iced::event::Status, window: windo
             Some(Msg::Back)
         }
         iced::Event::Touch(event) => Some(Msg::Touch(event)),
+        iced::Event::InputMethod(event) => Some(Msg::Composing(matches!(
+            event,
+            iced::advanced::input_method::Event::Preedit(text, _) if !text.is_empty()
+        ))),
         _ => None,
     }
 }
@@ -412,6 +445,8 @@ impl App {
             insets_until: None,
             list_offset: 0.0,
             list_sizes: None,
+            chat: chat::Chat::default(),
+            retries: 0,
             opts,
         };
         app.watch_insets();
@@ -530,6 +565,7 @@ impl App {
     }
 
     fn forget_conversations(&mut self) {
+        self.chat = chat::Chat::default();
         self.pane = Pane::List;
         self.sessions.clear();
         self.list_error = None;
@@ -780,12 +816,35 @@ impl App {
 
     fn read_list(&mut self) {
         // One list read at a time: a click while one is on its way adds nothing.
-        if self.calls.values().any(|c| matches!(c, Call::Sessions)) {
+        if self.calls.values().any(|c| matches!(c, Call::LiveSessions | Call::Sessions(_))) {
             return;
         }
         self.list_error = None;
-        // `scope` defaults to the conversations running now; the saved ones are what a reader opens.
-        self.call("session.list", json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::Sessions);
+        // Running conversations are not among the saved ones until they end: both are read.
+        self.call("session.list", json!({"scope": "live", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::LiveSessions);
+    }
+
+    /// The running and the saved conversations as one list, the most recently active first.
+    fn show_list(&mut self, running: Vec<SessionRow>, saved: Vec<SessionRow>) {
+        let mut rows = running;
+        for row in saved {
+            if !rows.iter().any(|r| r.id == row.id) {
+                rows.push(row);
+            }
+        }
+        rows.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+        // A conversation just made is not listed until its first prompt: it stays on top.
+        if let Some(open) = self.selected.as_deref().filter(|id| !rows.iter().any(|r| r.id == *id)) {
+            if let Some(known) = self.sessions.iter().find(|s| s.id == open) {
+                rows.insert(0, known.clone());
+            }
+        }
+        self.sessions = rows;
+        if let Some(thread) = &mut self.thread {
+            if let Some(row) = self.sessions.iter().find(|s| s.id == thread.session_id && !s.title.is_empty()) {
+                thread.title = row.title.clone();
+            }
+        }
     }
 
     /// Reads the newest page of `session` for the current selection.
@@ -887,14 +946,19 @@ impl App {
                 }
                 self.connect_account(endpoint, user.clone(), Auth::Password { user, password });
             }
-            Msg::Reconnect => {
-                if self.opts.token_file.is_some() {
-                    self.connect_with_token();
-                } else if !self.resume_login() {
-                    self.connection = None;
-                    self.phase = Phase::SignIn(None);
+            Msg::Reconnect => return self.reconnect(),
+            Msg::AutoReconnect(generation) => {
+                if generation == self.generation && matches!(self.phase, Phase::Offline(_)) {
+                    return self.reconnect();
                 }
             }
+            Msg::Compose(action) => self.chat.composer.perform(action),
+            Msg::Composing(composing) => self.chat.composing = composing,
+            Msg::Submit => self.submit_primary(),
+            Msg::Queue => self.submit(true),
+            Msg::Stop => self.stop_turn(),
+            Msg::NewChat => return self.new_chat(),
+            Msg::StreamMeasured(size) => return self.stream_measured(size.height),
             Msg::SignOut => return self.sign_out(),
             Msg::SignedOut(result) => {
                 if let (Err(reason), Phase::SignIn(None)) = (result, &self.phase) {
@@ -976,6 +1040,7 @@ impl App {
                     self.keep_login(login);
                 }
                 self.typed_password = false;
+                self.retries = 0;
                 self.gateway = Some(handle);
                 self.phase = Phase::Online;
                 self.read_list();
@@ -988,14 +1053,17 @@ impl App {
                         self.open_error = None;
                     }
                     self.read_latest(&id, if loaded { Fetch::Refresh } else { Fetch::Open });
+                    self.attach(&id);
                 }
             }
+            Event::Notify(event) => return self.on_notify(&event),
             Event::Disconnected { reason, sign_in } => {
                 self.recorder.note(&format!("disconnected reason={reason}"));
                 self.gateway = None;
                 self.calls.clear();
                 self.opening = false;
                 self.older_pending = false;
+                self.chat_disconnected();
                 if sign_in && self.account.is_some() {
                     // A refused password leaves the saved session of another sign-in alone.
                     if !self.typed_password {
@@ -1008,6 +1076,7 @@ impl App {
                     self.phase = Phase::SignIn(Some(reason));
                 } else {
                     self.phase = Phase::Offline(reason);
+                    return Task::batch([self.bench_fail(), self.retry_later()]);
                 }
                 return self.bench_fail();
             }
@@ -1021,9 +1090,13 @@ impl App {
 
     fn on_reply(&mut self, purpose: Call, reply: Reply, received: Instant, decoded: Instant) -> Task<Msg> {
         match (purpose, reply) {
-            (Call::Sessions, Reply::Sessions(rows)) => {
+            (Call::LiveSessions, Reply::Sessions(rows)) => {
+                let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true});
+                self.call("session.list", params, Decode::Sessions, Call::Sessions(rows));
+            }
+            (Call::Sessions(running), Reply::Sessions(rows)) => {
                 let first = self.sessions.is_empty();
-                self.sessions = rows;
+                self.show_list(running, rows);
                 if first && !self.startup_reported {
                     self.list_pending_draw = true;
                 }
@@ -1032,7 +1105,12 @@ impl App {
                     return Task::perform(tokio::time::sleep(Duration::from_millis(500)), |_| Msg::BenchNext);
                 }
             }
-            (Call::Sessions, Reply::Failed(reason)) => self.list_error = Some(reason),
+            (Call::LiveSessions | Call::Sessions(_), Reply::Failed(reason)) => self.list_error = Some(reason),
+            (Call::Attach { session, visit }, reply) => return self.on_attached(session, visit, reply),
+            (Call::Create { visit }, reply) => return self.on_created(visit, reply),
+            (Call::Submit { session, text, queued }, reply) => return self.on_submitted(session, text, queued, reply),
+            (Call::Steer { session, text }, reply) => self.on_steered(&session, &text, reply),
+            (Call::Interrupt { session }, reply) => self.on_interrupted(&session, reply),
             // Replies for a conversation left since, or for rows replaced since, change nothing: not
             // what is shown, not the loading state, not the timing.
             (Call::Latest { visit, .. }, _) if visit != self.open_seq => {}
@@ -1057,6 +1135,10 @@ impl App {
                 }
                 let Page { entries, trailing, next_cursor, markdown, .. } = *page;
                 let entries = with_trailing(entries, trailing, carry);
+                // The stored rows carry the finished reply now.
+                if fetch != Fetch::Open {
+                    self.chat.drop_finished_stream();
+                }
                 if fetch == Fetch::Refresh && self.thread.as_ref().is_some_and(|t| t.entries.last() == entries.last()) {
                     return Task::none();
                 }
@@ -1118,6 +1200,7 @@ impl App {
             // Back in front of a narrow window, its scroller is a new one: put it where it was.
             return self.restore(returning.then_some(Scroller::Thread));
         }
+        self.leave_conversation();
         if let Some(previous) = self.thread.take() {
             self.history.put(previous);
         }
@@ -1153,6 +1236,7 @@ impl App {
                 self.open_error = Some("Gateway に接続していません".into());
             }
         }
+        self.enter_conversation(&id);
         let mut tasks = vec![snap];
         if let Some(bench) = &mut self.bench {
             bench.seq += 1;
@@ -1500,14 +1584,19 @@ impl App {
         if let Some(error) = &self.save_error {
             top = top.push(text(error.as_str()).size(11).style(text::danger));
         }
+        if self.gateway.is_some() {
+            top = top.push(self.action(text("＋ 新しい会話").size(13), Msg::NewChat, [5, 10]));
+        }
         let mut list = Column::new().spacing(2);
         let padding = self.target([6, 10], [12, 12]);
         for session in &self.sessions {
             let selected = self.selected.as_deref() == Some(session.id.as_str());
             let title = if session.title.is_empty() { session.preview.as_str() } else { session.title.as_str() };
+            let title = if title.is_empty() { "新しい会話" } else { title };
+            let detail = if session.running { format!("実行中 · {} 件", session.messages) } else { format!("{} 件", session.messages) };
             let label = column![
                 text(transcript::truncate(title, 120)).size(14),
-                text(format!("{} 件", session.messages)).size(11).style(text::secondary),
+                text(detail).size(11).style(text::secondary),
             ]
             .spacing(2);
             list = list.push(self.tappable(label, Msg::Select(session.id.clone()), selected, Fill, padding));
@@ -1547,7 +1636,7 @@ impl App {
         let Some(thread) = &self.thread else {
             return container(text("左の一覧から会話を選んでください").style(text::secondary)).center(Fill).into();
         };
-        let name = if thread.title.is_empty() { thread.session_id.as_str() } else { thread.title.as_str() };
+        let name = if thread.title.is_empty() { chat::UNTITLED } else { thread.title.as_str() };
         let title = text(transcript::truncate(name, 160)).size(16);
         // A narrow window shows one pane: the way back to the list is on screen too.
         let header: Element<'_, Msg> = if self.narrow() {
@@ -1562,14 +1651,14 @@ impl App {
             title.into()
         };
         let header = container(header).padding(if self.narrow() { [2, 4] } else { [10, 16] }).width(Fill);
-        column![header, self.thread_body(thread)].width(Fill).into()
+        column![header, self.thread_body(thread), self.composer_view()].width(Fill).into()
     }
 
     fn thread_body<'a>(&'a self, thread: &'a Thread) -> Element<'a, Msg> {
         if let Some(error) = &self.open_error {
             return container(text(error.as_str()).style(text::danger)).center(Fill).into();
         }
-        if thread.entries.is_empty() {
+        if thread.entries.is_empty() && !self.has_tail() {
             // Only tool traces so far: what was said is further back, behind the cursor.
             let body: Element<'_, Msg> = if self.opening || self.older_pending {
                 text("読み込み中…").style(text::secondary).into()
@@ -1585,11 +1674,15 @@ impl App {
                 .align_x(iced::Alignment::Center)
                 .into()
             } else {
-                text("表示できるメッセージがありません").style(text::secondary).into()
+                let fresh = self.chat.live.is_some() && thread.entries.is_empty();
+                let note = if fresh { "最初のメッセージを送ってください" } else { "表示できるメッセージがありません" };
+                text(note).style(text::secondary).into()
             };
             return container(body).center(Fill).into();
         }
-        let (first, end, above, below) = visible_range(thread, &self.window);
+        // The streamed reply and the queued prompts are below the rows.
+        let window = ViewWindow { from_bottom: (self.window.from_bottom - self.tail_height()).max(0.0), ..self.window };
+        let (first, end, above, below) = visible_range(thread, &window);
         let mut items = Column::new().width(Fill);
         if thread.has_older() {
             let label = text(if self.older_pending { "読み込み中…" } else { "以前のメッセージを表示" }).size(13);
@@ -1611,6 +1704,9 @@ impl App {
             );
         }
         items = items.push(space::vertical().height(below));
+        if let Some(tail) = self.tail_view() {
+            items = items.push(tail);
+        }
         scrollable(items).id(scroller_id()).anchor_bottom().on_scroll(Msg::Scrolled).height(Fill).width(Fill).into()
     }
 
@@ -1628,17 +1724,7 @@ impl App {
                 }
                 if !entry.text.is_empty() {
                     let content: Element<'a, Msg> = match self.md.get(session, entry.key) {
-                        Some(items) => {
-                            let settings = markdown::Settings::with_text_size(15, &self.theme());
-                            if self.opts.touch {
-                                // A link is followed on a tap only: not by a drag that starts on it.
-                                let md = markdown::view_with(items, settings, &crate::touch::Viewer)
-                                    .map(|url| Msg::Tap(Box::new(Msg::OpenLink(url))));
-                                crate::touch::tap_as_click(md)
-                            } else {
-                                markdown::view(items, settings).map(Msg::OpenLink)
-                            }
-                        }
+                        Some(items) => self.markdown_view(items),
                         None => text(entry.text.as_str()).size(15).into(),
                     };
                     parts = parts.push(content);
@@ -1654,6 +1740,19 @@ impl App {
             crate::touch::on_hold(row, Msg::Hold(Box::new(Msg::CopyEntry(entry.key))))
         } else {
             row.into()
+        }
+    }
+
+    /// A reply body, with links that open in the browser.
+    fn markdown_view<'a>(&'a self, items: &'a [markdown::Item]) -> Element<'a, Msg> {
+        let settings = markdown::Settings::with_text_size(15, &self.theme());
+        if self.opts.touch {
+            // A link is followed on a tap only: not by a drag that starts on it.
+            let md = markdown::view_with(items, settings, &crate::touch::Viewer)
+                .map(|url| Msg::Tap(Box::new(Msg::OpenLink(url))));
+            crate::touch::tap_as_click(md)
+        } else {
+            markdown::view(items, settings).map(Msg::OpenLink)
         }
     }
 
@@ -2010,7 +2109,7 @@ mod tests {
         let mut app = showing(1..=3, None);
         let ep = || Endpoint::parse("http://127.0.0.1:9321").unwrap();
         let token = || Auth::Token("t".into());
-        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 3 });
+        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 3, running: false, last_active: 0.0 });
         app.connect(ep(), token(), "a".into());
         assert!(app.thread.is_none() && app.sessions.is_empty());
         app.thread = Some(Thread { session_id: "s".into(), loaded: true, ..Thread::default() });
@@ -2121,7 +2220,7 @@ mod tests {
     #[test]
     fn signing_out_ends_the_session_and_forgetting_removes_the_account() {
         let (mut app, vault) = started_with(&saved_login(), Options::default());
-        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 1 });
+        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 1, running: false, last_active: 0.0 });
         let _ = app.update(Msg::SignOut);
         assert_eq!(app.phase, Phase::SignIn(None));
         assert!(app.sessions.is_empty() && app.connection.is_none() && app.account.is_none());
@@ -2224,8 +2323,11 @@ mod tests {
         assert_eq!(app.calls.len(), 1, "one list read at a time");
         assert!(app.list_error.is_none());
         let id = *app.calls.keys().next().unwrap();
-        reply(&mut app, id, Reply::Sessions(vec![SessionRow { id: "s".into(), title: "t".into(), preview: String::new(), messages: 1 }]));
-        assert_eq!(app.sessions.len(), 1);
+        reply(&mut app, id, Reply::Sessions(vec![list_row("s", 1.0)]));
+        // The saved ones are asked for after the running ones, and merged.
+        let id = *app.calls.keys().next().unwrap();
+        reply(&mut app, id, Reply::Sessions(vec![list_row("s", 1.0), list_row("t", 2.0)]));
+        assert_eq!(app.sessions.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["t", "s"], "newest first, once each");
     }
 
     #[test]
@@ -2240,10 +2342,16 @@ mod tests {
         assert!(app.open_error.is_some() && !app.opening);
         let _ = app.select("s".into());
         assert!(app.open_error.is_none() && app.opening);
-        assert!(matches!(app.calls.values().next(), Some(Call::Latest { fetch: Fetch::Open, .. })));
+        assert!(app.calls.values().any(|c| matches!(c, Call::Latest { fetch: Fetch::Open, .. })));
+        assert!(app.calls.values().any(|c| matches!(c, Call::Attach { .. })), "and it is subscribed to");
         // While that read is on its way, choosing it again sends nothing more.
+        let calls = app.calls.len();
         let _ = app.select("s".into());
-        assert_eq!(app.calls.len(), 1);
+        assert_eq!(app.calls.len(), calls);
+    }
+
+    fn list_row(id: &str, last_active: f64) -> SessionRow {
+        SessionRow { id: id.into(), title: "t".into(), preview: String::new(), messages: 1, running: false, last_active }
     }
 
     /// The one call waiting for a reply, with the tool-only pages it may still pass over.
