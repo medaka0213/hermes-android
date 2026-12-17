@@ -393,6 +393,8 @@ pub struct App {
     reading: bool,
     /// Images being read from the Gateway, by path.
     fetching: std::collections::HashSet<String>,
+    /// Counts what images are asked for: the conversations of one account and profile.
+    image_epoch: u64,
     /// A reading is on its way.
     reading_due: bool,
     /// What the reader was last told.
@@ -463,7 +465,7 @@ pub enum Msg {
     Reading(bool),
     /// An image a reply names is wanted, and has been read from the Gateway.
     OpenImage(String),
-    Image { path: String, result: Result<Vec<u8>, String> },
+    Image { path: String, result: Result<Vec<u8>, String>, epoch: u64 },
     /// Time to read the screen again, and what was read.
     Describe,
     Described(Vec<access::Node>),
@@ -606,6 +608,7 @@ impl App {
             marks: marks::Marks::load(opts.settings.as_ref().map(|p| p.with_file_name("seen.json"))),
             reading: false,
             fetching: Default::default(),
+            image_epoch: 0,
             reading_due: false,
             read: Vec::new(),
             reads: 0,
@@ -756,6 +759,8 @@ impl App {
     }
 
     fn forget_conversations(&mut self) {
+        self.image_epoch += 1;
+        self.fetching.clear();
         self.chat = chat::Chat::default();
         self.commands = command::Commands::default();
         self.clip = clipboard::Clip::default();
@@ -1136,9 +1141,9 @@ impl App {
         if !self.fetching.insert(path.clone()) {
             return Task::none();
         }
-        let asked = path.clone();
+        let (asked, epoch) = (path.clone(), self.image_epoch);
         let fetch = async move { net::media(&endpoint, &auth, &asked).await };
-        Task::perform(fetch, move |result| Msg::Image { path: path.clone(), result })
+        Task::perform(fetch, move |result| Msg::Image { path: path.clone(), result, epoch })
     }
 
     /// Where and as whom to read from the Gateway over HTTP.
@@ -1326,7 +1331,9 @@ impl App {
             }
             Msg::Clip(msg) => self.clip_update(msg),
             Msg::OpenImage(path) => return self.open_image(path),
-            Msg::Image { path, result } => {
+            // One asked for by an account or profile since left is for nobody.
+            Msg::Image { epoch, .. } if epoch != self.image_epoch => {}
+            Msg::Image { path, result, .. } => {
                 self.fetching.remove(&path);
                 match result {
                     Ok(bytes) => {
@@ -2819,6 +2826,17 @@ mod tests {
         assert!(!app.older_pending);
         let _ = app.update(Msg::LoadOlder);
         assert!(app.calls.values().any(|c| matches!(c, Call::Latest { fetch: Fetch::Reset, .. })));
+    }
+
+    #[test]
+    fn an_image_asked_for_by_an_account_since_left_is_dropped() {
+        let (mut app, _) = App::new(Options::default(), Instant::now());
+        let asked = app.image_epoch;
+        app.forget_conversations();
+        let _ = app.update(Msg::Image { path: "/a.png".into(), result: Err("x".into()), epoch: asked });
+        assert_eq!(app.chat.notice, None);
+        let _ = app.update(Msg::Image { path: "/a.png".into(), result: Err("x".into()), epoch: app.image_epoch });
+        assert_eq!(app.chat.notice.as_deref(), Some("x"));
     }
 
     #[test]
