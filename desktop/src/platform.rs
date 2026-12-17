@@ -169,6 +169,26 @@ fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
+/// Whether the Linux desktop asks for dark: from the settings portal (GNOME, KDE and others), else
+/// GNOME's own setting. The windowing library does not say without a further dependency.
+#[cfg(target_os = "linux")]
+pub fn dark_desktop() -> bool {
+    let said = |program: &str, arguments: &[&str]| {
+        let output = Command::new(program).args(arguments).output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let portal = [
+        "call", "--session", "--timeout", "2", "--dest", "org.freedesktop.portal.Desktop", "--object-path",
+        "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance",
+        "color-scheme",
+    ];
+    match said("gdbus", &portal) {
+        // 1 is "prefer dark"; 0 none and 2 light.
+        Some(reply) => reply.contains("uint32 1"),
+        None => said("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"]).is_some_and(|v| v.contains("prefer-dark")),
+    }
+}
+
 /// Opens a web address in the user's browser. The address goes as one argument, never through
 /// a shell.
 pub fn open_url(url: String) {

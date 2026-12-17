@@ -101,6 +101,9 @@ struct Known {
     stamps: VecDeque<String>,
     /// The question the alert shown now is for.
     asking: Option<String>,
+    /// The running turn's failure was told by its `error`: its completion does not tell it again,
+    /// also when that is read after a reconnect.
+    failing: bool,
     /// Where a replay that failed was asked from: asked again from there, however far the
     /// subscription has gone since.
     behind: Option<(String, i64)>,
@@ -126,7 +129,7 @@ impl Memory {
             .iter()
             .map(|(id, k)| {
                 let known = json!({"epoch": k.epoch, "seq": k.seq, "messages": k.messages, "active": k.active,
-                                   "stamps": k.stamps, "asking": k.asking, "behind": k.behind});
+                                   "stamps": k.stamps, "asking": k.asking, "behind": k.behind, "failing": k.failing});
                 (id.clone(), known)
             })
             .collect();
@@ -151,6 +154,7 @@ impl Memory {
                     active: k.get("active").and_then(Value::as_f64).unwrap_or(0.0),
                     stamps: k.get("stamps").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
                     asking: k.get("asking").and_then(Value::as_str).map(str::to_string),
+                    failing: k.get("failing").and_then(Value::as_bool).unwrap_or(false),
                     behind: k.get("behind").and_then(|b| Some((b.get(0)?.as_str()?.to_string(), b.get(1)?.as_i64()?))),
                 };
                 (id.clone(), known)
@@ -446,6 +450,12 @@ impl Watcher {
             let frames = result.get("events").and_then(Value::as_array).into_iter().flatten();
             let mut missed: Vec<GatewayEvent> =
                 frames.filter_map(GatewayEvent::from_params).filter(|e| e.seq.is_some_and(|s| s > after)).collect();
+            // A turn begun since the error that was told is another one.
+            if missed.iter().any(|e| e.kind == "message.start") {
+                if let Some(known) = self.memory.sessions.get_mut(&row.id) {
+                    known.failing = false;
+                }
+            }
             // Only its count was known: the turns before that are not news, however far back the
             // replay goes.
             if let Some(known) = known.as_ref().filter(|_| seen.0.is_empty()) {
@@ -561,6 +571,9 @@ impl Watcher {
             "message.start" => {
                 sub.streamed.clear();
                 sub.erred = false;
+                if let Some(known) = self.memory.sessions.get_mut(&id) {
+                    known.failing = false;
+                }
             }
             "message.delta" => {
                 if sub.streamed.len() < STREAM_KEEP {
@@ -626,6 +639,10 @@ impl Watcher {
         } else {
             [text(payload, "text"), text(payload, "rendered"), streamed].into_iter().find(|s| !s.is_empty()).unwrap_or_default()
         };
+        let told = self.memory.sessions.get_mut(session).is_some_and(|k| std::mem::take(&mut k.failing));
+        if told && kind == Kind::Failed {
+            return None;
+        }
         let admission = text(payload, "admission_id");
         let stamp = if admission.is_empty() {
             format!("end:{}:{}", event.replay_epoch, event.seq.unwrap_or_default())
@@ -640,7 +657,9 @@ impl Watcher {
     fn broke(&mut self, session: &str, event: &GatewayEvent) -> Option<Step> {
         let stamp = format!("error:{}:{}", event.replay_epoch, event.seq.unwrap_or_default());
         let body = plain(text(&event.payload, "message"));
-        self.alert(session, stamp, Kind::Failed, body)
+        let step = self.alert(session, stamp, Kind::Failed, body);
+        self.memory.sessions.entry(session.to_string()).or_default().failing = true;
+        step
     }
 
     fn asked(&mut self, session: &str, prompt: &Prompt) -> Option<Step> {
@@ -1222,6 +1241,17 @@ mod tests {
         assert!(ended_in_failure(&since(failed.clone()).unwrap()));
         let stopped = vec![frame(3, "message.start", json!({})), frame(4, "message.complete", json!({"status": "interrupted"}))];
         assert!(!ended_in_failure(&since([failed, stopped].concat()).unwrap()));
+    }
+
+    fn a_failure_told_before_a_drop_is_not_told_again() {
+        let (mut watcher, _) = following(json!([]));
+        watcher.event(&event(4, "message.start", "s", json!({})));
+        assert_eq!(alerts(&watcher.event(&event(5, "error", "s", json!({"message": "boom"})))).len(), 1);
+        watcher.connected();
+        let steps = compared(&mut watcher, vec![row("s", false, 4, 20.0, "")], vec![]);
+        let replay = calls(&steps)[0].2.clone();
+        let done = frame(6, "message.complete", json!({"status": "error", "admission_id": "a", "text": "boom"}));
+        assert!(alerts(&watcher.reply(replay, since(vec![done]))).is_empty());
     }
 
     #[test]
