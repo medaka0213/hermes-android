@@ -2,7 +2,8 @@
 //! about it, kept current by the events that follow.
 //!
 //! Only the turn in progress is held here (the reply being streamed, the running tool, the queued
-//! prompts). Finished rows come from `session.transcript` ([`crate::transcript`]).
+//! prompts, the questions waiting for an answer). Finished rows come from `session.transcript`
+//! ([`crate::transcript`]).
 
 use serde_json::Value;
 
@@ -43,6 +44,83 @@ pub struct Queued {
     pub text: String,
 }
 
+/// A question the turn waits on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub id: String,
+    /// The turn it belongs to: an answer names it, so a later turn is never answered by mistake.
+    pub generation: i64,
+    /// Approval: the choices offered (`once`, `deny`, …). Clarify: the answers offered.
+    pub choices: Vec<String>,
+    /// The command an approval is for.
+    pub command: String,
+    pub description: String,
+    /// The change an approval of an edit is for, and the file it is in.
+    pub diff: String,
+    pub path: String,
+    pub question: String,
+    /// Several of the choices may be picked.
+    pub multi_select: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptKind {
+    Approval,
+    Clarify,
+}
+
+/// A file edit as lines marked `-` and `+`, from whichever fields it came in.
+fn edit_diff(edit: &Value) -> String {
+    for key in ["diff", "patch", "preview"] {
+        let value = text(edit, key).trim();
+        if !value.is_empty() {
+            return value.to_string();
+        }
+    }
+    let marked = |key: &str, mark: char| text(edit, key).lines().map(move |l| format!("{mark} {l}"));
+    marked("old_text", '-').chain(marked("new_text", '+')).collect::<Vec<_>>().join("\n")
+}
+
+impl Prompt {
+    /// From a snapshot's `prompts` entry, or an `approval.request` / `clarify.request` payload.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let kind = match text(value, "kind") {
+            "approval" => PromptKind::Approval,
+            "clarify" => PromptKind::Clarify,
+            _ => return None,
+        };
+        let id = text(value, "prompt_id");
+        let generation = value.get("execution_generation").and_then(Value::as_i64)?;
+        if id.is_empty() || generation < 0 {
+            return None;
+        }
+        let choices = value.get("choices").and_then(Value::as_array);
+        let edit = value.get("edit").unwrap_or(&Value::Null);
+        Some(Self {
+            kind,
+            id: id.into(),
+            generation,
+            choices: choices.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+            command: text(value, "command").into(),
+            description: text(value, "description").into(),
+            diff: edit_diff(edit),
+            path: text(edit, "path").into(),
+            question: text(value, "question").into(),
+            multi_select: value.get("multi_select").and_then(Value::as_bool).unwrap_or(false),
+        })
+    }
+
+    /// Whether what is being allowed can be shown in full: nothing is allowed unseen.
+    pub fn reviewable(&self) -> bool {
+        self.offers("once") && !(self.command.trim().is_empty() && self.diff.is_empty())
+    }
+
+    pub fn offers(&self, choice: &str) -> bool {
+        self.choices.iter().any(|c| c == choice)
+    }
+}
+
 /// What an event changed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
@@ -67,8 +145,10 @@ pub struct Live {
     last_sequence: i64,
     pub execution_generation: i64,
     pub running: bool,
-    /// A question or an approval waits for an answer.
-    pub waiting: bool,
+    /// The questions and approvals waiting for an answer, oldest first.
+    pub prompts: Vec<Prompt>,
+    /// The directory the turn works in, where an approved command runs.
+    pub cwd: String,
     /// Oldest first.
     pub queued: Vec<Queued>,
     /// The reply being streamed. Segments (commentary between tool calls) are a blank line apart.
@@ -117,10 +197,22 @@ impl Live {
             last_sequence: number("last_sequence"),
             execution_generation: number("execution_generation").max(0),
             running: running || !queued.is_empty(),
-            waiting: snapshot.get("prompts").and_then(Value::as_array).is_some_and(|p| !p.is_empty()),
+            prompts: snapshot.get("prompts").and_then(Value::as_array).into_iter().flatten().filter_map(Prompt::from_value).collect(),
+            cwd: snapshot.get("info").map_or("", |info| text(info, "cwd")).to_string(),
             queued,
             ..Self::default()
         })
+    }
+
+    /// Whether the turn waits for the reader.
+    pub fn waiting(&self) -> bool {
+        !self.prompts.is_empty()
+    }
+
+    fn settle(&mut self, id: &str) -> Change {
+        let before = self.prompts.len();
+        self.prompts.retain(|p| p.id != id);
+        if self.prompts.len() == before { Change::Ignored } else { Change::Updated }
     }
 
     /// Takes the turn in progress over from an earlier attach of the same conversation, which may
@@ -191,6 +283,7 @@ impl Live {
                 self.append(Some(next), text(payload, "text"))
             }
             "message.complete" => {
+                self.prompts.clear();
                 self.running = !self.queued.is_empty();
                 self.tool = None;
                 self.status.clear();
@@ -235,6 +328,10 @@ impl Live {
                 if let Some(generation) = payload.get("execution_generation").and_then(Value::as_i64) {
                     self.execution_generation = generation;
                 }
+                let cwd = text(payload, "cwd");
+                if !cwd.is_empty() {
+                    self.cwd = cwd.to_string();
+                }
                 Change::Updated
             }
             "session.title" => {
@@ -245,7 +342,16 @@ impl Live {
                 self.title = Some(title.to_string());
                 Change::Updated
             }
-            "approval.request" | "clarify.request" | "approval.settled" | "clarify.settled" => Change::Resync,
+            "approval.request" | "clarify.request" => match Prompt::from_value(payload) {
+                Some(prompt) => {
+                    self.prompts.retain(|p| p.id != prompt.id);
+                    self.prompts.push(prompt);
+                    Change::Updated
+                }
+                // A shape not known here: the snapshot may carry it better.
+                None => Change::Resync,
+            },
+            "approval.settled" | "clarify.settled" | "approval.cancelled" => self.settle(text(payload, "prompt_id")),
             _ => Change::Ignored,
         }
     }
@@ -315,6 +421,8 @@ mod tests {
         epoch.replay_epoch = "f".into();
         assert_eq!(live.apply(&epoch), Change::Resync);
         assert_eq!(live.apply(&event(10, "approval.request", json!({}))), Change::Resync, "the epoch changed");
+        let mut live = Live::from_snapshot(&snapshot()).unwrap();
+        assert_eq!(live.apply(&event(5, "approval.request", json!({"kind": "?"}))), Change::Resync);
     }
 
     #[test]
@@ -330,6 +438,40 @@ mod tests {
         assert!(live.running, "the queued prompt runs next");
         live.apply(&event(7, "session.info", json!({"running": false, "pending": []})));
         assert!(!live.running);
+    }
+
+    #[test]
+    fn questions_come_from_the_snapshot_and_events_and_settle() {
+        let mut snap = snapshot();
+        snap["info"] = json!({"cwd": "/work"});
+        snap["prompts"] = json!([{"kind": "approval", "prompt_id": "a", "execution_generation": 2, "command": "rm -rf x",
+                                  "description": "recursive delete", "choices": ["once", "deny", "session"]}]);
+        let mut live = Live::from_snapshot(&snap).unwrap();
+        assert!(live.waiting());
+        assert_eq!(live.cwd, "/work");
+        assert!(live.prompts[0].reviewable() && live.prompts[0].offers("deny"));
+        let clarify = json!({"kind": "clarify", "prompt_id": "c", "execution_generation": 2, "question": "どれ？",
+                             "choices": ["A (Recommended)", "B"], "multi_select": true});
+        assert_eq!(live.apply(&event(5, "clarify.request", clarify.clone())), Change::Updated);
+        live.apply(&event(6, "clarify.request", clarify));
+        assert_eq!(live.prompts.len(), 2, "the same question once");
+        assert!(live.prompts[1].multi_select);
+        assert_eq!(live.apply(&event(7, "approval.settled", json!({"prompt_id": "a"}))), Change::Updated);
+        assert_eq!(live.apply(&event(8, "approval.settled", json!({"prompt_id": "a"}))), Change::Ignored);
+        live.apply(&event(9, "message.complete", json!({"status": "complete"})));
+        assert!(!live.waiting());
+    }
+
+    #[test]
+    fn an_edit_is_shown_as_marked_lines_and_nothing_is_allowed_unseen() {
+        let edit = json!({"kind": "approval", "prompt_id": "a", "execution_generation": 0, "choices": ["once", "deny"],
+                          "edit": {"path": "a.txt", "old_text": "x\ny", "new_text": "z"}});
+        let prompt = Prompt::from_value(&edit).unwrap();
+        assert_eq!((prompt.diff.as_str(), prompt.path.as_str()), ("- x\n- y\n+ z", "a.txt"));
+        assert!(prompt.reviewable());
+        let blind = json!({"kind": "approval", "prompt_id": "a", "execution_generation": 0, "choices": ["once", "deny"]});
+        assert!(!Prompt::from_value(&blind).unwrap().reviewable());
+        assert!(Prompt::from_value(&json!({"kind": "approval", "prompt_id": "a"})).is_none());
     }
 
     #[test]

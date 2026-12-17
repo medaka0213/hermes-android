@@ -1,5 +1,6 @@
 //! Talking in the attached conversation: the composer, sending, steering, queueing and stopping,
-//! and the reply as it streams in below the stored rows.
+//! answering the turn's questions and approvals, and the reply as it streams in below the stored
+//! rows.
 //!
 //! A prompt is never sent twice: one whose receipt did not arrive stays in the composer with a
 //! notice, for the reader to check the conversation first.
@@ -11,7 +12,7 @@ use iced::keyboard::key::Named;
 use iced::widget::text_editor::{self, Binding};
 use iced::widget::{Column, column, container, markdown, row, sensor, text};
 
-use hermes_core::live::{GatewayEvent, Live};
+use hermes_core::live::{GatewayEvent, Live, Prompt, PromptKind};
 
 use super::*;
 
@@ -45,6 +46,14 @@ pub(super) struct Chat {
     stream_done: bool,
     /// The keyboard is composing (Japanese before conversion): the text is not in the editor yet.
     pub composing: bool,
+    /// The clarify question the composer answers, if it does.
+    answering: Option<String>,
+    /// The message being typed, put aside while the composer answers a question.
+    set_aside: String,
+    /// The choices picked for a question that takes several.
+    picked: Vec<String>,
+    /// The question whose answer is on its way.
+    responding: Option<String>,
     /// The measured height of what is below the rows.
     tail_height: f32,
     /// Rows shown before the server's own arrive, and ids made so far.
@@ -101,11 +110,17 @@ impl App {
     /// The selected conversation is being left: its draft is kept and its events end.
     pub(super) fn leave_conversation(&mut self) {
         if let Some(id) = self.selected.clone() {
-            match self.chat.text() {
+            // An answer half typed is not the conversation's draft.
+            let draft = match self.chat.answering.take() {
+                Some(_) => Some(std::mem::take(&mut self.chat.set_aside)).filter(|t| !t.trim().is_empty()),
+                None => self.chat.text(),
+            };
+            match draft {
                 Some(draft) => self.chat.drafts.insert(id, draft),
                 None => self.chat.drafts.remove(&id),
             };
         }
+        self.chat.picked.clear();
         if let Some(live) = self.chat.live.take() {
             if live.running {
                 self.chat.parked.insert(live.session_id.clone(), live);
@@ -132,8 +147,106 @@ impl App {
             Some(live) => {
                 self.chat.stream = markdown::Content::parse(&live.stream);
                 self.chat.live = Some(live);
+                self.follow_question();
             }
             None => self.attach(session),
+        }
+    }
+
+    /// The composer answers the question asked now, and goes back to the message put aside when
+    /// none is left.
+    fn follow_question(&mut self) {
+        let asked = self
+            .chat
+            .live
+            .as_ref()
+            .and_then(|l| l.prompts.first())
+            .filter(|p| p.kind == PromptKind::Clarify)
+            .map(|p| p.id.clone());
+        if asked == self.chat.answering {
+            return;
+        }
+        match (&self.chat.answering, &asked) {
+            (None, Some(_)) => {
+                self.chat.set_aside = self.chat.composer.text();
+                self.chat.composer = text_editor::Content::new();
+            }
+            (Some(_), None) => {
+                let draft = std::mem::take(&mut self.chat.set_aside);
+                self.chat.composer = text_editor::Content::with_text(&draft);
+            }
+            _ => self.chat.composer = text_editor::Content::new(),
+        }
+        self.chat.answering = asked;
+        self.chat.picked.clear();
+    }
+
+    pub(super) fn respond(&mut self, prompt_id: &str, value: String, typed: Option<String>) {
+        if self.chat.responding.is_some() {
+            return;
+        }
+        let Some(live) = &self.chat.live else { return };
+        let Some(prompt) = live.prompts.iter().find(|p| p.id == prompt_id) else { return };
+        let session = live.session_id.clone();
+        let (method, field) = match prompt.kind {
+            PromptKind::Approval => ("approval.respond", "choice"),
+            PromptKind::Clarify => ("clarify.respond", "answer"),
+        };
+        let mut params = json!({"session_id": session, "execution_generation": prompt.generation, "prompt_id": prompt_id});
+        params[field] = json!(value);
+        let call = Call::Respond { session, prompt: prompt_id.to_string(), typed };
+        if self.call(method, params, Decode::Value, call) {
+            self.chat.responding = Some(prompt_id.to_string());
+            self.chat.notice = None;
+        }
+    }
+
+    pub(super) fn toggle_pick(&mut self, choice: String) {
+        match self.chat.picked.iter().position(|c| *c == choice) {
+            Some(at) => {
+                self.chat.picked.remove(at);
+            }
+            None => self.chat.picked.push(choice),
+        }
+    }
+
+    /// Sends the picked choices, in the order offered. As a JSON list, so that a choice with a
+    /// comma in it stays one.
+    pub(super) fn send_picked(&mut self) {
+        let Some(prompt) = self.chat.live.as_ref().and_then(|l| l.prompts.first()) else { return };
+        let picked: Vec<&String> = prompt.choices.iter().filter(|c| self.chat.picked.contains(c)).collect();
+        if picked.is_empty() {
+            return;
+        }
+        let (id, value) = (prompt.id.clone(), json!(picked).to_string());
+        self.respond(&id, value, None);
+    }
+
+    pub(super) fn on_responded(&mut self, session: &str, prompt: &str, typed: Option<String>, reply: Reply) {
+        if self.chat.responding.as_deref() == Some(prompt) {
+            self.chat.responding = None;
+        }
+        if self.selected.as_deref() != Some(session) {
+            return;
+        }
+        match reply {
+            Reply::Value(ack) if matches!(value_text(&ack, "status"), "resolved" | "already_resolved") => {
+                if value_text(&ack, "status") == "already_resolved" {
+                    self.chat.notice = Some("この質問はすでに回答されていました".into());
+                }
+                if typed.is_some_and(|t| t == self.chat.composer.text()) {
+                    self.chat.composer = text_editor::Content::new();
+                }
+                if let Some(live) = &mut self.chat.live {
+                    live.prompts.retain(|p| p.id != prompt);
+                }
+                self.follow_question();
+            }
+            Reply::Failed(reason) => self.chat.notice = Some(format!("回答できませんでした（{reason}）")),
+            _ => {
+                self.chat.notice = Some("回答を受け付けたか確認できませんでした".into());
+                self.attach(session);
+            }
         }
     }
 
@@ -161,6 +274,7 @@ impl App {
                 self.chat.stream_done = false;
                 self.chat.stopping = false;
                 self.chat.live = Some(live);
+                self.follow_question();
             }
             Reply::Failed(reason) if current => {
                 self.chat.notice = Some(format!("会話に接続できないため、送信できません（{reason}）"));
@@ -217,12 +331,18 @@ impl App {
                 self.read_latest(&session, Fetch::Refresh);
             }
         }
+        self.follow_question();
         Task::none()
     }
 
-    /// The composer's main button: it steers a running turn, and sends otherwise.
+    /// The composer's main button: it answers the question asked, steers a running turn, and
+    /// sends otherwise.
     pub(super) fn submit_primary(&mut self) {
-        if self.chat.live.as_ref().is_some_and(|l| l.running) {
+        if let Some(prompt) = self.chat.answering.clone() {
+            if let Some(answer) = self.chat.text() {
+                self.respond(&prompt, answer.trim().to_string(), Some(answer));
+            }
+        } else if self.chat.live.as_ref().is_some_and(|l| l.running) {
             self.steer();
         } else {
             self.submit(false);
@@ -234,7 +354,7 @@ impl App {
         if self.chat.sending.is_some() || self.chat.steering {
             return;
         }
-        let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting && (queued || !l.running)) else { return };
+        let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting() && (queued || !l.running)) else { return };
         let session = live.session_id.clone();
         let Some(text) = self.chat.text() else { return };
         let mut params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text});
@@ -252,7 +372,7 @@ impl App {
         if self.chat.sending.is_some() || self.chat.steering {
             return;
         }
-        let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !l.waiting) else { return };
+        let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !l.waiting()) else { return };
         let Some(text) = self.chat.text() else { return };
         let session = live.session_id.clone();
         let params = json!({"session_id": session, "execution_generation": live.execution_generation, "text": text});
@@ -437,6 +557,7 @@ impl App {
         if self.chat.sending.take().is_some() {
             self.chat.notice = Some(UNCONFIRMED.into());
         }
+        self.chat.responding = None;
         if std::mem::take(&mut self.chat.creating) {
             self.open_error = Some("接続が切れたため、新しい会話を作れませんでした".into());
         }
@@ -472,9 +593,7 @@ impl App {
 
     /// Whether anything is shown below the stored rows.
     pub(super) fn has_tail(&self) -> bool {
-        self.chat.live.as_ref().is_some_and(|l| {
-            !l.stream.is_empty() || l.running || l.waiting || !l.queued.is_empty() || l.error.is_some()
-        })
+        self.chat.live.as_ref().is_some_and(|l| !l.stream.is_empty() || l.running || !l.queued.is_empty() || l.error.is_some())
     }
 
     pub(super) fn tail_height(&self) -> f32 {
@@ -503,15 +622,12 @@ impl App {
         }
         if live.running && !self.chat.stream_done {
             let doing = match (&live.tool, live.status.as_str()) {
+                _ if live.waiting() => "回答を待っています".to_string(),
                 (Some(tool), _) => format!("ツールを実行中: {}", transcript::truncate(tool, 120)),
                 (None, "") => "応答中…".to_string(),
                 (None, status) => status.to_string(),
             };
             parts = parts.push(text(doing).size(12).style(text::secondary));
-        }
-        if live.waiting {
-            let note = "追加質問か承認の回答を待っています（このアプリではまだ回答できません）";
-            parts = parts.push(text(note).size(13).style(text::warning));
         }
         for queued in live.queued.iter().filter(|q| Some(&q.admission_id) != self.chat.sent.as_ref()) {
             let label = format!("予約: {}", transcript::truncate(&queued.text, 200));
@@ -527,8 +643,103 @@ impl App {
         Some(tail.into())
     }
 
+    /// The question or approval waiting for an answer, above the composer: the oldest one.
+    pub(super) fn prompt_view(&self) -> Element<'_, Msg> {
+        // Nothing, in a place of its own (see `composer_view`).
+        let live = self.chat.live.as_ref().filter(|_| self.selected.is_some());
+        let Some((live, prompt)) = live.and_then(|l| Some((l, l.prompts.first()?))) else { return Column::new().into() };
+        let free = self.gateway.is_some() && self.chat.responding.is_none();
+        let title = match prompt.kind {
+            PromptKind::Approval => "承認待ち",
+            PromptKind::Clarify => "追加の質問",
+        };
+        let title = match live.prompts.len() {
+            1 => title.to_string(),
+            count => format!("{title}（1/{count} 件）"),
+        };
+        let card = column![text(title).size(13).style(text::warning)].spacing(8);
+        let card = match prompt.kind {
+            PromptKind::Approval => self.approval(card, live, prompt, free),
+            PromptKind::Clarify => self.clarify(card, prompt, free),
+        };
+        let card = container(card).padding(10).width(Fill).style(container::bordered_box);
+        // Never more than half of what is in view; the rest scrolls.
+        let visible = self.height - self.insets.top - self.insets.bottom;
+        container(scrollable(container(card).padding([4, 10])))
+            .max_height((visible * 0.5).max(120.0))
+            .width(Fill)
+            .into()
+    }
+
+    fn approval<'a>(&'a self, mut card: Column<'a, Msg>, live: &'a Live, prompt: &'a Prompt, free: bool) -> Column<'a, Msg> {
+        if !prompt.description.is_empty() {
+            card = card.push(text(prompt.description.as_str()).size(14));
+        }
+        if let Some((endpoint, _)) = &self.account {
+            card = card.push(text(format!("接続先: {}", endpoint.origin())).size(12).style(text::secondary));
+        }
+        if !live.cwd.is_empty() {
+            card = card.push(text(format!("作業場所: {}", live.cwd)).size(12).style(text::secondary));
+        }
+        let detail = if prompt.diff.is_empty() {
+            prompt.command.clone()
+        } else if prompt.path.is_empty() {
+            prompt.diff.clone()
+        } else {
+            format!("{}\n\n{}", prompt.path, prompt.diff)
+        };
+        if !detail.is_empty() {
+            // Whole: every character of what is being allowed is on the card.
+            let code = text(detail).size(13).font(Font::MONOSPACE).wrapping(text::Wrapping::WordOrGlyph);
+            card = card.push(container(code).padding(8).width(Fill).style(container::rounded_box));
+        }
+        if !prompt.reviewable() {
+            let note = "このアプリでは内容を確認できないため、許可できません。PC で確認してください。";
+            card = card.push(text(note).size(13).style(text::danger));
+        }
+        let answer = |choice: &str| Msg::Respond { prompt: prompt.id.clone(), value: choice.to_string() };
+        let allow = self.command("今回のみ許可", (free && prompt.reviewable()).then(|| answer("once")), true);
+        let deny = self.command("拒否", (free && prompt.offers("deny")).then(|| answer("deny")), false);
+        card.push(row![allow, deny].spacing(12))
+    }
+
+    fn clarify<'a>(&'a self, mut card: Column<'a, Msg>, prompt: &'a Prompt, free: bool) -> Column<'a, Msg> {
+        card = card.push(text(prompt.question.as_str()).size(15));
+        for choice in &prompt.choices {
+            let picked = prompt.multi_select && self.chat.picked.contains(choice);
+            let mark = match (prompt.multi_select, picked) {
+                (false, _) => "▸",
+                (true, false) => "☐",
+                (true, true) => "☑",
+            };
+            let label = text(format!("{mark} {choice}")).size(14);
+            let msg = if prompt.multi_select {
+                Msg::Pick(choice.clone())
+            } else {
+                Msg::Respond { prompt: prompt.id.clone(), value: choice.clone() }
+            };
+            let padding = self.target([6, 10], [13, 12]);
+            card = card.push(if free {
+                container(self.tappable(label, msg, true, Fill, padding)).width(Fill).into()
+            } else {
+                Element::from(container(label).padding(padding).width(Fill))
+            });
+        }
+        if prompt.multi_select {
+            let count = self.chat.picked.len();
+            let label = if count == 0 { "選択を送信".to_string() } else { format!("選択を送信（{count} 件）") };
+            card = card.push(self.command(label, (free && count > 0).then_some(Msg::SendPicked), true));
+        }
+        let hint = if prompt.choices.is_empty() {
+            "下の欄に入力して「回答」を押してください"
+        } else {
+            "ほかの答えは、下の欄に入力して「回答」を押してください"
+        };
+        card.push(text(hint).size(12).style(text::secondary))
+    }
+
     /// A button of the composer, greyed and dead without a message.
-    fn command<'a>(&self, label: &'a str, msg: Option<Msg>, primary: bool) -> Element<'a, Msg> {
+    fn command<'a>(&self, label: impl text::IntoFragment<'a>, msg: Option<Msg>, primary: bool) -> Element<'a, Msg> {
         let label = text(label).size(14);
         if !self.opts.touch {
             let style = if primary { button::primary } else { button::secondary };
@@ -588,21 +799,27 @@ impl App {
         let live = self.chat.live.as_ref();
         let online = self.gateway.is_some() && live.is_some();
         let running = live.is_some_and(|l| l.running);
-        let waiting = live.is_some_and(|l| l.waiting);
+        let waiting = live.is_some_and(|l| l.waiting());
         let has_text = self.chat.text().is_some();
         let idle = online && self.chat.sending.is_none() && !self.chat.steering && !waiting;
+        let answering = self.chat.answering.is_some();
 
         let placeholder = match (live, running) {
             // The editor draws its placeholder under text still being composed.
             _ if self.chat.composing => "",
             _ if self.gateway.is_none() => "接続していません",
             (None, _) => "会話の状態を確認中…",
+            _ if answering => "回答を入力",
+            _ if waiting => "承認か拒否を選んでください",
             (_, true) => "方針変更か次の依頼",
             _ => "メッセージ",
         };
         let stop_label = if self.chat.stopping { "停止中…" } else { "■ 停止" };
         let stop = (online && !self.chat.stopping).then_some(Msg::Stop);
-        let primary = if running && !has_text {
+        let primary = if answering {
+            let ready = online && self.chat.responding.is_none() && has_text;
+            self.command("回答", ready.then_some(Msg::Submit), true)
+        } else if running && !has_text {
             self.command(stop_label, stop.clone(), true)
         } else {
             let label = match (self.chat.sending.is_some() || self.chat.steering, running) {
@@ -630,7 +847,9 @@ impl App {
             (_, None) => Column::new().into(),
         };
         let line = row![self.editor(placeholder), primary].spacing(8).align_y(iced::Alignment::End);
-        let more: Element<'_, Msg> = if running && has_text {
+        let more: Element<'_, Msg> = if answering && running {
+            container(self.command(stop_label, stop, false)).align_right(Fill).into()
+        } else if running && has_text {
             let queue = self.command("予約", idle.then_some(Msg::Queue), false);
             let stop = self.command(stop_label, stop, false);
             container(row![queue, stop].spacing(8)).align_right(Fill).into()
@@ -854,6 +1073,78 @@ mod tests {
         t.event(4, "message.complete", json!({"status": "complete"}));
         let (_, params) = t.call("session.detach");
         assert_eq!(params["session_id"], "s");
+    }
+
+    fn approval() -> serde_json::Value {
+        json!({"kind": "approval", "prompt_id": "p1", "execution_generation": 1, "command": "rm -rf x",
+               "description": "recursive delete", "choices": ["once", "deny", "always"]})
+    }
+
+    fn clarify(id: &str, multi: bool) -> serde_json::Value {
+        json!({"kind": "clarify", "prompt_id": id, "execution_generation": 1, "question": "どれ？",
+               "choices": ["開発", "本番, 予備"], "multi_select": multi})
+    }
+
+    #[test]
+    fn an_approval_is_answered_once_and_messages_wait() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "approval.request", approval());
+        t.type_text("別の依頼");
+        let _ = t.app.update(Msg::Submit);
+        assert!(t.drain().is_empty(), "nothing is sent while the turn waits");
+        let _ = t.app.update(Msg::Respond { prompt: "gone".into(), value: "once".into() });
+        assert!(t.drain().is_empty(), "a card from before answers nothing");
+        let _ = t.app.update(Msg::Respond { prompt: "p1".into(), value: "once".into() });
+        let (id, params) = t.call("approval.respond");
+        assert_eq!(params, json!({"session_id": "s", "execution_generation": 1, "prompt_id": "p1", "choice": "once"}));
+        let _ = t.app.update(Msg::Respond { prompt: "p1".into(), value: "deny".into() });
+        assert!(t.drain().is_empty(), "one answer at a time");
+        t.answer(id, Reply::Value(json!({"status": "resolved", "prompt_id": "p1"})));
+        assert!(!t.app.chat.live.as_ref().unwrap().waiting());
+        assert_eq!(t.typed(), "別の依頼");
+    }
+
+    #[test]
+    fn a_question_borrows_the_composer_and_gives_it_back() {
+        let mut t = Bench::new();
+        t.open();
+        t.type_text("書きかけ");
+        t.event(1, "clarify.request", clarify("q1", false));
+        assert_eq!(t.typed(), "", "the composer answers now");
+        t.type_text(" どちらでも ");
+        let _ = t.app.update(Msg::Submit);
+        let (id, params) = t.call("clarify.respond");
+        assert_eq!(params["answer"], "どちらでも");
+        t.answer(id, Reply::Value(json!({"status": "resolved", "prompt_id": "q1"})));
+        assert_eq!(t.typed(), "書きかけ");
+
+        // Answered elsewhere: the message comes back too.
+        t.event(2, "clarify.request", clarify("q2", false));
+        t.event(3, "clarify.settled", json!({"prompt_id": "q2"}));
+        assert_eq!(t.typed(), "書きかけ");
+
+        // Left while answering: the draft kept is the message, not the half answer.
+        t.event(4, "clarify.request", clarify("q3", false));
+        t.type_text("回答の途中");
+        let _ = t.app.select("t".into());
+        let _ = t.app.select("s".into());
+        assert_eq!(t.app.chat.drafts.get("s").map(String::as_str), Some("書きかけ"));
+    }
+
+    #[test]
+    fn several_choices_go_as_a_list_in_the_order_offered() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "clarify.request", clarify("q1", true));
+        let _ = t.app.update(Msg::SendPicked);
+        assert!(t.drain().is_empty());
+        for choice in ["本番, 予備", "開発", "本番, 予備", "本番, 予備"] {
+            let _ = t.app.update(Msg::Pick(choice.into()));
+        }
+        let _ = t.app.update(Msg::SendPicked);
+        let (_, params) = t.call("clarify.respond");
+        assert_eq!(params["answer"], r#"["開発","本番, 予備"]"#);
     }
 
     #[test]

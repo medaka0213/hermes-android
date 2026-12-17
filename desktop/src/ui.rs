@@ -215,6 +215,8 @@ enum Call {
     Submit { session: String, text: String, queued: bool },
     Steer { session: String, text: String },
     Interrupt { session: String },
+    /// An answer, with the composer's text it came from.
+    Respond { session: String, prompt: String, typed: Option<String> },
     /// Nothing to do with the reply.
     Ignore,
 }
@@ -278,8 +280,9 @@ pub struct App {
     started: Instant,
     list_pending_draw: bool,
     startup_reported: bool,
-    /// The window's width in logical pixels.
+    /// The window's width and height in logical pixels.
     width: f32,
+    height: f32,
     pane: Pane,
     gesture: Option<Gesture>,
     /// What a touch control asked for on its release, waiting for the finger's own release to say
@@ -360,6 +363,11 @@ pub enum Msg {
     AutoReconnect(u64),
     /// Whether the keyboard is composing text.
     Composing(bool),
+    /// An answer to the question with this id: an approval's choice, or a clarify's answer.
+    Respond { prompt: String, value: String },
+    /// Picks or drops one of the choices of a question that takes several.
+    Pick(String),
+    SendPicked,
     BenchNext,
     BenchTimeout(u64),
 }
@@ -435,6 +443,7 @@ impl App {
             list_pending_draw: false,
             startup_reported: false,
             width: 1120.0,
+            height: 760.0,
             pane: Pane::List,
             gesture: None,
             pending_tap: None,
@@ -869,6 +878,7 @@ impl App {
             Msg::Resized(size) => {
                 let was_narrow = self.narrow();
                 self.width = size.width;
+                self.height = size.height;
                 self.watch_insets();
                 return Task::batch([self.restore(self.reappearing(was_narrow)), self.reveal_field()]);
             }
@@ -962,6 +972,9 @@ impl App {
             Msg::Submit => self.submit_primary(),
             Msg::Queue => self.submit(true),
             Msg::Stop => self.stop_turn(),
+            Msg::Respond { prompt, value } => self.respond(&prompt, value, None),
+            Msg::Pick(choice) => self.toggle_pick(choice),
+            Msg::SendPicked => self.send_picked(),
             Msg::NewChat => return self.new_chat(),
             Msg::StreamMeasured(size) => return self.stream_measured(size.height),
             Msg::SignOut => return self.sign_out(),
@@ -1118,6 +1131,7 @@ impl App {
             (Call::Submit { session, text, queued }, reply) => return self.on_submitted(session, text, queued, reply),
             (Call::Steer { session, text }, reply) => self.on_steered(&session, &text, reply),
             (Call::Interrupt { session }, reply) => self.on_interrupted(&session, reply),
+            (Call::Respond { session, prompt, typed }, reply) => self.on_responded(&session, &prompt, typed, reply),
             // Replies for a conversation left since, or for rows replaced since, change nothing: not
             // what is shown, not the loading state, not the timing.
             (Call::Latest { visit, .. }, _) if visit != self.open_seq => {}
@@ -1658,7 +1672,7 @@ impl App {
             title.into()
         };
         let header = container(header).padding(if self.narrow() { [2, 4] } else { [10, 16] }).width(Fill);
-        column![header, self.thread_body(thread), self.composer_view()].width(Fill).into()
+        column![header, self.thread_body(thread), self.prompt_view(), self.composer_view()].width(Fill).into()
     }
 
     fn thread_body<'a>(&'a self, thread: &'a Thread) -> Element<'a, Msg> {
