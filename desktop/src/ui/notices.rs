@@ -41,18 +41,15 @@ pub trait Notices: std::fmt::Debug + Send + Sync {
 
 #[derive(Debug, Clone)]
 pub enum NoticeMsg {
-    Show,
-    Hide,
     Reception(bool),
     Preview(bool),
     Test,
     Settings,
 }
 
-/// The notification settings, shown in the list's place.
+/// What the notification settings show.
 #[derive(Debug, Default)]
 pub(super) struct Panel {
-    pub shown: bool,
     /// As the platform last said: asking it is a call out of the app.
     reception: Reception,
     preview: bool,
@@ -80,30 +77,21 @@ impl App {
 
     /// Reads again what the system says: the answer to a permission question changes it.
     pub(super) fn refresh_notices(&mut self) {
-        if let Some(notices) = self.opts.notices.as_ref().filter(|_| self.notices.shown) {
+        if let Some(notices) = self.opts.notices.as_ref().filter(|_| self.settings.shown) {
             self.notices.reception = notices.reception();
             self.notices.preview = notices.preview();
         }
     }
 
-    pub(super) fn notice_update(&mut self, msg: NoticeMsg) -> Task<Msg> {
-        let Some(notices) = self.opts.notices.clone() else { return Task::none() };
+    pub(super) fn notice_update(&mut self, msg: NoticeMsg) {
+        let Some(notices) = self.opts.notices.clone() else { return };
         match msg {
-            NoticeMsg::Show => {
-                self.fling = None;
-                self.notices.shown = true;
-            }
-            NoticeMsg::Hide => {
-                self.notices.shown = false;
-                return self.restore(Some(Scroller::List));
-            }
             NoticeMsg::Reception(on) => notices.set_reception(on),
             NoticeMsg::Preview(preview) => notices.set_preview(preview),
             NoticeMsg::Test => notices.test(),
             NoticeMsg::Settings => notices.settings(),
         }
         self.refresh_notices();
-        Task::none()
     }
 
     /// Tells the platform which conversation is on screen, when that changes.
@@ -123,14 +111,14 @@ impl App {
             self.pending_open = Some(session);
             return Task::none();
         }
-        self.notices.shown = false;
+        self.settings.shown = false;
         self.close_actions();
         self.select(session)
     }
 
-    pub(super) fn notices_view(&self) -> Element<'_, Msg> {
-        let back = text("‹ 一覧").size(14);
-        let back = self.tappable(back, Msg::Notify(NoticeMsg::Hide), false, Length::Shrink, self.target([4, 8], [12, 12]));
+    /// The part of the settings about notifications, where there are any.
+    pub(super) fn notices_section(&self) -> Option<Element<'_, Msg>> {
+        self.opts.notices.as_ref()?;
         let (status, style): (&str, fn(&Theme) -> text::Style) = match self.notices.reception {
             Reception::Off => ("受信していません。", text::secondary),
             Reception::On => ("受信中です。アプリを閉じていても、返信が届いたときと、質問や承認を待つときに知らせます。", text::success),
@@ -142,8 +130,7 @@ impl App {
         let preview = if self.notices.preview { "名前と本文を表示: オン" } else { "名前と本文を表示: オフ" };
         let test = (self.notices.reception == Reception::On).then_some(Msg::Notify(NoticeMsg::Test));
         let note = "ロック画面には通知の種類だけを表示します。端末の省電力の設定によっては、届くのが遅れることがあります。";
-        let panel = column![
-            back,
+        let section = column![
             text("通知").size(15),
             text(status).size(13).style(style),
             self.command(toggle, msg(NoticeMsg::Reception(!on)), !on),
@@ -154,7 +141,7 @@ impl App {
         ]
         .spacing(10)
         .width(Fill);
-        list::scrolled(panel.into())
+        Some(section.into())
     }
 }
 
@@ -278,11 +265,11 @@ mod tests {
         let (mut app, fake) = phone();
         connect(&mut app);
         fake.take();
-        let _ = app.update(Msg::Notify(NoticeMsg::Show));
+        let _ = app.update(Msg::Settings(settings::SettingsMsg::Show));
         let _ = app.update(Msg::Notify(NoticeMsg::Reception(false)));
-        assert!(app.notices.shown);
+        assert!(app.settings.shown);
         let _ = app.update(Msg::Back);
-        assert!(!app.notices.shown);
+        assert!(!app.settings.shown);
         let _ = app.update(Msg::SignOut);
         let said = fake.take();
         assert!(said.contains(&"reception false".to_string()) && said.contains(&"signed out".to_string()), "{said:?}");

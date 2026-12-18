@@ -1,0 +1,245 @@
+//! What the reader sets, shown in the list's place: the theme and, on a phone, notifications.
+//!
+//! The themes are the Android client's: Field Instrument (light) and Olympus Dark. Either one, or
+//! whichever the system uses.
+
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use iced::theme::palette::{Background, Extended, Pair, Secondary};
+use iced::theme::{Mode, Palette};
+use iced::widget::{column, row, text};
+use iced::{Color, color};
+use serde_json::{Value, json};
+
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    const ALL: [(Self, &'static str, &'static str); 3] =
+        [(Self::System, "system", "システム"), (Self::Light, "light", "ライト"), (Self::Dark, "dark", "ダーク")];
+
+    fn stored(self) -> &'static str {
+        Self::ALL.iter().find(|(c, ..)| *c == self).map_or("system", |(_, name, _)| name)
+    }
+
+    fn from_stored(name: &str) -> Self {
+        Self::ALL.iter().find(|(_, stored, _)| *stored == name).map_or(Self::System, |(choice, ..)| *choice)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum SettingsMsg {
+    Show,
+    Hide,
+    Theme(ThemeChoice),
+}
+
+fn rgb(hex: u32) -> Color {
+    let [_, r, g, b] = hex.to_be_bytes();
+    Color::from_rgb8(r, g, b)
+}
+
+/// A theme of the Android client's colours. `surfaces` are its backgrounds from the faintest to the
+/// strongest, which iced would otherwise derive (and tint) from the page's colour; `ink` is the
+/// fainter text.
+fn instrument(name: &'static str, palette: Palette, surfaces: [Color; 7], ink: [u32; 3]) -> Theme {
+    Theme::custom_with_fn(name, palette, move |palette| {
+        let mut extended = Extended::generate(palette);
+        let pair = |color| Pair::new(color, palette.text);
+        let [weakest, weaker, weak, neutral, strong, stronger, strongest] = surfaces.map(pair);
+        let base = extended.background.base;
+        extended.background = Background { base, weakest, weaker, weak, neutral, strong, stronger, strongest };
+        let [base, weak, strong] = ink.map(|hex| pair(rgb(hex)));
+        extended.secondary = Secondary { base, weak, strong };
+        extended
+    })
+}
+
+static FIELD_INSTRUMENT: LazyLock<Theme> = LazyLock::new(|| {
+    let palette = Palette {
+        background: color!(0xF7F8F6),
+        text: color!(0x0E0F10),
+        primary: color!(0x0E0F10),
+        success: color!(0x0B8A55),
+        warning: color!(0xC2410C),
+        danger: color!(0x9C290B),
+    };
+    let surfaces = [0xF4F5F2, 0xEFEFED, 0xECEEEB, 0xE6E8E4, 0xD4D7D1, 0xBDC1BB, 0x8E938C];
+    instrument("Field Instrument", palette, surfaces.map(rgb), [0x4D514B, 0x757A73, 0x3A3D38])
+});
+
+static OLYMPUS_DARK: LazyLock<Theme> = LazyLock::new(|| {
+    let palette = Palette {
+        background: color!(0x081E1E),
+        text: color!(0xF5EDE0),
+        primary: color!(0x155E54),
+        success: color!(0x34D399),
+        warning: color!(0xF2643A),
+        danger: color!(0xFFB39B),
+    };
+    let surfaces = [0x061919, 0x0A2323, 0x0D2929, 0x0E2D2D, 0x1F4242, 0x295454, 0x3A6B6B];
+    instrument("Olympus Dark", palette, surfaces.map(rgb), [0xA9BEBC, 0x7C9694, 0xB3C7C5])
+});
+
+#[derive(Debug, Default)]
+pub(super) struct Settings {
+    /// The settings are in the list's place.
+    pub shown: bool,
+    choice: ThemeChoice,
+    system_dark: bool,
+    /// How the system's bars were last told to look.
+    bars: Option<bool>,
+    path: Option<PathBuf>,
+}
+
+impl Settings {
+    /// As kept in `path`; `dark` (from the command line) wins until another is chosen.
+    pub fn load(path: Option<PathBuf>, dark: bool) -> Self {
+        let kept = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+        let kept = kept.as_ref().and_then(|v| v.get("theme")).and_then(Value::as_str).map_or(ThemeChoice::System, ThemeChoice::from_stored);
+        Self { choice: if dark { ThemeChoice::Dark } else { kept }, path, ..Self::default() }
+    }
+
+    fn keep(&self) {
+        let Some(path) = &self.path else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Lost, it only means choosing again.
+        let _ = std::fs::write(path, json!({"theme": self.choice.stored()}).to_string());
+    }
+
+    pub fn dark(&self) -> bool {
+        match self.choice {
+            ThemeChoice::System => self.system_dark,
+            ThemeChoice::Light => false,
+            ThemeChoice::Dark => true,
+        }
+    }
+}
+
+impl App {
+    pub fn theme(&self) -> Theme {
+        if self.settings.dark() { OLYMPUS_DARK.clone() } else { FIELD_INSTRUMENT.clone() }
+    }
+
+    /// Links in replies: the themes' accent, which their buttons do not use.
+    pub(super) fn link_color(&self) -> Color {
+        if self.settings.dark() { color!(0xF2643A) } else { color!(0x9C290B) }
+    }
+
+    pub(super) fn system_theme(&mut self, mode: Mode) {
+        self.settings.system_dark = mode == Mode::Dark;
+    }
+
+    /// Asks the platform whether it is in dark mode, where iced cannot say (Android).
+    pub(super) fn read_night(&mut self) {
+        if let Some(night) = self.opts.night {
+            self.settings.system_dark = night();
+        }
+    }
+
+    /// Asks the system whether it is dark, off the interface's thread: it may take a moment.
+    pub(super) fn ask_night(&self) -> Task<Msg> {
+        match self.opts.night {
+            Some(night) => Task::perform(async move { night() }, Msg::NightRead),
+            None => Task::none(),
+        }
+    }
+
+    /// Has the system's bars drawn to be read on the theme's background.
+    pub(super) fn report_bars(&mut self) {
+        let Some(bars) = self.opts.bars else { return };
+        let dark = self.settings.dark();
+        if self.settings.bars != Some(dark) {
+            self.settings.bars = Some(dark);
+            bars(dark);
+        }
+    }
+
+    pub(super) fn settings_update(&mut self, msg: SettingsMsg) -> Task<Msg> {
+        match msg {
+            SettingsMsg::Show => {
+                self.fling = None;
+                self.settings.shown = true;
+                self.refresh_notices();
+            }
+            SettingsMsg::Hide => {
+                self.settings.shown = false;
+                return self.restore(Some(Scroller::List));
+            }
+            SettingsMsg::Theme(choice) => {
+                self.settings.choice = choice;
+                self.settings.keep();
+            }
+        }
+        Task::none()
+    }
+
+    pub(super) fn settings_view(&self) -> Element<'_, Msg> {
+        let back = text("‹ 一覧").size(14);
+        let back = self.tappable(back, Msg::Settings(SettingsMsg::Hide), false, Length::Shrink, self.target([4, 8], [12, 12]));
+        let mut themes = row![].spacing(4);
+        for (choice, _, label) in ThemeChoice::ALL {
+            let msg = Msg::Settings(SettingsMsg::Theme(choice));
+            let selected = self.settings.choice == choice;
+            themes = themes.push(self.tappable(text(label).size(13), msg, selected, Length::Shrink, self.target([4, 10], [10, 14])));
+        }
+        let mut panel = column![back, text("テーマ").size(15), themes].spacing(10).width(Fill);
+        if let Some(notices) = self.notices_section() {
+            panel = panel.push(notices);
+        }
+        list::scrolled(panel.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(options: Options) -> App {
+        App::new(options, Instant::now()).0
+    }
+
+    fn background(app: &App) -> Color {
+        app.theme().palette().background
+    }
+
+    #[test]
+    fn the_theme_follows_the_system_until_one_is_chosen_and_is_kept() {
+        let dir = std::env::temp_dir().join(format!("hermes-settings-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let _ = std::fs::remove_file(&path);
+        let mut first = app(Options { settings: Some(path.clone()), ..Options::default() });
+        let light = background(&first);
+        let _ = first.update(Msg::SystemTheme(Mode::Dark));
+        assert_ne!(background(&first), light, "the system's");
+        let _ = first.update(Msg::Settings(SettingsMsg::Theme(ThemeChoice::Light)));
+        assert_eq!(background(&first), light);
+        let again = app(Options { settings: Some(path.clone()), ..Options::default() });
+        assert_eq!(again.settings.choice, ThemeChoice::Light);
+        // The command line's --dark wins over what was kept.
+        let forced = app(Options { settings: Some(path), dark: true, ..Options::default() });
+        assert!(forced.settings.dark());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_phone_says_when_it_is_dark() {
+        let mut phone = app(Options { night: Some(|| true), touch: true, ..Options::default() });
+        assert!(phone.settings.dark());
+        let (handle, _sent) = Handle::detached();
+        let _ = phone.on_gateway(Event::Connected { handle, cookies: None });
+        let _ = phone.update(Msg::Settings(SettingsMsg::Show));
+        let _ = phone.update(Msg::Back);
+        assert!(!phone.settings.shown);
+    }
+}

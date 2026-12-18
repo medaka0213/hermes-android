@@ -27,6 +27,7 @@ use iced::futures::stream::BoxStream;
 use jni::EnvUnowned;
 use jni::objects::{JByteArray, JClass, JObject, JString};
 use winit::platform::android::activity::AndroidApp;
+use winit::platform::android::activity::ndk::configuration::UiModeNight;
 
 const SYSTEM_FONTS: &str = "/system/fonts";
 /// Japanese first: the CJK collection also covers Latin, so it is the default face. The symbols
@@ -100,6 +101,9 @@ fn options(files: Option<&Path>) -> Options {
         opts.vault = Some(Arc::new(KeystoreVault { path: dir.join("login") }));
     }
     opts.notices = Some(Arc::new(AndroidNotices));
+    opts.night = Some(night);
+    opts.bars = Some(dark_bars);
+    opts.settings = files.map(|dir| dir.join("settings.json"));
     opts
 }
 
@@ -201,6 +205,17 @@ impl Notices for AndroidNotices {
             None => Box::pin(iced::futures::stream::pending()),
         }
     }
+}
+
+/// Whether the system is in dark mode now.
+fn night() -> bool {
+    APP.get().is_some_and(|app| app.config().ui_mode_night() == UiModeNight::Yes)
+}
+
+/// Draws the system bars' icons to be read on a dark or a light background, through
+/// `HermesActivity.setDarkBars`.
+fn dark_bars(dark: bool) {
+    call_flag(jni::jni_str!("setDarkBars"), dark);
 }
 
 /// Where the system bars, the display cutout and the keyboard cover the window, in pixels: left,

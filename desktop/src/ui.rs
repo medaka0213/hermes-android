@@ -35,8 +35,10 @@ use crate::metrics::{Open, Record, Recorder};
 mod chat;
 mod list;
 mod notices;
+mod settings;
 
 pub use notices::{Notices, Reception};
+pub use settings::ThemeChoice;
 
 type MarkdownCache = hermes_core::cache::MarkdownCache<Markdown>;
 
@@ -98,6 +100,12 @@ pub struct Options {
     pub open: Option<fn(String)>,
     /// Notifications of what happens while the app is not open.
     pub notices: Option<Arc<dyn Notices>>,
+    /// Where the reader's settings are kept.
+    pub settings: Option<PathBuf>,
+    /// Whether the system is in dark mode, where iced cannot say (Android).
+    pub night: Option<fn() -> bool>,
+    /// Has the system's bars drawn for a dark or a light background (Android).
+    pub bars: Option<fn(bool)>,
 }
 
 /// The edges of the window something else covers, in logical pixels.
@@ -113,6 +121,8 @@ pub struct Insets {
 /// slide in after the touch that brings them.
 const INSETS_SETTLE: Duration = Duration::from_millis(1200);
 const INSETS_POLL: Duration = Duration::from_millis(150);
+/// How often a desktop that does not announce its theme changes is asked for it again.
+const NIGHT_POLL: Duration = Duration::from_secs(5);
 
 /// Which of the two fills a narrow window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -325,7 +335,9 @@ pub struct App {
     list: list::List,
     /// The window has the focus: on Android, that the app is in front.
     focused: bool,
-    /// The notification settings, where the platform has notifications.
+    /// The theme, and whether the settings are shown.
+    settings: settings::Settings,
+    /// What the notification settings show, where the platform has notifications.
     notices: notices::Panel,
     /// The conversation the platform was last told is on screen.
     viewing: Option<String>,
@@ -400,6 +412,13 @@ pub enum Msg {
     Composing(bool),
     /// The list's search, filters and actions.
     List(list::ListMsg),
+    /// The settings.
+    Settings(settings::SettingsMsg),
+    /// The system went dark or light.
+    SystemTheme(iced::theme::Mode),
+    /// Time to ask the desktop whether it is dark, and the answer.
+    Night,
+    NightRead(bool),
     /// The notification settings.
     Notify(notices::NoticeMsg),
     /// A notification of this conversation was tapped.
@@ -509,6 +528,7 @@ impl App {
             chat: chat::Chat::default(),
             list: list::List::default(),
             focused: true,
+            settings: settings::Settings::load(opts.settings.clone(), opts.dark),
             notices: notices::Panel::default(),
             viewing: None,
             pending_open: None,
@@ -519,6 +539,8 @@ impl App {
             opts,
         };
         app.watch_insets();
+        app.read_night();
+        app.report_bars();
         app.login = app.opts.vault.as_ref().and_then(|v| v.load()).and_then(|data| SavedLogin::from_bytes(&data));
         let mut task = Task::none();
         if app.opts.token_file.is_some() {
@@ -527,6 +549,11 @@ impl App {
             }
         } else {
             app.resume_saved_login();
+        }
+        // A desktop says when its theme changes, not what it is at the start: it is asked.
+        // (Android's night mode is read directly.)
+        if app.opts.night.is_none() {
+            task = Task::batch([task, iced::system::theme().map(Msg::SystemTheme)]);
         }
         (app, task)
     }
@@ -604,7 +631,7 @@ impl App {
             notices.signed_out();
         }
         self.pending_open = None;
-        self.notices.shown = false;
+        self.settings.shown = false;
         let account = self.account.take();
         // The saved session is the shown account's, or, while a sign-in elsewhere is still on its
         // way, another one's, which is left alone. Cookies only go back where they came from.
@@ -632,10 +659,6 @@ impl App {
             Some(t) if !t.title.is_empty() => format!("{} — Hermes Desktop Lite", t.title),
             _ => "Hermes Desktop Lite".into(),
         }
-    }
-
-    pub fn theme(&self) -> Theme {
-        if self.opts.dark { Theme::Dark } else { Theme::Light }
     }
 
     /// `context` names the server and account. Conversations from another one are dropped first, so
@@ -729,6 +752,13 @@ impl App {
         }
         subs.push(iced::event::listen_with(platform_event));
         subs.extend(self.notice_opens());
+        if self.opts.night.is_none() {
+            subs.push(iced::system::theme_changes().map(Msg::SystemTheme));
+        }
+        // A desktop whose changes the window does not hear (Linux, see main.rs) is asked again.
+        if self.opts.night.is_some() && !self.opts.touch {
+            subs.push(iced::time::every(NIGHT_POLL).map(|_| Msg::Night));
+        }
         Subscription::batch(subs)
     }
 
@@ -754,6 +784,7 @@ impl App {
         if let Some(insets) = self.opts.insets {
             self.insets = insets();
         }
+        self.read_night();
     }
 
     /// The pane a narrow layout hid and the current, wider one shows again. Hidden, its scroller
@@ -781,7 +812,7 @@ impl App {
     }
 
     fn back(&mut self) -> Task<Msg> {
-        if self.list_visible() && (self.close_actions() || std::mem::take(&mut self.notices.shown)) {
+        if self.list_visible() && (self.close_actions() || std::mem::take(&mut self.settings.shown)) {
             return self.restore(Some(Scroller::List));
         }
         if self.narrow() && self.thread_in_front() {
@@ -995,6 +1026,7 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         let task = self.apply(msg);
         self.report_viewing();
+        self.report_bars();
         task
     }
 
@@ -1100,7 +1132,12 @@ impl App {
             Msg::Compose(action) => self.chat.composer.perform(action),
             Msg::Composing(composing) => self.chat.composing = composing,
             Msg::List(msg) => return self.list_update(msg),
-            Msg::Notify(msg) => return self.notice_update(msg),
+            Msg::Notify(msg) => self.notice_update(msg),
+            Msg::Settings(msg) => return self.settings_update(msg),
+            Msg::SystemTheme(mode) => self.system_theme(mode),
+            // Read off the interface's thread: asking the desktop may take a moment.
+            Msg::Night => return self.ask_night(),
+            Msg::NightRead(dark) => self.system_theme(if dark { iced::theme::Mode::Dark } else { iced::theme::Mode::Light }),
             Msg::OpenConversation(session) => return self.open_conversation(session),
             Msg::Focused(focused) => {
                 // Back in front: catch up on what happened meanwhile.
@@ -1110,13 +1147,16 @@ impl App {
                     self.list_changed();
                 }
                 // Back from the system's permission question or settings.
+                let mut asked = Task::none();
                 if focused {
+                    asked = self.ask_night();
                     self.refresh_notices();
                     let signed_in = self.phase == Phase::Online && self.account.is_some();
                     if let Some(notices) = self.opts.notices.as_ref().filter(|_| signed_in && back) {
                         notices.signed_in();
                     }
                 }
+                return asked;
             }
             Msg::Submit => self.submit_primary(),
             Msg::Queue => self.submit(true),
@@ -1764,12 +1804,19 @@ impl App {
             let style = if selected { container::bordered_box } else { container::transparent };
             mouse_area(container(content).padding(padding).width(width).style(style)).on_release(Msg::Tap(Box::new(msg))).into()
         } else {
-            button(content)
-                .width(width)
-                .padding(padding)
-                .style(if selected { button::secondary } else { button::text })
-                .on_press(msg)
-                .into()
+            // The one chosen is set on the page's own colour, on which the fainter lines stay
+            // readable.
+            let chosen = |theme: &Theme, _| {
+                let page = theme.extended_palette().background.base;
+                button::Style {
+                    background: Some(page.color.into()),
+                    text_color: page.text,
+                    border: iced::border::rounded(4),
+                    ..button::Style::default()
+                }
+            };
+            let button = button(content).width(width).padding(padding).on_press(msg);
+            if selected { button.style(chosen).into() } else { button.style(button::text).into() }
         }
     }
 
@@ -1915,7 +1962,8 @@ impl App {
 
     /// A reply body, with links that open in the browser.
     fn markdown_view<'a>(&'a self, items: &'a [markdown::Item]) -> Element<'a, Msg> {
-        let settings = markdown::Settings::with_text_size(15, &self.theme());
+        let mut settings = markdown::Settings::with_text_size(15, &self.theme());
+        settings.style.link_color = self.link_color();
         if self.opts.touch {
             // A link is followed on a tap only: not by a drag that starts on it.
             let md = markdown::view_with(items, settings, &crate::touch::Viewer)

@@ -417,8 +417,8 @@ impl App {
 
     pub(super) fn sidebar(&self) -> Element<'_, Msg> {
         let width = if self.narrow() { Length::Fill } else { Length::Fixed(SIDEBAR_WIDTH) };
-        if self.notices.shown {
-            return panel(self.notices_view(), width);
+        if self.settings.shown {
+            return panel(self.settings_view(), width);
         }
         let session = self.list.acting.as_ref().and_then(|a| Some((a, self.sessions.iter().find(|s| s.id == a.session)?)));
         if let Some((acting, row)) = session {
@@ -464,19 +464,15 @@ impl App {
     fn list_head(&self) -> Element<'_, Msg> {
         // Every part keeps its place, so that the search field keeps its focus (see
         // `composer_view`).
-        let account: Element<'_, Msg> = match &self.account {
-            Some((endpoint, user)) => {
-                let who = text(format!("{user} @ {}", endpoint.host)).size(12).style(text::secondary).width(Fill);
-                let out = self.tappable(text("ログアウト").size(12), Msg::SignOut, true, Length::Shrink, self.target([4, 10], [10, 12]));
-                let mut line = row![who].spacing(8).align_y(iced::Alignment::Center);
-                if self.opts.notices.is_some() {
-                    let msg = Msg::Notify(notices::NoticeMsg::Show);
-                    line = line.push(self.tappable(text("通知").size(12), msg, true, Length::Shrink, self.target([4, 10], [10, 12])));
-                }
-                line.push(out).into()
-            }
-            None => Column::new().into(),
-        };
+        let who = self.account.as_ref().map(|(endpoint, user)| format!("{user} @ {}", endpoint.host)).unwrap_or_default();
+        let who = text(who).size(12).style(text::secondary).width(Fill);
+        let show = Msg::Settings(settings::SettingsMsg::Show);
+        let show = self.tappable(text("設定").size(12), show, true, Length::Shrink, self.target([4, 10], [10, 12]));
+        let mut account = row![who, show].spacing(8).align_y(iced::Alignment::Center);
+        if self.account.is_some() {
+            let out = self.tappable(text("ログアウト").size(12), Msg::SignOut, true, Length::Shrink, self.target([4, 10], [10, 12]));
+            account = account.push(out);
+        }
         let status: Element<'_, Msg> = match &self.phase {
             Phase::Online => text(format!("接続中 · {} 件", self.sessions.len())).size(12).style(text::secondary).into(),
             Phase::Connecting => text("接続しています…").size(12).style(text::secondary).into(),
