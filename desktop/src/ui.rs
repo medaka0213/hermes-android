@@ -39,8 +39,10 @@ mod chat;
 mod clipboard;
 mod command;
 mod list;
+mod marks;
 mod message;
 mod notices;
+mod profile;
 mod reply;
 mod settings;
 mod share;
@@ -76,6 +78,8 @@ const LONG_PRESS: Duration = Duration::from_millis(500);
 const REVEAL_MARGIN: f32 = 8.0;
 /// Scrolled this far up from the newest row, the reader is reading, not following.
 const HOLD: f32 = 40.0;
+/// Unread conversations looked into for a failure after one list read.
+const CHECKS: usize = 8;
 /// How long after a change the screen is read for a screen reader.
 const READ_AFTER: Duration = Duration::from_millis(150);
 
@@ -264,8 +268,16 @@ enum Call {
     Respond { session: String, prompt: String, typed: Option<String> },
     /// What the listed conversations are doing.
     Activities,
+    Profiles,
+    /// A subscription still on its way for the profile left: it ends where it began.
+    Leaving { profile: Option<String> },
+    /// What happened in an unread conversation that brought it to `count` messages; `again`
+    /// once it is asked from the start of the server's replay.
+    Check { session: String, count: u64, again: bool },
+    /// The projects a conversation can be moved to.
+    Projects { session: String },
     /// A change to a conversation; `again` once it has been sent with the current fences.
-    Mutate { session: String, change: list::Mutation, again: bool },
+    Mutate { session: String, change: list::Mutation, again: bool, profile: Option<String> },
     /// Nothing to do with the reply.
     Ignore,
 }
@@ -375,6 +387,8 @@ pub struct App {
     /// Completions, and the panel a command opened.
     commands: command::Commands,
     clip: clipboard::Clip,
+    profiles: profile::Profiles,
+    marks: marks::Marks,
     /// A screen reader is on: the screen is read for it after what changes it.
     reading: bool,
     /// A reading is on its way.
@@ -589,6 +603,8 @@ impl App {
             retry_pending: None,
             commands: command::Commands::default(),
             clip: clipboard::Clip::default(),
+            profiles: profile::Profiles::new(opts.settings.as_ref().map(|p| p.with_file_name("profile.json"))),
+            marks: marks::Marks::load(opts.settings.as_ref().map(|p| p.with_file_name("seen.json"))),
             reading: false,
             reading_due: false,
             read: Vec::new(),
@@ -724,6 +740,8 @@ impl App {
     fn connect(&mut self, endpoint: Endpoint, auth: Auth, context: String) {
         if self.context.as_deref() != Some(context.as_str()) {
             self.forget_conversations();
+            self.profiles.enter(&context);
+            self.marks.scope(self.profiles.scope());
             self.context = Some(context);
         }
         self.generation += 1;
@@ -1004,8 +1022,12 @@ impl App {
         operation::scroll_by(id, scrollable::AbsoluteOffset { x: 0.0, y: delta })
     }
 
-    fn call(&mut self, method: &'static str, params: serde_json::Value, decode: Decode, purpose: Call) -> bool {
+    fn call(&mut self, method: &'static str, mut params: serde_json::Value, decode: Decode, purpose: Call) -> bool {
         let Some(handle) = &self.gateway else { return false };
+        // Every call is about the chosen profile's conversations.
+        if let Some(profile) = self.profiles.chosen.as_ref().filter(|_| method != "profiles.list") {
+            params["profile"] = json!(profile);
+        }
         match handle.call(method, params, decode) {
             Some(id) => {
                 self.calls.insert(id, purpose);
@@ -1030,6 +1052,7 @@ impl App {
             return;
         }
         self.list.stale = false;
+        self.list.requested += 1;
         // What the conversations are doing is asked for only where the list is watched (see polling).
         if self.polling() {
             self.read_activities();
@@ -1069,10 +1092,84 @@ impl App {
             .collect();
         rows.splice(0..0, unlisted);
         self.sessions = rows;
+        self.check_unread();
         self.drop_actions_of_the_gone();
         if let Some(thread) = &mut self.thread {
             if let Some(row) = self.sessions.iter().find(|s| s.id == thread.session_id && !s.title.is_empty()) {
                 thread.title = row.title.clone();
+            }
+        }
+    }
+
+    /// The conversation the reader has in front of them.
+    fn on_screen(&self) -> Option<&str> {
+        let shown = self.focused && self.phase == Phase::Online && (!self.narrow() || self.thread_in_front());
+        self.selected.as_deref().filter(|_| shown)
+    }
+
+    /// Keeps the read marks in step with what is on screen.
+    fn note_viewed(&mut self) {
+        // Read once its newest rows are in: a conversation shown from the cache, or not yet loaded,
+        // has not been seen as it is now.
+        let settled = self.applied_read >= self.reads;
+        let now = self
+            .on_screen()
+            .filter(|id| settled && self.thread.as_ref().is_some_and(|t| t.loaded && t.session_id == *id))
+            .map(str::to_string);
+        let (live, chat, sessions) = (self.chat.live.as_ref(), &self.chat, &self.sessions);
+        let next = self.list.requested + 1;
+        // One left while its turn runs still has its reply to come.
+        let running = |id: &str| {
+            live.filter(|l| l.session_id == id).or_else(|| chat.parked(id)).is_some_and(|l| l.running)
+                || sessions.iter().any(|s| s.id == id && s.running)
+        };
+        let left = self.marks.viewing(now.as_deref(), sessions, running, next);
+        self.marks.keep();
+        if left {
+            // What the one left held was on screen, and no more than this read says.
+            self.read_list();
+        }
+    }
+
+    /// Records what the list says is new, and asks whether the unread ones ended in failure.
+    fn check_unread(&mut self) {
+        self.marks.listed(&self.sessions, self.list.requested);
+        self.check_more();
+    }
+
+    /// Looks into as many more of the unread conversations as may be asked about at once.
+    fn check_more(&mut self) {
+        let asked = self.calls.values().filter(|c| matches!(c, Call::Check { .. })).count();
+        for (session, count) in self.marks.to_check(&self.sessions, CHECKS.saturating_sub(asked)) {
+            let call = Call::Check { session: session.clone(), count, again: false };
+            self.call("session.events.since", json!({"session_id": session}), Decode::Value, call);
+        }
+    }
+
+    fn on_checked(&mut self, session: String, count: u64, again: bool, reply: Reply) {
+        // Superseded by a check of a newer count: what it found is not about what is listed now.
+        if !self.marks.latest_check(&session, count) {
+            return;
+        }
+        let Reply::Value(result) = reply else {
+            self.marks.uncheck(&session);
+            return;
+        };
+        let epoch = result.get("replay_epoch").and_then(serde_json::Value::as_str).filter(|e| !e.is_empty());
+        let missing = result.get("snapshot_required").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        match epoch {
+            // Nothing of the server's replay was seen yet: all of it is asked for.
+            Some(epoch) if missing && !again => {
+                let params = json!({"session_id": session, "replay_epoch": epoch, "last_sequence": 0});
+                let call = Call::Check { session, count, again: true };
+                self.call("session.events.since", params, Decode::Value, call);
+            }
+            _ => {
+                if hermes_core::watch::ended_in_failure(&result) {
+                    self.marks.failed(&session, count);
+                    self.marks.keep();
+                }
+                self.check_more();
             }
         }
     }
@@ -1095,6 +1192,7 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         let reads = matches!(msg, Msg::Describe | Msg::Described(_));
         let task = self.apply(msg);
+        self.note_viewed();
         self.report_viewing();
         self.report_bars();
         if !self.reading || self.reading_due || reads {
@@ -1370,6 +1468,7 @@ impl App {
                 self.retries = 0;
                 self.gateway = Some(handle);
                 self.phase = Phase::Online;
+                self.read_profiles();
                 self.read_list();
                 if let Some(notices) = self.opts.notices.as_ref().filter(|_| self.account.is_some()) {
                     notices.signed_in();
@@ -1404,6 +1503,12 @@ impl App {
                 self.recorder.note(&format!("disconnected reason={reason}"));
                 self.gateway = None;
                 self.commands_disconnected();
+                for call in self.calls.values() {
+                    if let Call::Check { session, .. } = call {
+                        self.marks.uncheck(session);
+                    }
+                }
+                self.marks.disconnected();
                 self.calls.clear();
                 self.opening = false;
                 self.older_pending = false;
@@ -1459,7 +1564,11 @@ impl App {
                 self.list_error = Some(reason);
             }
             (Call::Activities, reply) => self.on_activities(reply),
-            (Call::Mutate { session, change, again }, reply) => return self.on_mutated(session, change, again, reply),
+            (Call::Profiles, reply) => return self.on_profiles(reply),
+            (Call::Leaving { profile }, reply) => self.on_left(profile, reply),
+            (Call::Check { session, count, again }, reply) => self.on_checked(session, count, again, reply),
+            (Call::Projects { session }, reply) => self.on_projects(&session, reply),
+            (Call::Mutate { session, change, again, profile }, reply) => return self.on_mutated(session, change, again, profile, reply),
             (Call::Command(asked), reply) => return self.on_command(asked, reply),
             (Call::Attach { session, visit }, reply) => return self.on_attached(session, visit, reply),
             (Call::Create { visit }, reply) => return self.on_created(visit, reply),

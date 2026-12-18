@@ -18,11 +18,13 @@ use serde_json::{Map, Value, json};
 use crate::gateway::{self, Decode, Event, Handle, Reply};
 use crate::live::{GatewayEvent, Live, Prompt, PromptKind};
 use crate::net::{Auth, Cookies, Endpoint};
-use crate::session::SavedLogin;
+use crate::session::{SavedLogin, account_context, chosen_profile};
 use crate::transcript::{self, SessionRow};
 
 /// How often everything is compared again, to cover a change that was not told.
 const RECONCILE: Duration = Duration::from_secs(120);
+/// For a profile that is not the server's default, whose changes the Gateway does not announce.
+const RECONCILE_UNANNOUNCED: Duration = Duration::from_secs(30);
 /// Changes told close together are looked at once.
 const SETTLE: Duration = Duration::from_millis(350);
 const RETRY_FIRST: Duration = Duration::from_secs(2);
@@ -700,6 +702,22 @@ impl Watcher {
     }
 }
 
+/// Whether the last turn that ended in these replayed events (`session.events.since`) failed.
+/// One stopped after a failure did not.
+pub fn ended_in_failure(replay: &Value) -> bool {
+    let frames = replay.get("events").and_then(Value::as_array).into_iter().flatten();
+    let mut failed = false;
+    for event in frames.filter_map(GatewayEvent::from_params) {
+        match event.kind.as_str() {
+            "message.start" => failed = false,
+            "error" => failed = true,
+            "message.complete" => failed = news(&event) == Some(Kind::Failed),
+            _ => {}
+        }
+    }
+    failed
+}
+
 /// How a question or an approval is told.
 fn words(prompt: &Prompt) -> (Kind, String) {
     match prompt.kind {
@@ -841,6 +859,10 @@ pub trait Host: Send + Sync {
     /// What [`Self::remember`] was last given.
     fn recall(&self) -> Option<String>;
     fn remember(&self, memory: &str);
+    /// The profile chosen in the app, as [`crate::session::profile_choice`] wrote it.
+    fn profile_choice(&self) -> Option<String> {
+        None
+    }
 }
 
 /// How one connection ended.
@@ -861,9 +883,15 @@ pub async fn run(host: &dyn Host) {
             host.state(State::SignIn);
             return;
         };
-        watcher.for_account(&format!("{}#{}", login.origin, login.user));
+        let context = account_context(&login.origin, &login.user);
+        let profile = host.profile_choice().and_then(|data| chosen_profile(&data, &context));
+        // Another profile's conversations are new ones to remember: what is there is not news.
+        match &profile {
+            Some(profile) => watcher.for_account(&format!("{}#{}#{profile}", login.origin, login.user)),
+            None => watcher.for_account(&format!("{}#{}", login.origin, login.user)),
+        }
         host.state(State::Connecting);
-        match connection(host, &mut watcher, &login, &endpoint, &mut delay).await {
+        match connection(host, &mut watcher, &login, &endpoint, profile.as_deref(), &mut delay).await {
             Ended::Refused => refused = Some(login.cookies),
             Ended::Lost => {
                 refused = None;
@@ -875,7 +903,14 @@ pub async fn run(host: &dyn Host) {
     }
 }
 
-async fn connection(host: &dyn Host, watcher: &mut Watcher, login: &SavedLogin, endpoint: &Endpoint, delay: &mut Duration) -> Ended {
+async fn connection(
+    host: &dyn Host,
+    watcher: &mut Watcher,
+    login: &SavedLogin,
+    endpoint: &Endpoint,
+    profile: Option<&str>,
+    delay: &mut Duration,
+) -> Ended {
     let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel::<Event<()>>();
     let auth = Auth::Session(login.cookies.clone());
     let serve = async move {
@@ -890,7 +925,7 @@ async fn connection(host: &dyn Host, watcher: &mut Watcher, login: &SavedLogin, 
     let drive = async {
         let mut handle: Option<Handle> = None;
         let mut calls: HashMap<u64, Purpose> = HashMap::new();
-        let mut tick = tokio::time::interval(RECONCILE);
+        let mut tick = tokio::time::interval(if profile.is_some() { RECONCILE_UNANNOUNCED } else { RECONCILE });
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await;
         let mut soon: Option<tokio::time::Instant> = None;
@@ -939,7 +974,10 @@ async fn connection(host: &dyn Host, watcher: &mut Watcher, login: &SavedLogin, 
             };
             for step in steps {
                 match step {
-                    Step::Call { method, params, purpose } => {
+                    Step::Call { method, mut params, purpose } => {
+                        if let Some(profile) = profile {
+                            params["profile"] = json!(profile);
+                        }
                         if let Some(id) = handle.as_ref().and_then(|h| h.call(method, params, Decode::Value)) {
                             calls.insert(id, purpose);
                         }
@@ -1185,6 +1223,13 @@ mod tests {
     }
 
     #[test]
+    fn only_the_last_turn_says_whether_a_conversation_failed() {
+        let failed = vec![frame(1, "message.start", json!({})), frame(2, "message.complete", json!({"status": "error"}))];
+        assert!(ended_in_failure(&since(failed.clone()).unwrap()));
+        let stopped = vec![frame(3, "message.start", json!({})), frame(4, "message.complete", json!({"status": "interrupted"}))];
+        assert!(!ended_in_failure(&since([failed, stopped].concat()).unwrap()));
+    }
+
     fn a_failure_told_before_a_drop_is_not_told_again() {
         let (mut watcher, _) = following(json!([]));
         watcher.event(&event(4, "message.start", "s", json!({})));

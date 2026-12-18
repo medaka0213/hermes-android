@@ -97,10 +97,9 @@ impl App {
     /// Tells the platform which conversation is on screen, when that changes.
     pub(super) fn report_viewing(&mut self) {
         let Some(notices) = &self.opts.notices else { return };
-        let on_screen = self.focused && self.phase == Phase::Online && (!self.narrow() || self.thread_in_front());
-        let viewing = self.selected.as_ref().filter(|_| on_screen);
-        if viewing != self.viewing.as_ref() {
-            self.viewing = viewing.cloned();
+        let viewing = self.on_screen().map(str::to_string);
+        if viewing != self.viewing {
+            self.viewing = viewing;
             notices.viewing(self.viewing.as_deref());
         }
     }
