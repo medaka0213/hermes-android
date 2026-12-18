@@ -200,7 +200,8 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onImageP
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
         let name = name.try_to_string(env).unwrap_or_else(|_| "photo.jpg".into());
-        let picked = if data.as_ref().as_raw().is_null() {
+        // `as_ref` is implemented for both the array and `JObject`; the null check wants the object.
+        let picked = if AsRef::<JObject>::as_ref(&data).as_raw().is_null() {
             hermes_desktop::ui::Picked::Failed
         } else {
             match env.convert_byte_array(&data) {
