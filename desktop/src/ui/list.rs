@@ -58,6 +58,8 @@ pub(super) enum Mutation {
     Delete,
     /// A conversation of this one up to the row given.
     Branch(i64),
+    /// The conversation's history summarised to free its context.
+    Compress,
 }
 
 impl Mutation {
@@ -68,6 +70,7 @@ impl Mutation {
             Self::Archive => ("archive", json!({"archived": true})),
             Self::Delete => ("delete", json!({})),
             Self::Branch(row) => ("branch", json!({"through_message_id": row})),
+            Self::Compress => ("compress", json!({})),
         }
     }
 
@@ -75,6 +78,7 @@ impl Mutation {
         if reason == "session_busy" {
             return match self {
                 Self::Branch(_) => "実行中の会話は分岐できません。返信が終わってから、もう一度試してください。".into(),
+                Self::Compress => "実行中の会話は圧縮できません。返信が終わってから、もう一度試してください。".into(),
                 _ => "実行中の会話は削除できません。停止してから、もう一度試してください。".into(),
             };
         }
@@ -84,6 +88,7 @@ impl Mutation {
             Self::Archive => "アーカイブできませんでした",
             Self::Delete => "削除できませんでした",
             Self::Branch(_) => "分岐できませんでした",
+            Self::Compress => "圧縮できませんでした",
         };
         format!("{what}（{reason}）")
     }
@@ -346,7 +351,7 @@ impl App {
     pub(super) fn on_mutated(&mut self, session: String, change: Mutation, again: bool, reply: Reply) -> Task<Msg> {
         let reason = match reply {
             Reply::Stale { revision, generation } if !again => {
-                let generation = matches!(change, Mutation::Delete | Mutation::Branch(_)).then_some(generation);
+                let generation = matches!(change, Mutation::Delete | Mutation::Branch(_) | Mutation::Compress).then_some(generation);
                 if self.mutate(session.clone(), change.clone(), revision, generation, true) {
                     return Task::none();
                 }
@@ -358,7 +363,7 @@ impl App {
             _ => "応答を読み取れませんでした".to_string(),
         };
         let text = change.failed(&reason);
-        if let Mutation::Branch(_) = change {
+        if matches!(change, Mutation::Branch(_) | Mutation::Compress) {
             self.note(&session, text);
         } else {
             // The panel shows the reason only while it is up: it was closed, or its conversation left
@@ -383,6 +388,14 @@ impl App {
     /// The Gateway made the change: the list says so at once, and is read again.
     fn applied(&mut self, session: &str, change: Mutation, result: &Value) -> Task<Msg> {
         match change {
+            Mutation::Compress => {
+                self.read_list();
+                if self.selected.as_deref() == Some(session) {
+                    self.chat.notice = Some("会話を圧縮しました".into());
+                    self.read_latest(session, Fetch::Refresh);
+                }
+                return Task::none();
+            }
             Mutation::Branch(_) => {
                 self.read_list();
                 let branch = result.get("branched_session_id").and_then(Value::as_str).filter(|id| !id.is_empty());

@@ -34,6 +34,7 @@ use crate::clock;
 use crate::metrics::{Open, Record, Recorder};
 
 mod chat;
+mod command;
 mod list;
 mod message;
 mod notices;
@@ -236,11 +237,14 @@ enum Call {
     /// `session.resume` for the selection numbered `visit`.
     Attach { session: String, visit: u64 },
     Create { visit: u64 },
-    /// `composed`: it came from the composer, which empties once it is accepted.
-    Submit { session: String, text: String, queued: bool, composed: bool },
+    /// `composed`: it came from the composer, which empties once it is accepted. `locks`: nothing
+    /// else is sent until it is answered.
+    Submit { session: String, text: String, queued: bool, composed: bool, locks: bool },
     Steer { session: String, text: String },
     /// `turn`: the one it was asked to stop.
     Interrupt { session: String, turn: u64 },
+    /// A command, or what can complete the word being typed.
+    Command(command::Asked),
     /// An answer, with the composer's text it came from.
     Respond { session: String, prompt: String, typed: Option<String> },
     /// What the listed conversations are doing.
@@ -351,6 +355,8 @@ pub struct App {
     retries: u32,
     /// A try to reconnect is waiting its turn.
     retry_pending: Option<u64>,
+    /// Completions, and the panel a command opened.
+    commands: command::Commands,
     /// Newest pages asked for, and the newest of those whose rows are shown.
     reads: u64,
     applied_read: u64,
@@ -409,6 +415,8 @@ pub enum Msg {
     JumpToLatest,
     /// Something done with the message of this row.
     Message(message::MessageOp, i64),
+    /// Completions, and the panel a command opened.
+    Command(command::CommandMsg),
     Compose(iced::widget::text_editor::Action),
     /// The composer's main button: send, or steer the running turn.
     Submit,
@@ -419,7 +427,7 @@ pub enum Msg {
     StreamMeasured(Size),
     AutoReconnect(u64),
     /// Whether the keyboard is composing text.
-    Composing(bool),
+    Composing(String),
     /// The list's search, filters and actions.
     List(list::ListMsg),
     /// The settings.
@@ -477,10 +485,10 @@ fn platform_event(event: iced::Event, status: iced::event::Status, window: windo
             Some(Msg::Back)
         }
         iced::Event::Touch(event) => Some(Msg::Touch(event)),
-        iced::Event::InputMethod(event) => Some(Msg::Composing(matches!(
-            event,
-            iced::advanced::input_method::Event::Preedit(text, _) if !text.is_empty()
-        ))),
+        iced::Event::InputMethod(event) => Some(Msg::Composing(match event {
+            iced::advanced::input_method::Event::Preedit(text, _) => text,
+            _ => String::new(),
+        })),
         _ => None,
     }
 }
@@ -544,6 +552,7 @@ impl App {
             pending_open: None,
             retries: 0,
             retry_pending: None,
+            commands: command::Commands::default(),
             reads: 0,
             applied_read: 0,
             opts,
@@ -691,6 +700,7 @@ impl App {
 
     fn forget_conversations(&mut self) {
         self.chat = chat::Chat::default();
+        self.commands = command::Commands::default();
         self.list.forget_server();
         self.pane = Pane::List;
         self.sessions.clear();
@@ -822,6 +832,9 @@ impl App {
     }
 
     fn back(&mut self) -> Task<Msg> {
+        if self.thread_in_front() && self.close_panel() {
+            return Task::none();
+        }
         if self.list_visible() && (self.close_actions() || std::mem::take(&mut self.settings.shown)) {
             return self.restore(Some(Scroller::List));
         }
@@ -1140,8 +1153,16 @@ impl App {
                     return self.reconnect();
                 }
             }
-            Msg::Compose(action) => self.chat.composer.perform(action),
-            Msg::Composing(composing) => self.chat.composing = composing,
+            Msg::Compose(action) => {
+                self.chat.composer.perform(action);
+                self.complete();
+            }
+            Msg::Composing(preedit) => {
+                self.chat.composing = !preedit.is_empty();
+                self.commands.composing(preedit);
+                self.complete();
+            }
+            Msg::Command(msg) => return self.command_update(msg),
             Msg::List(msg) => return self.list_update(msg),
             Msg::Notify(msg) => self.notice_update(msg),
             Msg::Settings(msg) => return self.settings_update(msg),
@@ -1170,7 +1191,11 @@ impl App {
                 return asked;
             }
             Msg::Submit => self.submit_primary(),
-            Msg::Queue => self.submit(true),
+            Msg::Queue => {
+                if !self.run_typed_command() {
+                    self.submit(true);
+                }
+            }
             Msg::Stop => self.stop_turn(),
             Msg::Respond { prompt, value } => self.respond(&prompt, value, None),
             Msg::Pick(prompt, choice) => self.toggle_pick(&prompt, choice),
@@ -1306,6 +1331,7 @@ impl App {
             Event::Disconnected { reason, sign_in } => {
                 self.recorder.note(&format!("disconnected reason={reason}"));
                 self.gateway = None;
+                self.commands_disconnected();
                 self.calls.clear();
                 self.opening = false;
                 self.older_pending = false;
@@ -1362,9 +1388,15 @@ impl App {
             }
             (Call::Activities, reply) => self.on_activities(reply),
             (Call::Mutate { session, change, again }, reply) => return self.on_mutated(session, change, again, reply),
+            (Call::Command(asked), reply) => return self.on_command(asked, reply),
             (Call::Attach { session, visit }, reply) => return self.on_attached(session, visit, reply),
             (Call::Create { visit }, reply) => return self.on_created(visit, reply),
-            (Call::Submit { session, text, queued, composed }, reply) => return self.on_submitted(session, text, queued, composed, reply),
+            (Call::Submit { session, text, queued, composed, locks }, reply) => {
+                if locks && self.chat.sending.as_deref() == Some(session.as_str()) {
+                    self.chat.sending = None;
+                }
+                return self.on_submitted(session, text, queued, composed, reply);
+            }
             (Call::Steer { session, text }, reply) => self.on_steered(&session, &text, reply),
             (Call::Interrupt { session, turn }, reply) => self.on_interrupted(&session, turn, reply),
             (Call::Respond { session, prompt, typed }, reply) => self.on_responded(&session, &prompt, typed, reply),
