@@ -120,6 +120,8 @@ enum Pane {
 enum Scroller {
     List,
     Thread,
+    /// The question or approval above the composer.
+    Prompt,
 }
 
 /// The finger on the screen, followed to tell taps from drags and to measure flicks.
@@ -171,10 +173,10 @@ fn flick(g: &Gesture, position: Point, now: Instant) -> Option<Fling> {
         return None;
     }
     // The conversation is anchored to its bottom, so its offset grows as the finger moves down
-    // (towards older rows); the list's offset grows as it moves up.
+    // (towards older rows); the others' offsets grow as it moves up.
     let velocity = match g.scroller {
         Scroller::Thread => finger,
-        Scroller::List => -finger,
+        Scroller::List | Scroller::Prompt => -finger,
     };
     Some(Fling { scroller: g.scroller, velocity, last: now })
 }
@@ -219,6 +221,8 @@ enum Call {
     Steer { session: String, text: String },
     /// `turn`: the one it was asked to stop.
     Interrupt { session: String, turn: u64 },
+    /// An answer, with the composer's text it came from.
+    Respond { session: String, prompt: String, typed: Option<String> },
     /// Nothing to do with the reply.
     Ignore,
 }
@@ -284,8 +288,9 @@ pub struct App {
     started: Instant,
     list_pending_draw: bool,
     startup_reported: bool,
-    /// The window's width in logical pixels.
+    /// The window's width and height in logical pixels.
     width: f32,
+    height: f32,
     pane: Pane,
     gesture: Option<Gesture>,
     /// What a touch control asked for on its release, waiting for the finger's own release to say
@@ -293,6 +298,8 @@ pub struct App {
     pending_tap: Option<Box<Msg>>,
     /// What a long press would do, waiting for the finger's own press (see `Msg::Hold`).
     pending_hold: Option<Box<Msg>>,
+    /// Whose scroller the finger coming down is on, where its place alone does not say.
+    pending_scroller: Option<Scroller>,
     /// Touches so far (`Gesture::seq`).
     touches: u64,
     fling: Option<Fling>,
@@ -337,6 +344,8 @@ pub enum Msg {
     Tap(Box<Msg>),
     /// A press on something a long press acts on: what it does.
     Hold(Box<Msg>),
+    /// A finger came down on the question or approval card.
+    PromptTouched,
     /// The touch with this number has been down for [`LONG_PRESS`].
     LongPress(u64),
     /// Puts the text of the row with this key on the clipboard.
@@ -371,6 +380,14 @@ pub enum Msg {
     AutoReconnect(u64),
     /// Whether the keyboard is composing text.
     Composing(bool),
+    /// An answer to the question with this id: an approval's choice, or a clarify's answer.
+    Respond { prompt: String, value: String },
+    /// Picks or drops one of the choices of a question that takes several.
+    /// A choice of a question, and the question it was made for.
+    Pick(String, String),
+    /// The answer button of a question, pressed for it.
+    Answer(String),
+    SendPicked,
     BenchNext,
     BenchTimeout(u64),
 }
@@ -381,6 +398,10 @@ fn scroller_id() -> iced::widget::Id {
 
 fn list_id() -> iced::widget::Id {
     iced::widget::Id::new("list")
+}
+
+fn prompt_scroller_id() -> iced::widget::Id {
+    iced::widget::Id::new("prompt")
 }
 
 fn signin_id() -> iced::widget::Id {
@@ -446,10 +467,12 @@ impl App {
             list_pending_draw: false,
             startup_reported: false,
             width: 1120.0,
+            height: 760.0,
             pane: Pane::List,
             gesture: None,
             pending_tap: None,
             pending_hold: None,
+            pending_scroller: None,
             touches: 0,
             fling: None,
             insets: Insets::default(),
@@ -699,7 +722,8 @@ impl App {
             Some(Scroller::Thread) => {
                 operation::scroll_to(scroller_id(), scrollable::AbsoluteOffset { x: 0.0, y: self.window.from_bottom })
             }
-            None => Task::none(),
+            // Its scroller is not one that comes and goes with a pane.
+            Some(Scroller::Prompt) | None => Task::none(),
         }
     }
 
@@ -726,12 +750,13 @@ impl App {
             touch::Event::FingerPressed { id, position } => {
                 // Asked for by what is under this finger, so not for a finger already followed.
                 let hold = self.pending_hold.take();
+                let under = self.pending_scroller.take();
                 if self.gesture.is_some() {
                     return Touched::Nothing;
                 }
                 self.fling = None;
                 self.touches += 1;
-                let scroller = self.scroller_at(position);
+                let scroller = under.unwrap_or_else(|| self.scroller_at(position));
                 self.gesture = Some(Gesture {
                     finger: id,
                     seq: self.touches,
@@ -814,6 +839,7 @@ impl App {
         let id = match fling.scroller {
             Scroller::Thread => scroller_id(),
             Scroller::List => list_id(),
+            Scroller::Prompt => prompt_scroller_id(),
         };
         if fling.velocity.abs() < FLING_STOP_SPEED {
             self.fling = None;
@@ -903,6 +929,7 @@ impl App {
             Msg::Resized(size) => {
                 let was_narrow = self.narrow();
                 self.width = size.width;
+                self.height = size.height;
                 self.watch_insets();
                 return Task::batch([self.restore(self.reappearing(was_narrow)), self.reveal_field()]);
             }
@@ -959,6 +986,7 @@ impl App {
             // Likewise, a control's press comes before the finger's own: kept for the touch that
             // press starts.
             Msg::Hold(msg) => self.pending_hold = Some(msg),
+            Msg::PromptTouched => self.pending_scroller = Some(Scroller::Prompt),
             Msg::LongPress(seq) => return self.long_press(seq),
             Msg::CopyEntry(key) => {
                 let entry = self.thread.as_ref().and_then(|t| t.entries.iter().find(|e| e.key == key));
@@ -1000,6 +1028,10 @@ impl App {
             Msg::Submit => self.submit_primary(),
             Msg::Queue => self.submit(true),
             Msg::Stop => self.stop_turn(),
+            Msg::Respond { prompt, value } => self.respond(&prompt, value, None),
+            Msg::Pick(prompt, choice) => self.toggle_pick(&prompt, choice),
+            Msg::Answer(prompt) => self.answer(&prompt),
+            Msg::SendPicked => self.send_picked(),
             Msg::NewChat => return self.new_chat(),
             Msg::StreamMeasured(size) => return self.stream_measured(size.height),
             Msg::SignOut => return self.sign_out(),
@@ -1163,6 +1195,7 @@ impl App {
             (Call::Submit { session, text, queued }, reply) => return self.on_submitted(session, text, queued, reply),
             (Call::Steer { session, text }, reply) => self.on_steered(&session, &text, reply),
             (Call::Interrupt { session, turn }, reply) => self.on_interrupted(&session, turn, reply),
+            (Call::Respond { session, prompt, typed }, reply) => self.on_responded(&session, &prompt, typed, reply),
             // Replies for a conversation left since, or for rows replaced since, change nothing: not
             // what is shown, not the loading state, not the timing.
             (Call::Latest { visit, .. }, _) if visit != self.open_seq => {}
@@ -1748,7 +1781,7 @@ impl App {
             title.into()
         };
         let header = container(header).padding(if self.narrow() { [2, 4] } else { [10, 16] }).width(Fill);
-        column![header, self.thread_body(thread), self.composer_view()].width(Fill).into()
+        column![header, self.thread_body(thread), self.prompt_view(), self.composer_view()].width(Fill).into()
     }
 
     fn thread_body<'a>(&'a self, thread: &'a Thread) -> Element<'a, Msg> {
@@ -2730,6 +2763,13 @@ mod tests {
         let _ = app.update(Msg::FlingFrame(fling.last + Duration::from_millis(16)));
         let v1 = app.fling.as_ref().map_or(0.0, |f| f.velocity);
         assert!(v1.abs() < v0.abs() && v1 <= 0.0, "{v0} -> {v1}");
+
+        // On a question's card: the card's own scroller, not the conversation behind it.
+        let _ = app.update(Msg::PromptTouched);
+        finger(&mut app, pressed, 100.0, 500.0);
+        finger(&mut app, moved, 100.0, 400.0);
+        finger(&mut app, lifted, 100.0, 300.0);
+        assert_eq!(app.fling.as_ref().map(|f| f.scroller), Some(Scroller::Prompt));
 
         // Upwards on the list (anchored to its top): further down it, a larger offset. A new touch
         // stops the flick that is running.
