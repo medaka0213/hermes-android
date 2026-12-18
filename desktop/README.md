@@ -2,14 +2,14 @@
 
 Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes クライアントです（[#23](https://github.com/medaka0213/hermes-android/issues/23)）。
 同じ画面が Android でも動きます（[#29](https://github.com/medaka0213/hermes-android/issues/29)、[android/README.md](android/README.md)）。
-会話一覧と会話履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約、追加質問と承認への回答ができます。v0.6.0-trial からは、このリポジトリで配布するのはこの Rust 版だけです（Java の Android 版は削除しました）。Java 版との差と、足りない機能を入れる順番は [docs/rust-migration.md](../docs/rust-migration.md) にあります。
+会話一覧（検索・絞り込み・要対応の表示・名前変更と削除など）と会話履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約、追加質問と承認への回答ができます。v0.6.0-trial からは、このリポジトリで配布するのはこの Rust 版だけです（Java の Android 版は削除しました）。Java 版との差と、足りない機能を入れる順番は [docs/rust-migration.md](../docs/rust-migration.md) にあります。
 
 ## 構成
 
 | ディレクトリ | crate | 中身 |
 | --- | --- | --- |
 | `core/` | `hermes-core` | UI に依存しない部分: Gateway との接続（`/api/ws`）、履歴のページ、上限付きキャッシュ |
-| `src/` | `hermes-desktop` | iced の画面（`ui.rs`、タッチ操作は `touch.rs`）、引数（`cli.rs`）、PC 向けの実行ファイル |
+| `src/` | `hermes-desktop` | iced の画面（`ui.rs`、一覧は `ui/list.rs`、会話は `ui/chat.rs`、タッチ操作は `touch.rs`）、引数（`cli.rs`）、PC 向けの実行ファイル |
 | `android/` | `hermes-android` | 同じ画面を Android の GameActivity として動かす入口と APK のビルド |
 | `vendor/iced_winit/` | （パッチ） | Android の起動と一時停止・再開のための iced_winit 0.14.1 の修正（[PATCH.md](vendor/iced_winit/PATCH.md)） |
 | `vendor/winit/` | （パッチ） | Android のソフトウェアキーボードの文字を IME イベントにする winit 0.30.13 の修正（[PATCH.md](vendor/winit/PATCH.md)） |
@@ -23,7 +23,8 @@ Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes
 
 ## できること
 
-- Gateway（`/api/ws`、`hermes-gateway-v1`）に直接つなぎ、`session.list`（保存済みの会話）と `session.transcript` を読む
+- Gateway（`/api/ws`、`hermes-gateway-v1`）に直接つなぎ、`session.list`（実行中と保存済みの会話）と `session.transcript` を読む
+- 一覧は `sessions.changed` を受けて読み直し、見えている間は `session.active_list` を 10 秒ごとに呼ぶ。名前の変更・ピン留め・アーカイブ・削除は `session.mutate`（版番号が古いと断られたら、返された番号で 1 回だけ送り直す）
 - 履歴は Android 版と同じく最新 8 行ずつ読み、ツールだけのページは最大 2 ページ（手動では 8 ページ）先まで読んで本文に届かせる
 - 画面に見えている行と前後 1 画面分だけを組み立て、それ以外は実測（未計測なら推定）の高さの空白に置き換える
 - 下端に固定したリストに古いページを前へ足すので、読み込み中も表示位置が動かない。最新ページが画面より短いときは、画面が埋まるまで古いページを自動で読む

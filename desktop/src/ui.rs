@@ -33,6 +33,7 @@ use crate::link::{self as gateway, Decode, Event, Handle, Markdown, Page, Reply}
 use crate::metrics::{Open, Record, Recorder};
 
 mod chat;
+mod list;
 
 type MarkdownCache = hermes_core::cache::MarkdownCache<Markdown>;
 
@@ -223,6 +224,10 @@ enum Call {
     Interrupt { session: String, turn: u64 },
     /// An answer, with the composer's text it came from.
     Respond { session: String, prompt: String, typed: Option<String> },
+    /// What the listed conversations are doing.
+    Activities,
+    /// A change to a conversation; `again` once it has been sent with the current fences.
+    Mutate { session: String, change: list::Mutation, again: bool },
     /// Nothing to do with the reply.
     Ignore,
 }
@@ -265,8 +270,6 @@ pub struct App {
     calls: HashMap<u64, Call>,
     sessions: Vec<SessionRow>,
     list_error: Option<String>,
-    /// The list was asked for again while it was being read.
-    list_stale: bool,
     selected: Option<String>,
     thread: Option<Thread>,
     opening: bool,
@@ -313,6 +316,10 @@ pub struct App {
     list_sizes: Option<(Size, Size)>,
     /// The attached conversation and the composer.
     chat: chat::Chat,
+    /// The search, the filter and the actions of the list.
+    list: list::List,
+    /// The window has the focus: on Android, that the app is in front.
+    focused: bool,
     /// Reconnects tried since the last connection, which sets how long the next one waits.
     retries: u32,
     /// A try to reconnect is waiting its turn.
@@ -380,6 +387,9 @@ pub enum Msg {
     AutoReconnect(u64),
     /// Whether the keyboard is composing text.
     Composing(bool),
+    /// The list's search, filters and actions.
+    List(list::ListMsg),
+    Focused(bool),
     /// An answer to the question with this id: an approval's choice, or a clarify's answer.
     Respond { prompt: String, value: String },
     /// Picks or drops one of the choices of a question that takes several.
@@ -415,6 +425,8 @@ fn platform_event(event: iced::Event, status: iced::event::Status, window: windo
         iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => Some(Msg::Resized(size)),
         // A new scale with the same pixels is a new logical size, and no `Resized` may follow.
         iced::Event::Window(window::Event::Rescaled(_)) => Some(Msg::Rescaled(window)),
+        iced::Event::Window(window::Event::Focused) => Some(Msg::Focused(true)),
+        iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focused(false)),
         iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), .. })
             if status == iced::event::Status::Ignored && matches!(named, Named::Escape | Named::BrowserBack | Named::GoBack) =>
         {
@@ -480,11 +492,12 @@ impl App {
             list_offset: 0.0,
             list_sizes: None,
             chat: chat::Chat::default(),
+            list: list::List::default(),
+            focused: true,
             retries: 0,
             retry_pending: None,
             reads: 0,
             applied_read: 0,
-            list_stale: false,
             opts,
         };
         app.watch_insets();
@@ -610,6 +623,7 @@ impl App {
 
     fn forget_conversations(&mut self) {
         self.chat = chat::Chat::default();
+        self.list.forget_server();
         self.pane = Pane::List;
         self.sessions.clear();
         self.list_error = None;
@@ -675,6 +689,9 @@ impl App {
         if self.insets_until.is_some() {
             subs.push(iced::time::every(INSETS_POLL).map(Msg::Insets));
         }
+        if self.polling() {
+            subs.push(iced::time::every(list::POLL).map(|_| Msg::List(list::ListMsg::Poll)));
+        }
         subs.push(iced::event::listen_with(platform_event));
         Subscription::batch(subs)
     }
@@ -728,9 +745,13 @@ impl App {
     }
 
     fn back(&mut self) -> Task<Msg> {
+        if self.list_visible() && self.close_actions() {
+            return self.restore(Some(Scroller::List));
+        }
         if self.narrow() && self.thread_in_front() {
             self.pane = Pane::List;
             self.fling = None;
+            self.catch_up_list();
             return self.restore(Some(Scroller::List));
         }
         // Back from the top of a phone app leaves it; a desktop window stays open.
@@ -869,10 +890,14 @@ impl App {
     fn read_list(&mut self) {
         // One list read at a time: asked for again while one is on its way, it is read once more.
         if self.calls.values().any(|c| matches!(c, Call::LiveSessions | Call::Sessions(_))) {
-            self.list_stale = true;
+            self.list.stale = true;
             return;
         }
-        self.list_stale = false;
+        self.list.stale = false;
+        // What the conversations are doing is asked for only where the list is watched (see polling).
+        if self.polling() {
+            self.read_activities();
+        }
         self.list_error = None;
         // Running conversations are not among the saved ones until they end: both are read.
         self.call("session.list", json!({"scope": "live", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::LiveSessions);
@@ -893,15 +918,22 @@ impl App {
         rows.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
         // A conversation just made is not listed until its first prompt: it stays on top while it
         // is open, or while what was typed in it is not sent.
+        if self.list.fresh.as_ref().is_some_and(|fresh| rows.iter().any(|r| &r.id == fresh)) {
+            self.list.fresh = None;
+        }
         let unlisted: Vec<SessionRow> = self
             .sessions
             .iter()
             .filter(|s| !rows.iter().any(|r| r.id == s.id))
-            .filter(|s| self.selected.as_deref() == Some(&s.id) || (s.messages == 0 && self.chat.has_draft(&s.id)))
+            .filter(|s| {
+                let open = self.list.fresh.as_deref() == Some(&s.id) && self.selected.as_deref() == Some(&s.id);
+                open || (s.messages == 0 && self.chat.has_draft(&s.id))
+            })
             .cloned()
             .collect();
         rows.splice(0..0, unlisted);
         self.sessions = rows;
+        self.drop_actions_of_the_gone();
         if let Some(thread) = &mut self.thread {
             if let Some(row) = self.sessions.iter().find(|s| s.id == thread.session_id && !s.title.is_empty()) {
                 thread.title = row.title.clone();
@@ -1025,6 +1057,15 @@ impl App {
             }
             Msg::Compose(action) => self.chat.composer.perform(action),
             Msg::Composing(composing) => self.chat.composing = composing,
+            Msg::List(msg) => return self.list_update(msg),
+            Msg::Focused(focused) => {
+                // Back in front: catch up on what happened meanwhile.
+                let back = focused && !self.focused;
+                self.focused = focused;
+                if back && self.phase == Phase::Online {
+                    self.list_changed();
+                }
+            }
             Msg::Submit => self.submit_primary(),
             Msg::Queue => self.submit(true),
             Msg::Stop => self.stop_turn(),
@@ -1133,6 +1174,8 @@ impl App {
                     self.attach(&id);
                 }
             }
+            // Some conversation was made, changed or removed, here or elsewhere.
+            Event::Notify(event) if event.kind == "sessions.changed" => self.list_changed(),
             Event::Notify(event) => return self.on_notify(&event),
             Event::Disconnected { reason, sign_in } => {
                 self.recorder.note(&format!("disconnected reason={reason}"));
@@ -1141,6 +1184,7 @@ impl App {
                 self.opening = false;
                 self.older_pending = false;
                 self.chat_disconnected();
+                self.list.disconnected();
                 if sign_in && self.account.is_some() {
                     // A refused password leaves the saved session of another sign-in alone.
                     if !self.typed_password {
@@ -1174,7 +1218,7 @@ impl App {
             (Call::Sessions(running), Reply::Sessions(rows)) => {
                 let first = self.sessions.is_empty();
                 self.show_list(running, rows);
-                if self.list_stale {
+                if self.list.stale {
                     self.read_list();
                 }
                 if first && !self.startup_reported {
@@ -1187,9 +1231,11 @@ impl App {
             }
             (Call::LiveSessions | Call::Sessions(_), Reply::Failed(reason)) => {
                 // Not asked again by itself: it would fail as fast as it was answered.
-                self.list_stale = false;
+                self.list.stale = false;
                 self.list_error = Some(reason);
             }
+            (Call::Activities, reply) => self.on_activities(reply),
+            (Call::Mutate { session, change, again }, reply) => return self.on_mutated(session, change, again, reply),
             (Call::Attach { session, visit }, reply) => return self.on_attached(session, visit, reply),
             (Call::Create { visit }, reply) => return self.on_created(visit, reply),
             (Call::Submit { session, text, queued }, reply) => return self.on_submitted(session, text, queued, reply),
@@ -1692,76 +1738,6 @@ impl App {
         }
     }
 
-    fn sidebar(&self) -> Element<'_, Msg> {
-        let status: Element<'_, Msg> = match &self.phase {
-            Phase::Online => text(format!("接続中 · {} 件", self.sessions.len())).size(12).style(text::secondary).into(),
-            Phase::Connecting => text("接続しています…").size(12).style(text::secondary).into(),
-            Phase::Offline(reason) => column![
-                text(reason.as_str()).size(12).style(text::danger),
-                self.action(text("再接続").size(12), Msg::Reconnect, [4, 10]),
-            ]
-            .spacing(6)
-            .into(),
-            Phase::SignIn(_) => space::horizontal().into(),
-        };
-        let mut top = Column::new().spacing(6);
-        if let Some((endpoint, user)) = &self.account {
-            let who = text(format!("{user} @ {}", endpoint.host)).size(12).style(text::secondary).width(Fill);
-            let out = self.tappable(text("ログアウト").size(12), Msg::SignOut, true, Length::Shrink, self.target([4, 10], [10, 12]));
-            top = top.push(row![who, out].spacing(8).align_y(iced::Alignment::Center));
-        }
-        top = top.push(status);
-        if let Some(error) = &self.save_error {
-            top = top.push(text(error.as_str()).size(11).style(text::danger));
-        }
-        if self.gateway.is_some() {
-            top = top.push(self.action(text("＋ 新しい会話").size(13), Msg::NewChat, [5, 10]));
-        }
-        let mut list = Column::new().spacing(2);
-        let padding = self.target([6, 10], [12, 12]);
-        for session in &self.sessions {
-            let selected = self.selected.as_deref() == Some(session.id.as_str());
-            let title = if session.title.is_empty() { session.preview.as_str() } else { session.title.as_str() };
-            let title = if title.is_empty() { "新しい会話" } else { title };
-            let detail = if session.running { format!("実行中 · {} 件", session.messages) } else { format!("{} 件", session.messages) };
-            let label = column![
-                text(transcript::truncate(title, 120)).size(14),
-                text(detail).size(11).style(text::secondary),
-            ]
-            .spacing(2);
-            list = list.push(self.tappable(label, Msg::Select(session.id.clone()), selected, Fill, padding));
-        }
-        if let Some(error) = &self.list_error {
-            list = list.push(text(error.as_str()).size(12).style(text::danger));
-            // Connected, so the reconnect button is not there: ask for the list again here.
-            if self.gateway.is_some() {
-                list = list.push(self.action(text("一覧を読み直す").size(12), Msg::ReloadList, [4, 10]));
-            }
-        }
-        let footer: Element<'_, Msg> = match (&self.recorder.csv_error, &self.last_record) {
-            (Some(error), _) => text(error.as_str()).size(11).style(text::danger).into(),
-            (None, Some(r)) => text(format!(
-                "前回の表示: {:.0} ms（{}・取得 {:.0} ms）",
-                r.draw_ms,
-                if r.cached { "キャッシュ" } else { "取得" },
-                r.fetch_ms
-            ))
-            .size(11)
-            .style(text::secondary)
-            .into(),
-            (None, None) => space::horizontal().into(),
-        };
-        let width = if self.narrow() { Length::Fill } else { Length::Fixed(SIDEBAR_WIDTH) };
-        let list = scrollable(list).id(list_id()).height(Fill).on_scroll(|v| {
-            Msg::ListScrolled(ListView { offset: v.absolute_offset().y, bounds: v.bounds().size(), content: v.content_bounds().size() })
-        });
-        container(column![top, list, footer].spacing(8).padding(10))
-            .width(width)
-            .height(Fill)
-            .style(container::rounded_box)
-            .into()
-    }
-
     fn thread_view(&self) -> Element<'_, Msg> {
         let Some(thread) = &self.thread else {
             return container(text("左の一覧から会話を選んでください").style(text::secondary)).center(Fill).into();
@@ -2237,7 +2213,7 @@ mod tests {
         let mut app = showing(1..=3, None);
         let ep = || Endpoint::parse("http://127.0.0.1:9321").unwrap();
         let token = || Auth::Token("t".into());
-        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 3, running: false, last_active: 0.0 });
+        app.sessions.push(SessionRow { id: "s".into(), messages: 3, ..SessionRow::default() });
         app.connect(ep(), token(), "a".into());
         assert!(app.thread.is_none() && app.sessions.is_empty());
         app.thread = Some(Thread { session_id: "s".into(), loaded: true, ..Thread::default() });
@@ -2391,7 +2367,7 @@ mod tests {
     #[test]
     fn signing_out_ends_the_session_and_forgetting_removes_the_account() {
         let (mut app, vault) = started_with(&saved_login(), Options::default());
-        app.sessions.push(SessionRow { id: "s".into(), title: String::new(), preview: String::new(), messages: 1, running: false, last_active: 0.0 });
+        app.sessions.push(SessionRow { id: "s".into(), messages: 1, ..SessionRow::default() });
         let _ = app.update(Msg::SignOut);
         assert_eq!(app.phase, Phase::SignIn(None));
         assert!(app.sessions.is_empty() && app.connection.is_none() && app.account.is_none());
@@ -2504,17 +2480,18 @@ mod tests {
         let (mut app, _) = App::new(Options::default(), Instant::now());
         let (handle, _sent) = Handle::detached();
         let _ = app.on_gateway(Event::Connected { handle, cookies: None });
-        let (&id, _) = app.calls.iter().next().unwrap();
+        let reads = |app: &App| app.calls.iter().filter(|(_, c)| matches!(c, Call::LiveSessions)).map(|(id, _)| *id).collect::<Vec<_>>();
+        let id = reads(&app)[0];
         reply(&mut app, id, Reply::Failed("Gateway が時間内に応答しませんでした".into()));
-        assert!(app.list_error.is_some() && app.calls.is_empty());
+        assert!(app.list_error.is_some() && reads(&app).is_empty());
         let _ = app.update(Msg::ReloadList);
         let _ = app.update(Msg::ReloadList);
-        assert_eq!(app.calls.len(), 1, "one list read at a time");
+        assert_eq!(reads(&app).len(), 1, "one list read at a time");
         assert!(app.list_error.is_none());
-        let id = *app.calls.keys().next().unwrap();
+        let id = reads(&app)[0];
         reply(&mut app, id, Reply::Sessions(vec![list_row("s", 1.0)]));
         // The saved ones are asked for after the running ones, and merged.
-        let id = *app.calls.keys().next().unwrap();
+        let id = app.calls.iter().find_map(|(id, c)| matches!(c, Call::Sessions(_)).then_some(*id)).unwrap();
         reply(&mut app, id, Reply::Sessions(vec![list_row("s", 1.0), list_row("t", 2.0)]));
         assert_eq!(app.sessions.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["t", "s"], "newest first, once each");
     }
@@ -2548,7 +2525,7 @@ mod tests {
     }
 
     fn list_row(id: &str, last_active: f64) -> SessionRow {
-        SessionRow { id: id.into(), title: "t".into(), preview: String::new(), messages: 1, running: false, last_active }
+        SessionRow { id: id.into(), title: "t".into(), messages: 1, last_active, ..SessionRow::default() }
     }
 
     /// The one call waiting for a reply, with the tool-only pages it may still pass over.

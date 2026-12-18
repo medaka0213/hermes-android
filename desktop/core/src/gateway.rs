@@ -31,6 +31,9 @@ pub enum Decode {
     Transcript,
     /// The result as it came (a snapshot, a receipt, a status).
     Value,
+    /// As [`Decode::Value`], for a change fenced on a revision: a refusal that names the current
+    /// one is [`Reply::Stale`], to send again with it.
+    Mutation,
 }
 
 #[derive(Debug)]
@@ -92,6 +95,8 @@ pub enum Reply<M = ()> {
     Sessions(Vec<SessionRow>),
     Transcript(Box<Page<M>>),
     Value(Value),
+    /// The change was asked for against an older state than the Gateway's.
+    Stale { revision: u64, generation: u64 },
     Failed(String),
 }
 
@@ -211,6 +216,11 @@ fn decode<M>(text: &str, pending: &mut HashMap<u64, Pending>, parse: fn(&str) ->
     };
     let kind = pending.remove(&id)?.decode;
     if let Some(error) = packet.get("error") {
+        let fence = |key: &str| error.get("data").and_then(|d| d.get(key)).and_then(Value::as_u64);
+        if let (Decode::Mutation, Some(revision)) = (kind, fence("revision")) {
+            let generation = fence("execution_generation").unwrap_or(0);
+            return Some(Decoded::Reply(id, Reply::Stale { revision, generation }));
+        }
         let message = error.get("message").and_then(Value::as_str).unwrap_or("Gateway がエラーを返しました");
         return Some(Decoded::Reply(id, Reply::Failed(message.to_string())));
     }
@@ -218,7 +228,7 @@ fn decode<M>(text: &str, pending: &mut HashMap<u64, Pending>, parse: fn(&str) ->
         return Some(Decoded::Reply(id, Reply::Failed("Gateway の応答に結果がありません".into())));
     };
     let reply = match kind {
-        Decode::Value => Reply::Value(result.clone()),
+        Decode::Value | Decode::Mutation => Reply::Value(result.clone()),
         Decode::Sessions => match transcript::sessions(result) {
             Some(rows) => Reply::Sessions(rows),
             None => Reply::Failed("会話一覧の形式を読み取れませんでした".into()),
@@ -270,6 +280,22 @@ mod tests {
         assert!(matches!(reply, Reply::Failed(_)), "a null list is not an empty one");
         let (_, reply) = reply_of(decode(r#"{"id":"4","result":{"status":"queued"}}"#, &mut pending, no_markdown)).unwrap();
         assert!(matches!(reply, Reply::Value(v) if v["status"] == "queued"));
+    }
+
+    #[test]
+    fn a_change_refused_as_stale_carries_the_current_fences() {
+        let refusal = r#"{"id":"1","error":{"message":"revision_conflict","data":{"revision":4,"execution_generation":2}}}"#;
+        let (mut waiting, _) = pending(&[(1, Decode::Mutation, 20)]);
+        let (_, reply) = reply_of(decode(refusal, &mut waiting, no_markdown)).unwrap();
+        assert!(matches!(reply, Reply::Stale { revision: 4, generation: 2 }));
+        // Refused for another reason, or asked by another kind of call, it is a failure.
+        let (mut waiting, _) = pending(&[(1, Decode::Mutation, 20)]);
+        let busy = r#"{"id":"1","error":{"message":"session_busy","data":{"reason":"session_busy"}}}"#;
+        let (_, reply) = reply_of(decode(busy, &mut waiting, no_markdown)).unwrap();
+        assert!(matches!(reply, Reply::Failed(m) if m == "session_busy"));
+        let (mut waiting, _) = pending(&[(1, Decode::Value, 20)]);
+        let (_, reply) = reply_of(decode(refusal, &mut waiting, no_markdown)).unwrap();
+        assert!(matches!(reply, Reply::Failed(_)));
     }
 
     #[test]
