@@ -106,8 +106,35 @@ public final class HermesActivity extends GameActivity {
         super.onStop();
     }
 
-    /** Passes on a tapped notification's conversation, once. */
+    /** As much of a shared text as is taken. */
+    private static final int SHARED_CHARS = 8000;
+
+    /** The words another app shared, with its subject when they do not repeat it. */
+    private static String shared(Intent intent) {
+        CharSequence subject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
+        CharSequence body = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        String heading = subject == null ? "" : subject.toString().trim();
+        String words = body == null ? "" : body.toString().trim();
+        String text = heading.isEmpty() || words.contains(heading) ? words
+                : words.isEmpty() ? heading : heading + "\n" + words;
+        if (text.length() <= SHARED_CHARS) {
+            return text;
+        }
+        // Not between the two halves of one character.
+        int end = Character.isHighSurrogate(text.charAt(SHARED_CHARS - 1)) ? SHARED_CHARS - 1 : SHARED_CHARS;
+        return text.substring(0, end);
+    }
+
+    /** Passes on a tapped notification's conversation, or what another app shared, once. */
     private void open(Intent intent) {
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            String text = shared(intent);
+            intent.setAction(Intent.ACTION_MAIN);
+            if (!text.isEmpty()) {
+                onShare(text);
+            }
+            return;
+        }
         String session = intent.getStringExtra(CONVERSATION);
         if (session != null && !session.isEmpty()) {
             intent.removeExtra(CONVERSATION);
@@ -193,6 +220,9 @@ public final class HermesActivity extends GameActivity {
 
     /** Implemented in desktop/android/src/lib.rs. */
     private static native void onOpen(String session);
+
+    /** Implemented in desktop/android/src/lib.rs. */
+    private static native void onShare(String text);
 
     /** In pixels. Implemented in desktop/android/src/lib.rs. */
     private static native void onInsets(int left, int top, int right, int bottom);

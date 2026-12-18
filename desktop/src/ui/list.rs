@@ -548,7 +548,8 @@ impl App {
             chip("ピン留め".into(), Filter::Pinned),
         ]
         .spacing(4);
-        column![account, status, failed, new, row![search, clear].spacing(4).align_y(iced::Alignment::Center), filters]
+        let search = row![search, clear].spacing(4).align_y(iced::Alignment::Center);
+        column![account, status, failed, self.shared_banner(), new, search, filters]
             .spacing(6)
             .into()
     }

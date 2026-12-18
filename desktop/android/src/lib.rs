@@ -101,6 +101,7 @@ fn options(files: Option<&Path>) -> Options {
         opts.vault = Some(Arc::new(KeystoreVault { path: dir.join("login") }));
     }
     opts.notices = Some(Arc::new(AndroidNotices));
+    opts.shares = Some(shares);
     opts.night = Some(night);
     opts.bars = Some(dark_bars);
     opts.settings = files.map(|dir| dir.join("settings.json"));
@@ -127,6 +128,41 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onOpen<'
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
         let _ = opened().0.unbounded_send(session.try_to_string(env)?);
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
+}
+
+/// Text other apps shared, on its way as the tapped notifications are.
+fn shared() -> &'static Opened {
+    static SHARED: OnceLock<Opened> = OnceLock::new();
+    SHARED.get_or_init(|| {
+        let (tx, rx) = mpsc::unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+fn shares() -> BoxStream<'static, String> {
+    taken(shared())
+}
+
+/// The receiving end of one of those channels, the first time it is asked for.
+fn taken(channel: &'static Opened) -> BoxStream<'static, String> {
+    match channel.1.lock().ok().and_then(|mut taken| taken.take()) {
+        Some(receiver) => Box::pin(receiver),
+        None => Box::pin(iced::futures::stream::pending()),
+    }
+}
+
+/// `HermesActivity.onShare`: another app shared this text.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onShare<'caller>(
+    mut env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    text: JString<'caller>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let _ = shared().0.unbounded_send(text.try_to_string(env)?);
         Ok(())
     })
     .resolve::<jni::errors::LogErrorAndDefault>();
@@ -200,10 +236,7 @@ impl Notices for AndroidNotices {
     }
 
     fn opens(&self) -> BoxStream<'static, String> {
-        match opened().1.lock().ok().and_then(|mut taken| taken.take()) {
-            Some(rx) => Box::pin(rx),
-            None => Box::pin(iced::futures::stream::pending()),
-        }
+        taken(opened())
     }
 }
 

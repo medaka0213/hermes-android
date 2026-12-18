@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use iced::futures::stream::BoxStream;
 use iced::widget::{
     Column, button, column, container, markdown, mouse_area, operation, row, scrollable, sensor, space, text,
     text_input,
@@ -40,6 +41,7 @@ mod message;
 mod notices;
 mod reply;
 mod settings;
+mod share;
 
 pub use notices::{Notices, Reception};
 pub use settings::ThemeChoice;
@@ -104,6 +106,8 @@ pub struct Options {
     pub open: Option<fn(String)>,
     /// Notifications of what happens while the app is not open.
     pub notices: Option<Arc<dyn Notices>>,
+    /// Text other apps share with this one, where the platform has that (Android).
+    pub shares: Option<fn() -> BoxStream<'static, String>>,
     /// Where the reader's settings are kept.
     pub settings: Option<PathBuf>,
     /// Whether the system is in dark mode, where iced cannot say (Android).
@@ -349,6 +353,8 @@ pub struct App {
     notices: notices::Panel,
     /// The conversation the platform was last told is on screen.
     viewing: Option<String>,
+    /// Text another app shared, waiting for a conversation to be chosen.
+    shared: Option<String>,
     /// The conversation of a tapped notification, to open once connected.
     pending_open: Option<String>,
     /// Reconnects tried since the last connection, which sets how long the next one waits.
@@ -441,6 +447,9 @@ pub enum Msg {
     Notify(notices::NoticeMsg),
     /// A notification of this conversation was tapped.
     OpenConversation(String),
+    /// Another app shared this text.
+    Shared(String),
+    DropShared,
     Focused(bool),
     /// An answer to the question with this id: an approval's choice, or a clarify's answer.
     Respond { prompt: String, value: String },
@@ -549,6 +558,7 @@ impl App {
             settings: settings::Settings::load(opts.settings.clone(), opts.dark),
             notices: notices::Panel::default(),
             viewing: None,
+            shared: None,
             pending_open: None,
             retries: 0,
             retry_pending: None,
@@ -772,6 +782,9 @@ impl App {
         }
         subs.push(iced::event::listen_with(platform_event));
         subs.extend(self.notice_opens());
+        if let Some(shares) = self.opts.shares {
+            subs.push(Subscription::run(shares).map(Msg::Shared));
+        }
         if self.opts.night.is_none() {
             subs.push(iced::system::theme_changes().map(Msg::SystemTheme));
         }
@@ -1171,6 +1184,8 @@ impl App {
             Msg::Night => return self.ask_night(),
             Msg::NightRead(dark) => self.system_theme(if dark { iced::theme::Mode::Dark } else { iced::theme::Mode::Light }),
             Msg::OpenConversation(session) => return self.open_conversation(session),
+            Msg::Shared(said) => return self.receive_shared(said),
+            Msg::DropShared => self.shared = None,
             Msg::Focused(focused) => {
                 // Back in front: catch up on what happened meanwhile.
                 let back = focused && !self.focused;
@@ -1506,6 +1521,7 @@ impl App {
                 self.chat.notice = None;
                 self.attach(&id);
             }
+            self.place_shared();
             // Back in front of a narrow window, its scroller is a new one: put it where it was.
             return self.restore(returning.then_some(Scroller::Thread));
         }
@@ -1546,6 +1562,7 @@ impl App {
             }
         }
         self.enter_conversation(&id);
+        self.place_shared();
         let mut tasks = vec![snap];
         if let Some(bench) = &mut self.bench {
             bench.seq += 1;
