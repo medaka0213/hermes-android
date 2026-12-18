@@ -1,13 +1,15 @@
 package io.github.medaka0213.hermes.lite;
 
+import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
+import android.os.Bundle;
+import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.widget.Toast;
@@ -17,19 +19,10 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.google.androidgamesdk.GameActivity;
 
-import java.io.IOException;
-import java.security.GeneralSecurityException;
-import java.security.KeyStore;
-
-import javax.crypto.Cipher;
-import javax.crypto.KeyGenerator;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
-
 /**
  * The Rust client's activity (libhermes_android.so, started by GameActivity): GameActivity gives
  * it the soft keyboard. This class only does what the native code cannot do itself: the insets,
- * the clipboard, opening links and the Keystore.
+ * the clipboard, opening links, the Keystore and notifications.
  */
 public final class HermesActivity extends GameActivity {
     /**
@@ -69,56 +62,126 @@ public final class HermesActivity extends GameActivity {
         });
     }
 
-    private static final String KEY_ALIAS = "hermes-lite-login";
-
-    /** The key that seals the saved sign-in: made in the Android Keystore, never leaves it. */
-    private static SecretKey loginKey() throws GeneralSecurityException, IOException {
-        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
-        store.load(null);
-        if (store.containsAlias(KEY_ALIAS)) {
-            return (SecretKey) store.getKey(KEY_ALIAS, null);
-        }
-        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build());
-        return generator.generateKey();
-    }
-
-    /** Encrypts {@code plain}; the IV's length and the IV come first. Null when it cannot. */
+    /** Encrypts for the saved sign-in: called by the native code. Null when it cannot. */
     public byte[] seal(byte[] plain) {
-        try {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, loginKey());
-            byte[] sealed = cipher.doFinal(plain);
-            byte[] iv = cipher.getIV();
-            byte[] out = new byte[1 + iv.length + sealed.length];
-            out[0] = (byte) iv.length;
-            System.arraycopy(iv, 0, out, 1, iv.length);
-            System.arraycopy(sealed, 0, out, 1 + iv.length, sealed.length);
-            return out;
-        } catch (GeneralSecurityException | IOException e) {
-            return null; // Never kept in the clear instead.
+        return Keys.seal(plain);
+    }
+
+    /** What {@link #seal} was given, or null. */
+    public byte[] unseal(byte[] sealed) {
+        return Keys.unseal(sealed);
+    }
+
+    /** The extra of a notification's intent: which conversation it is about. */
+    static final String CONVERSATION = "conversation";
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        Notices.setViewing(this, null);
+        open(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        open(intent);
+    }
+
+    @Override
+    protected void onStop() {
+        // Whatever the native code last said: nothing is looked at from here on.
+        Notices.setViewing(this, null);
+        super.onStop();
+    }
+
+    /** Passes on a tapped notification's conversation, once. */
+    private void open(Intent intent) {
+        String session = intent.getStringExtra(CONVERSATION);
+        if (session != null && !session.isEmpty()) {
+            intent.removeExtra(CONVERSATION);
+            onOpen(session);
         }
     }
 
-    /** What {@link #seal} was given, or null when the data or the key is not as it left them. */
-    public byte[] unseal(byte[] sealed) {
-        if (sealed.length < 1 || sealed.length < 1 + (sealed[0] & 0xff)) {
-            return null;
+    // Reception, as the native code asks for it (from any thread).
+
+    /** 0: not wanted. 1: on. 2: wanted, but the system does not let notifications through. */
+    public int reception() {
+        if (!Notices.wanted(this)) {
+            return 0;
         }
+        return Notices.allowed(this) ? 1 : 2;
+    }
+
+    public void setReception(boolean on) {
+        Notices.setWanted(this, on);
+        runOnUiThread(() -> {
+            if (!on) {
+                stopService(new Intent(this, WatchService.class));
+                Notices.forget(this);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
+            } else {
+                startReception();
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        startReception();
+    }
+
+    private void startReception() {
+        if (!Notices.wanted(this) || !Notices.allowed(this)) {
+            return;
+        }
+        Notices.channels(this);
         try {
-            int iv = sealed[0] & 0xff;
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, loginKey(), new GCMParameterSpec(128, sealed, 1, iv));
-            return cipher.doFinal(sealed, 1 + iv, sealed.length - 1 - iv);
-        } catch (GeneralSecurityException | IOException | IllegalArgumentException e) {
-            return null;
+            startForegroundService(new Intent(this, WatchService.class));
+        } catch (RuntimeException inTheBackground) {
+            // Android 12 and later refuse out of sight; the next start in front does it.
         }
     }
+
+    /** A sign-in stands: reception, if wanted, runs. */
+    public void signedIn() {
+        runOnUiThread(this::startReception);
+    }
+
+    public void signedOut() {
+        stopService(new Intent(this, WatchService.class));
+        Notices.forget(this);
+    }
+
+    public boolean preview() {
+        return Notices.preview(this);
+    }
+
+    public void setPreview(boolean preview) {
+        Notices.setPreview(this, preview);
+    }
+
+    public void testNotification() {
+        Notices.channels(this);
+        Notices.alert(this, Notices.TEST, "test", "", "");
+    }
+
+    public void notificationSettings() {
+        runOnUiThread(() -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
+    }
+
+    /** The conversation on screen ("" for none), which is not notified of. */
+    public void viewing(String session) {
+        Notices.setViewing(this, session);
+    }
+
+    /** Implemented in desktop/android/src/lib.rs. */
+    private static native void onOpen(String session);
 
     /** In pixels. Implemented in desktop/android/src/lib.rs. */
     private static native void onInsets(int left, int top, int right, int bottom);

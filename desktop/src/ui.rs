@@ -34,6 +34,9 @@ use crate::metrics::{Open, Record, Recorder};
 
 mod chat;
 mod list;
+mod notices;
+
+pub use notices::{Notices, Reception};
 
 type MarkdownCache = hermes_core::cache::MarkdownCache<Markdown>;
 
@@ -93,6 +96,8 @@ pub struct Options {
     pub vault: Option<Arc<dyn Vault>>,
     /// Opens a web address in the browser, where a link is tapped.
     pub open: Option<fn(String)>,
+    /// Notifications of what happens while the app is not open.
+    pub notices: Option<Arc<dyn Notices>>,
 }
 
 /// The edges of the window something else covers, in logical pixels.
@@ -320,6 +325,12 @@ pub struct App {
     list: list::List,
     /// The window has the focus: on Android, that the app is in front.
     focused: bool,
+    /// The notification settings, where the platform has notifications.
+    notices: notices::Panel,
+    /// The conversation the platform was last told is on screen.
+    viewing: Option<String>,
+    /// The conversation of a tapped notification, to open once connected.
+    pending_open: Option<String>,
     /// Reconnects tried since the last connection, which sets how long the next one waits.
     retries: u32,
     /// A try to reconnect is waiting its turn.
@@ -389,6 +400,10 @@ pub enum Msg {
     Composing(bool),
     /// The list's search, filters and actions.
     List(list::ListMsg),
+    /// The notification settings.
+    Notify(notices::NoticeMsg),
+    /// A notification of this conversation was tapped.
+    OpenConversation(String),
     Focused(bool),
     /// An answer to the question with this id: an approval's choice, or a clarify's answer.
     Respond { prompt: String, value: String },
@@ -494,6 +509,9 @@ impl App {
             chat: chat::Chat::default(),
             list: list::List::default(),
             focused: true,
+            notices: notices::Panel::default(),
+            viewing: None,
+            pending_open: None,
             retries: 0,
             retry_pending: None,
             reads: 0,
@@ -528,10 +546,21 @@ impl App {
 
     /// Connects with the saved session cookies. `false` when there are none.
     fn resume_login(&mut self) -> bool {
+        // What receives notifications may have renewed the cookies meanwhile.
+        let saved = self.opts.vault.as_ref().and_then(|v| v.load()).and_then(|data| SavedLogin::from_bytes(&data));
+        if let (Some(saved), Some(login)) = (saved, &self.login) {
+            if saved.origin == login.origin && saved.user == login.user && !saved.cookies.is_empty() {
+                self.login = Some(saved);
+            }
+        }
         let Some(login) = self.login.as_ref().filter(|l| !l.cookies.is_empty()) else { return false };
         let Ok(endpoint) = Endpoint::parse(&login.origin) else { return false };
         let (user, cookies) = (login.user.clone(), login.cookies.clone());
         self.connect_account(endpoint, user, Auth::Session(cookies));
+        // Also when this connection fails: reception tries for itself.
+        if let Some(notices) = &self.opts.notices {
+            notices.signed_in();
+        }
         true
     }
 
@@ -570,6 +599,12 @@ impl App {
     /// Signs out of the account shown: ends its session here and on the server, and shows the
     /// form.
     fn sign_out(&mut self) -> Task<Msg> {
+        // First: what receives must not read, or write back, a session that is ending.
+        if let Some(notices) = &self.opts.notices {
+            notices.signed_out();
+        }
+        self.pending_open = None;
+        self.notices.shown = false;
         let account = self.account.take();
         // The saved session is the shown account's, or, while a sign-in elsewhere is still on its
         // way, another one's, which is left alone. Cookies only go back where they came from.
@@ -693,6 +728,7 @@ impl App {
             subs.push(iced::time::every(list::POLL).map(|_| Msg::List(list::ListMsg::Poll)));
         }
         subs.push(iced::event::listen_with(platform_event));
+        subs.extend(self.notice_opens());
         Subscription::batch(subs)
     }
 
@@ -745,7 +781,7 @@ impl App {
     }
 
     fn back(&mut self) -> Task<Msg> {
-        if self.list_visible() && self.close_actions() {
+        if self.list_visible() && (self.close_actions() || std::mem::take(&mut self.notices.shown)) {
             return self.restore(Some(Scroller::List));
         }
         if self.narrow() && self.thread_in_front() {
@@ -957,6 +993,12 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let task = self.apply(msg);
+        self.report_viewing();
+        task
+    }
+
+    fn apply(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Resized(size) => {
                 let was_narrow = self.narrow();
@@ -1058,12 +1100,22 @@ impl App {
             Msg::Compose(action) => self.chat.composer.perform(action),
             Msg::Composing(composing) => self.chat.composing = composing,
             Msg::List(msg) => return self.list_update(msg),
+            Msg::Notify(msg) => return self.notice_update(msg),
+            Msg::OpenConversation(session) => return self.open_conversation(session),
             Msg::Focused(focused) => {
                 // Back in front: catch up on what happened meanwhile.
                 let back = focused && !self.focused;
                 self.focused = focused;
                 if back && self.phase == Phase::Online {
                     self.list_changed();
+                }
+                // Back from the system's permission question or settings.
+                if focused {
+                    self.refresh_notices();
+                    let signed_in = self.phase == Phase::Online && self.account.is_some();
+                    if let Some(notices) = self.opts.notices.as_ref().filter(|_| signed_in && back) {
+                        notices.signed_in();
+                    }
                 }
             }
             Msg::Submit => self.submit_primary(),
@@ -1162,6 +1214,19 @@ impl App {
                 self.gateway = Some(handle);
                 self.phase = Phase::Online;
                 self.read_list();
+                if let Some(notices) = self.opts.notices.as_ref().filter(|_| self.account.is_some()) {
+                    notices.signed_in();
+                }
+                // The conversation a tapped notification asked for. One that was chosen already is
+                // only brought to the front, and refreshed below like any after a drop.
+                let mut shown = Task::none();
+                if let Some(id) = self.pending_open.take() {
+                    let chosen = self.selected.as_deref() == Some(&id);
+                    shown = self.open_conversation(id);
+                    if !chosen {
+                        return shown;
+                    }
+                }
                 if let Some(id) = self.selected.clone() {
                     // Back after a drop: read the newest page again. A conversation whose first read
                     // never arrived is opened afresh, so the error left from the drop goes.
@@ -1173,6 +1238,7 @@ impl App {
                     self.read_latest(&id, if loaded { Fetch::Refresh } else { Fetch::Open });
                     self.attach(&id);
                 }
+                return shown;
             }
             // Some conversation was made, changed or removed, here or elsewhere.
             Event::Notify(event) if event.kind == "sessions.changed" => self.list_changed(),

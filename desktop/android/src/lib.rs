@@ -8,19 +8,24 @@
 
 #![cfg(target_os = "android")]
 
+mod watch;
+
 use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
 use hermes_core::session::Vault;
 use hermes_desktop::cli::{self, Cli};
-use hermes_desktop::ui::{Insets, Options};
-use jni::objects::{JByteArray, JObject};
+use hermes_desktop::ui::{Insets, Notices, Options, Reception};
+use iced::futures::channel::mpsc;
+use iced::futures::stream::BoxStream;
+use jni::EnvUnowned;
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use winit::platform::android::activity::AndroidApp;
 
 const SYSTEM_FONTS: &str = "/system/fonts";
@@ -57,7 +62,10 @@ fn android_main(app: AndroidApp) {
         finish_output(output);
     }
     // winit makes one event loop per process: a later start of the activity needs a fresh one.
-    std::process::exit(0);
+    // `_exit`, not `exit`: the static destructors it would run take apart what other threads are
+    // still using (the renderer's locks, references the text input holds), which aborts.
+    // SAFETY: ends the process; there is nothing of ours left to flush.
+    unsafe { libc::_exit(0) };
 }
 
 /// The options from `files/args`, with relative paths taken from `files`; the defaults (the
@@ -91,7 +99,108 @@ fn options(files: Option<&Path>) -> Options {
     if let Some(dir) = files {
         opts.vault = Some(Arc::new(KeystoreVault { path: dir.join("login") }));
     }
+    opts.notices = Some(Arc::new(AndroidNotices));
     opts
+}
+
+type Opened = (mpsc::UnboundedSender<String>, Mutex<Option<mpsc::UnboundedReceiver<String>>>);
+
+/// Tapped notifications, on their way from the activity's thread to the app's.
+fn opened() -> &'static Opened {
+    static OPENED: OnceLock<Opened> = OnceLock::new();
+    OPENED.get_or_init(|| {
+        let (tx, rx) = mpsc::unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+/// `HermesActivity.onOpen`: a notification of this conversation was tapped.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onOpen<'caller>(
+    mut env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    session: JString<'caller>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let _ = opened().0.unbounded_send(session.try_to_string(env)?);
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
+}
+
+/// Calls a method of the activity that takes a boolean.
+fn call_flag(method: &'static jni::strings::JNIStr, flag: bool) {
+    with_activity(|env, activity| {
+        env.call_method(activity, method, jni::jni_sig!("(Z)V"), &[jni::JValue::Bool(flag)])?;
+        Ok(())
+    });
+}
+
+/// Calls a method of the activity that takes nothing and returns nothing.
+fn call_plain(method: &'static jni::strings::JNIStr) {
+    with_activity(|env, activity| {
+        env.call_method(activity, method, jni::jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+/// Notifications through `HermesActivity`, which runs the receiving service.
+#[derive(Debug)]
+struct AndroidNotices;
+
+impl Notices for AndroidNotices {
+    fn reception(&self) -> Reception {
+        let state = with_activity(|env, activity| env.call_method(activity, jni::jni_str!("reception"), jni::jni_sig!("()I"), &[])?.i());
+        match state {
+            Some(1) => Reception::On,
+            Some(2) => Reception::Blocked,
+            _ => Reception::Off,
+        }
+    }
+
+    fn set_reception(&self, on: bool) {
+        call_flag(jni::jni_str!("setReception"), on);
+    }
+
+    fn preview(&self) -> bool {
+        with_activity(|env, activity| env.call_method(activity, jni::jni_str!("preview"), jni::jni_sig!("()Z"), &[])?.z()).unwrap_or(true)
+    }
+
+    fn set_preview(&self, preview: bool) {
+        call_flag(jni::jni_str!("setPreview"), preview);
+    }
+
+    fn test(&self) {
+        call_plain(jni::jni_str!("testNotification"));
+    }
+
+    fn settings(&self) {
+        call_plain(jni::jni_str!("notificationSettings"));
+    }
+
+    fn signed_in(&self) {
+        call_plain(jni::jni_str!("signedIn"));
+    }
+
+    fn signed_out(&self) {
+        call_plain(jni::jni_str!("signedOut"));
+    }
+
+    fn viewing(&self, session: Option<&str>) {
+        with_activity(|env, activity| {
+            let session = env.new_string(session.unwrap_or_default())?;
+            let signature = jni::jni_sig!("(Ljava/lang/String;)V");
+            env.call_method(activity, jni::jni_str!("viewing"), signature, &[jni::JValue::Object(&session)])?;
+            Ok(())
+        });
+    }
+
+    fn opens(&self) -> BoxStream<'static, String> {
+        match opened().1.lock().ok().and_then(|mut taken| taken.take()) {
+            Some(rx) => Box::pin(rx),
+            None => Box::pin(iced::futures::stream::pending()),
+        }
+    }
 }
 
 /// Where the system bars, the display cutout and the keyboard cover the window, in pixels: left,

@@ -1031,6 +1031,7 @@ dependencies = [
  "jni",
  "libc",
  "log",
+ "tokio",
  "winit",
 ]
 

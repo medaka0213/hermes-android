@@ -1,5 +1,6 @@
 //! What every Hermes client front end shares, with no UI in it: the Gateway connection
-//! ([`gateway`], [`net`]), the saved sign-in ([`session`]), the attached conversation ([`live`]), turning stored rows into history pages ([`transcript`]) and the
+//! ([`gateway`], [`net`]), the saved sign-in ([`session`]), the attached conversation ([`live`]), watching
+//! for notifications ([`watch`]), turning stored rows into history pages ([`transcript`]) and the
 //! bounded caches that keep going back and forth between conversations from growing ([`cache`]).
 //!
 //! The desktop and Android builds of the iced client use it as it is. A front end parses reply
@@ -12,3 +13,4 @@ pub mod live;
 pub mod net;
 pub mod session;
 pub mod transcript;
+pub mod watch;
