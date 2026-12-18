@@ -118,6 +118,8 @@ pub struct Entry {
     pub role: Role,
     pub text: String,
     pub work: Option<Work>,
+    /// When it was said, in seconds since 1970; 0 when not known.
+    pub at: f64,
 }
 
 impl Entry {
@@ -381,13 +383,14 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
         // Calls run after the row that made them: their work belongs to the next reply.
         let made = invocations(row);
         let key = row.get("row_id").and_then(Value::as_i64);
+        let at = row.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
         if text(row, "row_kind") == "compaction" {
             let n = row.get("compacted_messages").and_then(Value::as_u64);
             let note = match n {
                 Some(n) => format!("ここより前の {n} 件は要約されています"),
                 None => "ここより前の会話は要約されています".to_string(),
             };
-            out.push(Entry { key: key.unwrap_or_else(|| fallback_key("compaction", &note, index)), role: Role::Notice, text: note, work: None });
+            out.push(Entry { key: key.unwrap_or_else(|| fallback_key("compaction", &note, index)), role: Role::Notice, text: note, work: None, at });
             continue;
         }
         if role != "user" && role != "assistant" && role != "error" {
@@ -421,7 +424,7 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
             None
         };
         let key = key.unwrap_or_else(|| fallback_key(&role, &body, index));
-        out.push(Entry { key, role: role_kind, text: body, work });
+        out.push(Entry { key, role: role_kind, text: body, work, at });
         pending.calls.extend(made);
     }
     (out, pending)
@@ -493,6 +496,7 @@ mod tests {
         let (entries, trailing) = entries(&rows);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].role, Role::User);
+        assert_eq!((entries[0].at, entries[1].at), (0.0, 0.0), "rows without a time");
         let work = entries[1].work.as_ref().expect("work");
         assert_eq!(work.calls.len(), 1);
         assert_eq!(work.calls[0].name, "terminal");
