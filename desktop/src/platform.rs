@@ -5,11 +5,16 @@
 //! cookies, never the password.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use hermes_core::images::MAX_UPLOAD_INPUT;
 use hermes_core::session::Vault;
+use iced::futures::channel::mpsc;
+use iced::futures::stream::BoxStream;
+
+use crate::ui::Picked;
 
 #[derive(Debug)]
 struct FileVault {
@@ -210,6 +215,98 @@ pub fn open_url(url: String) {
         }
         Err(error) => eprintln!("open: {error}"),
     }
+}
+
+type PickedChannel = (mpsc::UnboundedSender<Picked>, Mutex<Option<mpsc::UnboundedReceiver<Picked>>>);
+
+fn picked_channel() -> &'static PickedChannel {
+    static PICKED: OnceLock<PickedChannel> = OnceLock::new();
+    PICKED.get_or_init(|| {
+        let (tx, rx) = mpsc::unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+/// Pictures the file dialog produced. Taken once, when the window starts listening.
+pub fn picked_images() -> BoxStream<'static, Picked> {
+    match picked_channel().1.lock().ok().and_then(|mut taken| taken.take()) {
+        Some(receiver) => Box::pin(receiver),
+        None => Box::pin(iced::futures::stream::pending()),
+    }
+}
+
+/// Opens the system's file dialog and sends each chosen picture. A dialog that cannot be opened,
+/// or a file that cannot be read, is reported as [`Picked::Failed`]. Cancelling sends nothing.
+pub fn pick_images() {
+    std::thread::spawn(|| {
+        let Some(paths) = dialog_paths() else {
+            let _ = picked_channel().0.unbounded_send(Picked::Failed);
+            return;
+        };
+        for path in paths {
+            let Some(bytes) = read_capped(&path) else {
+                let _ = picked_channel().0.unbounded_send(Picked::Failed);
+                continue;
+            };
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg").to_string();
+            let _ = picked_channel().0.unbounded_send(Picked::File { name, bytes });
+        }
+    });
+}
+
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_UPLOAD_INPUT as u64 {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    (bytes.len() <= MAX_UPLOAD_INPUT && !bytes.is_empty()).then_some(bytes)
+}
+
+/// Paths from the file dialog, split on the record separator. `None` when no dialog can be opened.
+fn dialog_paths() -> Option<Vec<PathBuf>> {
+    let output = dialog_output()?;
+    let output = output.trim();
+    if output.is_empty() {
+        return Some(Vec::new());
+    }
+    let paths = if output.contains('\u{1e}') {
+        output.split('\u{1e}').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect()
+    } else {
+        output.lines().map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect()
+    };
+    Some(paths)
+}
+
+fn dialog_output() -> Option<String> {
+    let title = "画像を添付";
+    if cfg!(windows) {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.OpenFileDialog
+$d.Filter = '画像|*.png;*.jpg;*.jpeg;*.gif;*.webp'
+$d.Multiselect = $true
+$d.Title = '画像を添付'
+if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+  $d.FileNames -join [char]0x1e
+}
+"#;
+        return command_output("powershell.exe", &["-NoProfile", "-STA", "-Command", script]);
+    }
+    let filter = "画像 | *.png *.jpg *.jpeg *.gif *.webp";
+    // A dialog that ran and was cancelled is empty, not a reason to try another one.
+    if let Some(output) = command_output("zenity", &["--file-selection", "--multiple", "--separator", "\u{1e}", "--title", title, "--file-filter", filter]) {
+        return Some(output);
+    }
+    command_output("kdialog", &["--getopenfilename", "--multiple", "--title", title, ".", filter])
+}
+
+/// The program's stdout when it could be started. Cancelling yields an empty string. `None` when
+/// the program is not there.
+fn command_output(program: &str, arguments: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(arguments).output().ok()?;
+    Some(if output.status.success() { String::from_utf8_lossy(&output.stdout).into_owned() } else { String::new() })
 }
 
 /// Shows an image with the system's viewer, from a file only this user can read.

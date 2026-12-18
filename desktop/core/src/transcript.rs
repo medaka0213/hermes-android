@@ -42,6 +42,28 @@ pub struct ToolCall {
     pub failed: bool,
     /// Its result has come.
     pub done: bool,
+    /// What a running call last reported (`tool.progress`).
+    pub progress: String,
+}
+
+/// A subagent of a turn, as `subagent.*` events describe it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subagent {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    /// The tool call it was spawned from, when one was running.
+    pub call_id: String,
+    pub failed: bool,
+    pub done: bool,
+}
+
+/// One line of the conversation's todo list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoItem {
+    pub text: String,
+    pub done: bool,
+    pub in_progress: bool,
 }
 
 /// What led to a reply: the model's reasoning, and the tool calls that ran, oldest first.
@@ -49,11 +71,12 @@ pub struct ToolCall {
 pub struct Work {
     pub thinking: String,
     pub calls: Vec<ToolCall>,
+    pub subagents: Vec<Subagent>,
 }
 
 impl Work {
     pub fn is_empty(&self) -> bool {
-        self.calls.is_empty() && self.thinking.is_empty()
+        self.calls.is_empty() && self.thinking.is_empty() && self.subagents.is_empty()
     }
 
     /// Adds to the reasoning, up to [`THINKING_KEEP_BYTES`].
@@ -93,6 +116,9 @@ impl Work {
         }
         calls.append(&mut self.calls);
         self.calls = calls;
+        let mut subagents = earlier.subagents;
+        subagents.append(&mut self.subagents);
+        self.subagents = subagents;
     }
 
     /// Adds a tool row's result to the call it answers, or as a call of its own.
@@ -107,7 +133,9 @@ impl Work {
     }
 
     fn bytes(&self) -> usize {
-        self.thinking.len() + self.calls.iter().map(|c| c.name.len() + c.args.len() + c.output.len() + c.path.len() + 32).sum::<usize>()
+        let calls = self.calls.iter().map(|c| c.name.len() + c.args.len() + c.output.len() + c.path.len() + c.progress.len() + 32).sum::<usize>();
+        let agents = self.subagents.iter().map(|s| s.id.len() + s.label.len() + s.detail.len() + s.call_id.len() + 16).sum::<usize>();
+        self.thinking.len() + calls + agents
     }
 }
 
@@ -321,6 +349,190 @@ pub fn changed_path(name: &str, args: Option<&Value>, diff: &str) -> String {
         .unwrap_or_default()
 }
 
+/// One line, cut to `max` characters, for a tool or subagent row.
+fn clip(value: &str, max: usize) -> String {
+    let clean = value.replace(['\n', '\r'], " ");
+    let clean = clean.trim();
+    if clean.chars().count() <= max {
+        return clean.to_string();
+    }
+    let end = clean.char_indices().nth(max.saturating_sub(1)).map(|(i, _)| i).unwrap_or(0);
+    format!("{}…", &clean[..end])
+}
+
+fn field<'a>(value: &'a Value, keys: &[&str]) -> &'a str {
+    keys.iter().find_map(|key| value.get(*key).and_then(Value::as_str).filter(|s| !s.is_empty())).unwrap_or_default()
+}
+
+/// Records a `tool.progress` event on the call it names, adding the call when its start was missed.
+pub fn note_progress(work: &mut Work, payload: &Value) {
+    if !payload.is_object() {
+        return;
+    }
+    let id = text(payload, "tool_id");
+    let name = text(payload, "name");
+    if id.is_empty() && name.is_empty() {
+        return;
+    }
+    let found = if !id.is_empty() {
+        work.calls.iter().position(|call| call.id == id)
+    } else {
+        work.calls.iter().rposition(|call| !call.done && call.name == name)
+    };
+    let at = match found {
+        Some(at) => at,
+        None => {
+            let name = if name.is_empty() { "tool".into() } else { name };
+            work.calls.push(ToolCall { id, name, ..ToolCall::default() });
+            work.calls.len() - 1
+        }
+    };
+    let message = text(payload, "message");
+    let progress = if !message.is_empty() {
+        clip(&message, 120)
+    } else if payload.get("percent").is_some_and(|p| !p.is_null()) {
+        format!("{}%", payload.get("percent").and_then(Value::as_f64).unwrap_or(0.0).round())
+    } else {
+        String::new()
+    };
+    if !progress.is_empty() {
+        work.calls[at].progress = progress;
+    }
+}
+
+/// The newest delegation, else the newest call still running: a subagent event names no call.
+fn spawning_call(work: &Work) -> String {
+    let mut running = String::new();
+    for call in work.calls.iter().rev() {
+        if call.id.is_empty() {
+            continue;
+        }
+        if call.name.contains("delegate") {
+            return call.id.clone();
+        }
+        if running.is_empty() && !call.done {
+            running = call.id.clone();
+        }
+    }
+    running
+}
+
+/// Applies one `subagent.start`, `subagent.tool`, `subagent.progress`, `subagent.thinking` or
+/// `subagent.complete` payload.
+pub fn on_subagent(work: &mut Work, kind: &str, payload: &Value) {
+    if !payload.is_object() {
+        return;
+    }
+    let mut id = field(payload, &["subagent_id", "id", "task_id"]).to_string();
+    if id.is_empty() {
+        if let Some(index) = payload.get("task_index").and_then(Value::as_i64) {
+            id = format!("task:{index}");
+        }
+    }
+    let label = field(payload, &["goal", "name", "role"]);
+    let at = work.subagents.iter().position(|agent| !id.is_empty() && agent.id == id);
+    let at = match at {
+        Some(at) => {
+            if !label.is_empty() {
+                work.subagents[at].label = clip(label, 60);
+            }
+            at
+        }
+        None => {
+            let label = if label.is_empty() { "Subagent".into() } else { clip(label, 60) };
+            let call_id = spawning_call(work);
+            work.subagents.push(Subagent { id, label, detail: String::new(), call_id, failed: false, done: false });
+            work.subagents.len() - 1
+        }
+    };
+    let step = &mut work.subagents[at];
+    match kind {
+        "subagent.complete" => {
+            let status = text(payload, "status");
+            step.failed = payload.get("failed").and_then(Value::as_bool) == Some(true)
+                || matches!(status.as_str(), "failed" | "error" | "timeout" | "interrupted");
+            step.done = true;
+            let summary = text(payload, "summary");
+            if !summary.is_empty() {
+                step.detail = clip(&summary, 120);
+            }
+        }
+        "subagent.tool" => {
+            let name = field(payload, &["tool_name", "tool", "name"]);
+            if !name.is_empty() {
+                step.detail = name.to_string();
+            }
+        }
+        "subagent.progress" | "subagent.thinking" => {
+            let message = field(payload, &["message", "text"]);
+            if !message.is_empty() {
+                step.detail = clip(message, 100);
+            }
+        }
+        _ => {
+            step.done = false;
+            step.failed = false;
+        }
+    }
+}
+
+/// Files each subagent under the call it belongs to, so a stored reply can show it.
+pub fn file_subagents(work: &Work) -> Vec<(String, Subagent)> {
+    let mut out = Vec::new();
+    for agent in &work.subagents {
+        let mut call = agent.call_id.clone();
+        if call.is_empty() {
+            call = work.calls.iter().rev().find(|call| !call.id.is_empty()).map(|call| call.id.clone()).unwrap_or_default();
+        }
+        if !call.is_empty() {
+            out.push((call, agent.clone()));
+        }
+    }
+    out
+}
+
+/// Puts subagents seen live onto the calls of a stored reply.
+pub fn restore_subagents(work: &mut Work, filed: &HashMap<String, Vec<Subagent>>) {
+    let ids: Vec<String> = work.calls.iter().filter(|call| !call.id.is_empty()).map(|call| call.id.clone()).collect();
+    for id in ids {
+        let Some(agents) = filed.get(&id) else { continue };
+        for agent in agents {
+            if !work.subagents.contains(agent) {
+                work.subagents.push(agent.clone());
+            }
+        }
+    }
+}
+
+/// Todos from a `todo.updated` payload, a tool result, or a snapshot's `todo_state`.
+pub fn parse_todos(value: Option<&Value>) -> Vec<TodoItem> {
+    let Some(items) = value.and_then(Value::as_array) else { return Vec::new() };
+    let mut out = Vec::new();
+    for item in items {
+        let label = field(item, &["content", "title", "text"]);
+        if label.is_empty() {
+            continue;
+        }
+        let status = text(item, "status").to_ascii_lowercase();
+        let done = status == "completed" || status == "done" || item.get("done").and_then(Value::as_bool) == Some(true);
+        let in_progress = status == "in_progress" || status == "running";
+        out.push(TodoItem { text: label.to_string(), done, in_progress });
+    }
+    out
+}
+
+/// The todo card's heading, open or closed.
+pub fn todo_title(items: &[TodoItem], open: bool) -> String {
+    let done = items.iter().filter(|item| item.done).count();
+    format!("TODO // {done}/{} 完了 {}", items.len(), if open { "▴" } else { "▾" })
+}
+
+/// One todo row: done, in progress, or waiting.
+pub fn todo_line(item: &TodoItem) -> String {
+    let mark = if item.done { "☑" } else if item.in_progress { "▸" } else { "☐" };
+    format!("{mark} {}", item.text)
+}
+
 /// Arguments as one line: an object as compact JSON, anything else as written.
 fn args_text(value: Option<&Value>) -> String {
     let text = match value {
@@ -357,6 +569,7 @@ fn tool_call(row: &Value) -> ToolCall {
         path,
         failed,
         done: true,
+        progress: String::new(),
     }
 }
 
@@ -746,6 +959,45 @@ mod tests {
         assert!(trailing.is_empty());
         assert_eq!(changed_path("apply_patch", None, "--- a/x\n+++ b/src/x.rs\n"), "src/x.rs");
         assert_eq!(changed_path("terminal", Some(&json!({"path": "y"})), ""), "");
+    }
+
+    #[test]
+    fn subagents_follow_the_call_that_spawned_them_and_todos_parse() {
+        let mut work = Work::default();
+        work.calls.push(ToolCall { id: "d1".into(), name: "delegate_task".into(), ..ToolCall::default() });
+        on_subagent(&mut work, "subagent.start", &json!({"subagent_id": "s", "goal": "Run tests"}));
+        on_subagent(&mut work, "subagent.tool", &json!({"subagent_id": "s", "tool_name": "terminal"}));
+        on_subagent(&mut work, "subagent.progress", &json!({"task_index": 2, "message": "halfway"}));
+        on_subagent(&mut work, "subagent.complete", &json!({"subagent_id": "s", "status": "failed", "summary": "no"}));
+        assert_eq!(work.subagents.len(), 2);
+        assert_eq!(work.subagents[0].call_id, "d1");
+        assert!(work.subagents[0].failed && work.subagents[0].done);
+        assert_eq!(work.subagents[0].detail, "no");
+        assert_eq!(work.subagents[1].id, "task:2");
+        assert_eq!(work.subagents[1].detail, "halfway");
+        note_progress(&mut work, &json!({"tool_id": "d1", "percent": 40}));
+        assert_eq!(work.calls[0].progress, "40%");
+        let filed = file_subagents(&work);
+        let mut kept: std::collections::HashMap<String, Vec<Subagent>> = std::collections::HashMap::new();
+        for (call, agent) in filed {
+            kept.entry(call).or_default().push(agent);
+        }
+        let mut stored = Work { calls: vec![ToolCall { id: "d1".into(), name: "delegate_task".into(), done: true, ..ToolCall::default() }], ..Work::default() };
+        restore_subagents(&mut stored, &kept);
+        assert_eq!(stored.subagents.len(), 2);
+        restore_subagents(&mut stored, &kept);
+        assert_eq!(stored.subagents.len(), 2, "restored once");
+        let todos = parse_todos(Some(&json!([
+            {"content": "Build APK", "status": "completed"},
+            {"title": "Write tests", "status": "in_progress"},
+            {"text": "Ship", "done": true},
+            {"status": "pending"},
+            "nope"
+        ])));
+        assert_eq!(todos.len(), 3);
+        assert!(todos[0].done && !todos[1].done && todos[1].in_progress && todos[2].done);
+        assert_eq!(todo_title(&todos, false), "TODO // 2/3 完了 ▾");
+        assert_eq!(todo_line(&todos[1]), "▸ Write tests");
     }
 
 }

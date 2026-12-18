@@ -8,7 +8,9 @@
 //! connection's task rather than the UI thread.
 
 pub mod cache;
+pub mod controls;
 pub mod gateway;
+pub mod images;
 pub mod live;
 pub mod net;
 pub mod session;

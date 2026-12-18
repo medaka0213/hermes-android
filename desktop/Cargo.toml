@@ -26,7 +26,7 @@ path = "src/main.rs"
 hermes-core = { path = "core" }
 # Software rendering keeps the resident set small; `--features wgpu` switches on the GPU renderer.
 iced = { version = "0.14", default-features = false, features = [
-    "tiny-skia", "tokio", "markdown", "crisp", "x11", "wayland", "advanced",
+    "tiny-skia", "tokio", "markdown", "crisp", "x11", "wayland", "advanced", "image-without-codecs",
 ] }
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

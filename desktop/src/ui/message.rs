@@ -87,6 +87,10 @@ impl App {
 
     fn send_again(&mut self, prompt: String) -> Task<Msg> {
         let idle = self.chat.live.as_ref().is_some_and(|l| !l.running && !l.waiting());
+        if self.chat.has_attachments() {
+            self.chat.notice = Some("再生成する前に添付画像を外してください。".into());
+            return Task::none();
+        }
         if !idle || self.chat.submitting() {
             self.chat.notice = Some("いまは再生成できません。返信が終わってから試してください".into());
             return Task::none();
