@@ -23,28 +23,20 @@ struct FileVault {
 
 /// Where this user's files of the program go, or `None` when the system names no place.
 fn dir() -> Option<PathBuf> {
-    let env = |name: &str| {
-        std::env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let dir = if cfg!(windows) {
         env("APPDATA")?.join("Hermes Lite")
     } else if cfg!(target_os = "macos") {
         env("HOME")?.join("Library/Application Support/Hermes Lite")
     } else {
-        env("XDG_CONFIG_HOME")
-            .or_else(|| env("HOME").map(|h| h.join(".config")))?
-            .join("hermes-lite")
+        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))?.join("hermes-lite")
     };
     Some(dir)
 }
 
 /// The vault for this user, or `None` when the system names no place for it.
 pub fn vault() -> Option<Arc<dyn Vault>> {
-    Some(Arc::new(FileVault {
-        path: dir()?.join("login"),
-    }))
+    Some(Arc::new(FileVault { path: dir()?.join("login") }))
 }
 
 pub fn settings_path() -> Option<PathBuf> {
@@ -57,8 +49,7 @@ impl Vault for FileVault {
     }
 
     fn store(&self, data: &[u8]) -> Result<(), String> {
-        let failed =
-            |e: std::io::Error| format!("サインインの状態を保存できませんでした（{}）", e.kind());
+        let failed = |e: std::io::Error| format!("サインインの状態を保存できませんでした（{}）", e.kind());
         let sealed = protect(data).ok_or("サインインの状態を暗号化できませんでした")?;
         let dir = self.path.parent().ok_or("保存先がありません")?;
         create_dir(dir).map_err(failed)?;
@@ -77,10 +68,7 @@ impl Vault for FileVault {
 #[cfg(unix)]
 fn create_dir(dir: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
 #[cfg(not(unix))]
@@ -92,12 +80,7 @@ fn create_dir(dir: &std::path::Path) -> std::io::Result<()> {
 fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?
-        .write_all(data)
+    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?.write_all(data)
 }
 
 #[cfg(not(unix))]
@@ -146,18 +129,9 @@ mod dpapi {
     }
 
     /// Runs `call` on `data` and copies out what it allocated.
-    pub fn transform(
-        data: &[u8],
-        call: impl FnOnce(*const Blob, *mut Blob) -> i32,
-    ) -> Option<Vec<u8>> {
-        let input = Blob {
-            len: u32::try_from(data.len()).ok()?,
-            data: data.as_ptr().cast_mut(),
-        };
-        let mut output = Blob {
-            len: 0,
-            data: std::ptr::null_mut(),
-        };
+    pub fn transform(data: &[u8], call: impl FnOnce(*const Blob, *mut Blob) -> i32) -> Option<Vec<u8>> {
+        let input = Blob { len: u32::try_from(data.len()).ok()?, data: data.as_ptr().cast_mut() };
+        let mut output = Blob { len: 0, data: std::ptr::null_mut() };
         if call(&input, &mut output) == 0 || output.data.is_null() {
             return None;
         }
@@ -177,15 +151,7 @@ fn protect(data: &[u8]) -> Option<Vec<u8>> {
     // SAFETY: `input` points at `data` for the length of the call, which only reads it; the
     // other pointers are null as the call allows.
     dpapi::transform(data, |input, output| unsafe {
-        dpapi::CryptProtectData(
-            input,
-            null(),
-            null(),
-            null_mut(),
-            null_mut(),
-            dpapi::UI_FORBIDDEN,
-            output,
-        )
+        dpapi::CryptProtectData(input, null(), null(), null_mut(), null_mut(), dpapi::UI_FORBIDDEN, output)
     })
 }
 
@@ -194,15 +160,7 @@ fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     use std::ptr::{null, null_mut};
     // SAFETY: as in `protect`.
     dpapi::transform(data, |input, output| unsafe {
-        dpapi::CryptUnprotectData(
-            input,
-            null_mut(),
-            null(),
-            null_mut(),
-            null_mut(),
-            dpapi::UI_FORBIDDEN,
-            output,
-        )
+        dpapi::CryptUnprotectData(input, null_mut(), null(), null_mut(), null_mut(), dpapi::UI_FORBIDDEN, output)
     })
 }
 
@@ -221,35 +179,18 @@ fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
 #[cfg(target_os = "linux")]
 pub fn dark_desktop() -> bool {
     let said = |program: &str, arguments: &[&str]| {
-        let output = Command::new(program)
-            .args(arguments)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
+        let output = Command::new(program).args(arguments).output().ok().filter(|o| o.status.success())?;
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
     };
     let portal = [
-        "call",
-        "--session",
-        "--timeout",
-        "2",
-        "--dest",
-        "org.freedesktop.portal.Desktop",
-        "--object-path",
-        "/org/freedesktop/portal/desktop",
-        "--method",
-        "org.freedesktop.portal.Settings.Read",
-        "org.freedesktop.appearance",
+        "call", "--session", "--timeout", "2", "--dest", "org.freedesktop.portal.Desktop", "--object-path",
+        "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance",
         "color-scheme",
     ];
     match said("gdbus", &portal) {
         // 1 is "prefer dark"; 0 none and 2 light.
         Some(reply) => reply.contains("uint32 1"),
-        None => said(
-            "gsettings",
-            &["get", "org.gnome.desktop.interface", "color-scheme"],
-        )
-        .is_some_and(|v| v.contains("prefer-dark")),
+        None => said("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"]).is_some_and(|v| v.contains("prefer-dark")),
     }
 }
 
@@ -276,10 +217,7 @@ pub fn open_url(url: String) {
     }
 }
 
-type PickedChannel = (
-    mpsc::UnboundedSender<Picked>,
-    Mutex<Option<mpsc::UnboundedReceiver<Picked>>>,
-);
+type PickedChannel = (mpsc::UnboundedSender<Picked>, Mutex<Option<mpsc::UnboundedReceiver<Picked>>>);
 
 fn picked_channel() -> &'static PickedChannel {
     static PICKED: OnceLock<PickedChannel> = OnceLock::new();
@@ -291,12 +229,7 @@ fn picked_channel() -> &'static PickedChannel {
 
 /// Pictures the file dialog produced. Taken once, when the window starts listening.
 pub fn picked_images() -> BoxStream<'static, Picked> {
-    match picked_channel()
-        .1
-        .lock()
-        .ok()
-        .and_then(|mut taken| taken.take())
-    {
+    match picked_channel().1.lock().ok().and_then(|mut taken| taken.take()) {
         Some(receiver) => Box::pin(receiver),
         None => Box::pin(iced::futures::stream::pending()),
     }
@@ -318,14 +251,8 @@ pub fn pick_images() {
                 let _ = picked_channel().0.unbounded_send(Picked::Failed);
                 continue;
             };
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("photo.jpg")
-                .to_string();
-            let _ = picked_channel()
-                .0
-                .unbounded_send(Picked::File { name, bytes });
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg").to_string();
+            let _ = picked_channel().0.unbounded_send(Picked::File { name, bytes });
         }
     });
 }
@@ -359,19 +286,9 @@ fn dialog_paths() -> Result<Vec<PathBuf>, ()> {
         return Ok(Vec::new());
     }
     let paths = if output.contains('\u{1e}') {
-        output
-            .split('\u{1e}')
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .collect()
+        output.split('\u{1e}').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect()
     } else {
-        output
-            .lines()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .collect()
+        output.lines().map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect()
     };
     Ok(paths)
 }
@@ -391,57 +308,24 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 }
 "#;
         // Cancelling the dialog leaves a successful process with no paths. Any other exit is a failure.
-        return command_output(
-            "powershell.exe",
-            &["-NoProfile", "-STA", "-Command", script],
-            false,
-        );
+        return command_output("powershell.exe", &["-NoProfile", "-STA", "-Command", script], false);
     }
     let filter = "画像 | *.png *.jpg *.jpeg *.gif *.webp";
     // Zenity and KDialog use exit code 1 for cancel. A missing program, or any other exit, falls
     // through to the next dialog and then to a reported failure.
-    match command_output(
-        "zenity",
-        &[
-            "--file-selection",
-            "--multiple",
-            "--separator",
-            "\u{1e}",
-            "--title",
-            title,
-            "--file-filter",
-            filter,
-        ],
-        true,
-    ) {
-        Dialog::Failed => command_output(
-            "kdialog",
-            &[
-                "--getopenfilename",
-                "--multiple",
-                "--title",
-                title,
-                ".",
-                filter,
-            ],
-            true,
-        ),
+    match command_output("zenity", &["--file-selection", "--multiple", "--separator", "\u{1e}", "--title", title, "--file-filter", filter], true) {
+        Dialog::Failed => command_output("kdialog", &["--getopenfilename", "--multiple", "--title", title, ".", filter], true),
         done => done,
     }
 }
 
 /// `cancel_on_one`: exit code 1 is the dialog's cancel, not a crash.
 fn command_output(program: &str, arguments: &[&str], cancel_on_one: bool) -> Dialog {
-    classify_dialog(
-        Command::new(program).args(arguments).output().ok(),
-        cancel_on_one,
-    )
+    classify_dialog(Command::new(program).args(arguments).output().ok(), cancel_on_one)
 }
 
 fn classify_dialog(output: Option<std::process::Output>, cancel_on_one: bool) -> Dialog {
-    let Some(output) = output else {
-        return Dialog::Failed;
-    };
+    let Some(output) = output else { return Dialog::Failed };
     let text = String::from_utf8_lossy(&output.stdout);
     classify_exit(true, output.status.code(), &text, cancel_on_one)
 }
@@ -453,17 +337,9 @@ fn classify_exit(started: bool, code: Option<i32>, stdout: &str, cancel_on_one: 
         return Dialog::Failed;
     }
     if code == Some(0) {
-        return if stdout.trim().is_empty() {
-            Dialog::Cancel
-        } else {
-            Dialog::Chosen(stdout.to_string())
-        };
+        return if stdout.trim().is_empty() { Dialog::Cancel } else { Dialog::Chosen(stdout.to_string()) };
     }
-    if cancel_on_one && code == Some(1) {
-        Dialog::Cancel
-    } else {
-        Dialog::Failed
-    }
+    if cancel_on_one && code == Some(1) { Dialog::Cancel } else { Dialog::Failed }
 }
 
 /// Shows an image with the system's viewer, from a file only this user can read.
@@ -480,9 +356,7 @@ pub fn show_image(bytes: Vec<u8>, name: String) {
         .filter(|e| (1..=8).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()))
         .unwrap_or("png");
     // One file for each opening: it is not written over, and a viewer may still hold the last.
-    let at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let path = dir.join(format!("{at}.{kind}"));
     if write_private(&path, &bytes).is_ok() {
         open_url(path.to_string_lossy().into_owned());
@@ -496,9 +370,7 @@ mod tests {
     #[test]
     fn the_vault_reads_back_what_it_stored() {
         let dir = std::env::temp_dir().join(format!("hermes-vault-test-{}", std::process::id()));
-        let vault = FileVault {
-            path: dir.join("sub").join("login"),
-        };
+        let vault = FileVault { path: dir.join("sub").join("login") };
         assert_eq!(vault.load(), None);
         vault.store(b"first").unwrap();
         vault.store(b"session=secret").unwrap();
@@ -510,10 +382,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(&vault.path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
+            assert_eq!(fs::metadata(&vault.path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         vault.clear().unwrap();
         assert_eq!(vault.load(), None);
@@ -525,15 +394,8 @@ mod tests {
     fn a_dialog_cancel_is_not_a_crash() {
         assert_eq!(classify_exit(true, Some(0), "", true), Dialog::Cancel);
         assert_eq!(classify_exit(true, Some(1), "", true), Dialog::Cancel);
-        assert_eq!(
-            classify_exit(true, Some(0), "/a.png", true),
-            Dialog::Chosen("/a.png".into())
-        );
-        assert_eq!(
-            classify_exit(true, Some(1), "", false),
-            Dialog::Failed,
-            "powershell exiting 1 did not cancel"
-        );
+        assert_eq!(classify_exit(true, Some(0), "/a.png", true), Dialog::Chosen("/a.png".into()));
+        assert_eq!(classify_exit(true, Some(1), "", false), Dialog::Failed, "powershell exiting 1 did not cancel");
         assert_eq!(classify_exit(true, Some(2), "", true), Dialog::Failed);
         assert_eq!(classify_exit(false, None, "", true), Dialog::Failed);
     }

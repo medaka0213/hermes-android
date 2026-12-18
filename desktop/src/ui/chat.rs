@@ -19,8 +19,8 @@ use hermes_core::live::{GatewayEvent, Live, Prompt, PromptKind};
 use hermes_core::transcript::{self, Subagent};
 
 use super::clipboard::ClipMsg;
-use super::*;
 use crate::access;
+use super::*;
 
 /// What a conversation is called until it has a title.
 pub(super) const UNTITLED: &str = "新しい会話";
@@ -109,23 +109,14 @@ pub(super) struct Chat {
 impl Chat {
     /// Puts `text` after the message being typed, also while the composer answers a question.
     pub fn append(&mut self, text: &str) {
-        let typed = if self.answering.is_some() {
-            self.set_aside.clone()
-        } else {
-            self.composer.text()
-        };
+        let typed = if self.answering.is_some() { self.set_aside.clone() } else { self.composer.text() };
         let typed = typed.trim_end();
-        let next = if typed.is_empty() {
-            text.to_string()
-        } else {
-            format!("{typed}\n{text}")
-        };
+        let next = if typed.is_empty() { text.to_string() } else { format!("{typed}\n{text}") };
         if self.answering.is_some() {
             self.set_aside = next;
         } else {
             self.composer = text_editor::Content::with_text(&next);
-            self.composer
-                .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+            self.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         }
     }
 
@@ -173,16 +164,10 @@ impl Chat {
     }
 
     pub(super) fn take_unsent(&mut self) -> (HashMap<String, String>, HashMap<String, String>) {
-        (
-            std::mem::take(&mut self.drafts),
-            std::mem::take(&mut self.notes),
-        )
+        (std::mem::take(&mut self.drafts), std::mem::take(&mut self.notes))
     }
 
-    pub(super) fn restore_unsent(
-        &mut self,
-        (drafts, notes): (HashMap<String, String>, HashMap<String, String>),
-    ) {
+    pub(super) fn restore_unsent(&mut self, (drafts, notes): (HashMap<String, String>, HashMap<String, String>)) {
         self.drafts = drafts;
         self.notes = notes;
     }
@@ -195,21 +180,10 @@ impl Chat {
     /// What the stored rows already show of the running turn's work is not shown again below
     /// them: rows read while the turn runs can hold its finished calls.
     pub fn forget_stored_work(&mut self, entries: &[Entry]) {
-        let Some(stored) = entries
-            .last()
-            .filter(|e| e.key == i64::MIN)
-            .and_then(|e| e.work.as_ref())
-        else {
-            return;
-        };
+        let Some(stored) = entries.last().filter(|e| e.key == i64::MIN).and_then(|e| e.work.as_ref()) else { return };
         let Some(live) = &mut self.live else { return };
         live.work.calls.retain(|call| {
-            !(call.done
-                && !call.id.is_empty()
-                && stored
-                    .calls
-                    .iter()
-                    .any(|kept| kept.done && kept.id == call.id))
+            !(call.done && !call.id.is_empty() && stored.calls.iter().any(|kept| kept.done && kept.id == call.id))
         });
         if !live.work.thinking.is_empty() && stored.thinking.contains(live.work.thinking.as_str()) {
             live.work.thinking.clear();
@@ -218,17 +192,13 @@ impl Chat {
 
     /// Whether these stored rows hold what the turn that ended said.
     pub fn holds_reply(&self, entries: &[Entry]) -> bool {
-        entries.iter().any(|e| {
-            e.role != Role::User && !transcript::synthetic(e.key) && e.key > self.stream_after
-        })
+        entries.iter().any(|e| e.role != Role::User && !transcript::synthetic(e.key) && e.key > self.stream_after)
     }
 
     /// An id no other prompt or request has.
     pub(super) fn new_id(&mut self) -> String {
         self.ids += 1;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         // Each RandomState is seeded from the system's randomness.
         let part = || RandomState::new().hash_one((now, self.ids));
         format!("lite-{:016x}{:016x}", part(), part())
@@ -296,13 +266,7 @@ impl Chat {
 
 /// The newest row the server has, of those shown.
 fn last_stored(thread: &Option<Thread>) -> i64 {
-    thread
-        .iter()
-        .flat_map(|t| &t.entries)
-        .map(|e| e.key)
-        .filter(|k| *k > 0)
-        .max()
-        .unwrap_or(0)
+    thread.iter().flat_map(|t| &t.entries).map(|e| e.key).filter(|k| *k > 0).max().unwrap_or(0)
 }
 
 pub(super) fn composer_id() -> iced::widget::Id {
@@ -310,31 +274,19 @@ pub(super) fn composer_id() -> iced::widget::Id {
 }
 
 fn value_text<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
-    value
-        .get(key)
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
+    value.get(key).and_then(serde_json::Value::as_str).unwrap_or_default()
 }
 
 impl App {
     /// Subscribes to the conversation, for its state and events.
     pub(super) fn attach(&mut self, session: &str) {
-        let call = Call::Attach {
-            session: session.to_string(),
-            visit: self.open_seq,
-        };
+        let call = Call::Attach { session: session.to_string(), visit: self.open_seq };
         // The rows are read page by page with session.transcript.
-        self.call(
-            "session.resume",
-            json!({"session_id": session, "omit_messages": true}),
-            Decode::Value,
-            call,
-        );
+        self.call("session.resume", json!({"session_id": session, "omit_messages": true}), Decode::Value, call);
     }
 
     pub(super) fn detach(&mut self, live: &Live) {
-        let params =
-            json!({"session_id": live.session_id, "subscription_id": live.subscription_id});
+        let params = json!({"session_id": live.session_id, "subscription_id": live.subscription_id});
         self.call("session.detach", params, Decode::Value, Call::Ignore);
     }
 
@@ -350,9 +302,7 @@ impl App {
         if let Some(id) = self.selected.clone() {
             // An answer half typed is not the conversation's draft.
             let draft = match self.chat.answering.take() {
-                Some(_) => {
-                    Some(std::mem::take(&mut self.chat.set_aside)).filter(|t| !t.trim().is_empty())
-                }
+                Some(_) => Some(std::mem::take(&mut self.chat.set_aside)).filter(|t| !t.trim().is_empty()),
                 None => self.chat.text(),
             };
             match draft {
@@ -366,9 +316,7 @@ impl App {
         if let Some(live) = self.chat.live.take() {
             // One from a lost connection says nothing any more: it is attached anew on return.
             if live.running && self.gateway.is_some() && self.chat.followed_on == self.generation {
-                self.chat
-                    .boundaries
-                    .insert(live.session_id.clone(), self.chat.stream_after);
+                self.chat.boundaries.insert(live.session_id.clone(), self.chat.stream_after);
                 self.chat.parked.insert(live.session_id.clone(), live);
             } else {
                 self.detach(&live);
@@ -405,11 +353,7 @@ impl App {
             Some(live) => {
                 self.chat.stream = markdown::Content::parse(&live.stream);
                 // Not the boundary of whatever was shown meanwhile.
-                self.chat.stream_after = self
-                    .chat
-                    .boundaries
-                    .remove(session)
-                    .unwrap_or_else(|| last_stored(&self.thread));
+                self.chat.stream_after = self.chat.boundaries.remove(session).unwrap_or_else(|| last_stored(&self.thread));
                 self.chat.follow(live, self.generation);
                 self.follow_question();
             }
@@ -450,9 +394,7 @@ impl App {
             return;
         }
         let Some(live) = &self.chat.live else { return };
-        let Some(prompt) = live.prompts.iter().find(|p| p.id == prompt_id) else {
-            return;
-        };
+        let Some(prompt) = live.prompts.iter().find(|p| p.id == prompt_id) else { return };
         let session = live.session_id.clone();
         let (method, field) = match prompt.kind {
             PromptKind::Approval => ("approval.respond", "choice"),
@@ -460,11 +402,7 @@ impl App {
         };
         let mut params = json!({"session_id": session, "execution_generation": prompt.generation, "prompt_id": prompt_id});
         params[field] = json!(value);
-        let call = Call::Respond {
-            session,
-            prompt: prompt_id.to_string(),
-            typed,
-        };
+        let call = Call::Respond { session, prompt: prompt_id.to_string(), typed };
         if self.call(method, params, Decode::Value, call) {
             self.chat.responding = Some(prompt_id.to_string());
             self.chat.notice = None;
@@ -473,13 +411,7 @@ impl App {
 
     pub(super) fn toggle_pick(&mut self, prompt_id: &str, choice: String) {
         // A choice tapped for a question that has ended is not a choice for the one shown now.
-        if self
-            .chat
-            .live
-            .as_ref()
-            .and_then(|l| l.prompts.first())
-            .is_none_or(|p| p.id != prompt_id)
-        {
+        if self.chat.live.as_ref().and_then(|l| l.prompts.first()).is_none_or(|p| p.id != prompt_id) {
             return;
         }
         match self.chat.picked.iter().position(|c| *c == choice) {
@@ -493,14 +425,8 @@ impl App {
     /// Sends the picked choices, in the order offered. As a JSON list, so that a choice with a
     /// comma in it stays one.
     pub(super) fn send_picked(&mut self) {
-        let Some(prompt) = self.chat.live.as_ref().and_then(|l| l.prompts.first()) else {
-            return;
-        };
-        let picked: Vec<&String> = prompt
-            .choices
-            .iter()
-            .filter(|c| self.chat.picked.contains(c))
-            .collect();
+        let Some(prompt) = self.chat.live.as_ref().and_then(|l| l.prompts.first()) else { return };
+        let picked: Vec<&String> = prompt.choices.iter().filter(|c| self.chat.picked.contains(c)).collect();
         if picked.is_empty() {
             return;
         }
@@ -508,40 +434,27 @@ impl App {
         self.respond(&id, value, None);
     }
 
-    pub(super) fn on_responded(
-        &mut self,
-        session: &str,
-        prompt: &str,
-        typed: Option<String>,
-        reply: Reply,
-    ) {
+    pub(super) fn on_responded(&mut self, session: &str, prompt: &str, typed: Option<String>, reply: Reply) {
         if self.chat.responding.as_deref() == Some(prompt) {
             self.chat.responding = None;
         }
         if self.selected.as_deref() != Some(session) {
             // Refused or unknown: said when the conversation is chosen again.
             match reply {
-                Reply::Value(ack)
-                    if matches!(value_text(&ack, "status"), "resolved" | "already_resolved") => {}
-                Reply::Failed(reason) if reason != UNANSWERED => {
-                    self.note(session, format!("回答できませんでした（{reason}）"))
-                }
+                Reply::Value(ack) if matches!(value_text(&ack, "status"), "resolved" | "already_resolved") => {}
+                Reply::Failed(reason) if reason != UNANSWERED => self.note(session, format!("回答できませんでした（{reason}）")),
                 _ => self.note(session, ANSWER_UNCONFIRMED.into()),
             }
             return;
         }
         match reply {
-            Reply::Value(ack)
-                if matches!(value_text(&ack, "status"), "resolved" | "already_resolved") =>
-            {
+            Reply::Value(ack) if matches!(value_text(&ack, "status"), "resolved" | "already_resolved") => {
                 if value_text(&ack, "status") == "already_resolved" {
                     self.chat.notice = Some("この質問はすでに回答されていました".into());
                 }
                 // Only while it still answers this one: a question settled first has already
                 // given the composer back.
-                if self.chat.answering.as_deref() == Some(prompt)
-                    && typed.is_some_and(|t| t == self.chat.composer.text())
-                {
+                if self.chat.answering.as_deref() == Some(prompt) && typed.is_some_and(|t| t == self.chat.composer.text()) {
                     self.chat.composer = text_editor::Content::new();
                 }
                 if let Some(live) = &mut self.chat.live {
@@ -553,9 +466,7 @@ impl App {
                 self.chat.notice = Some(ANSWER_UNCONFIRMED.into());
                 self.attach(session);
             }
-            Reply::Failed(reason) => {
-                self.chat.notice = Some(format!("回答できませんでした（{reason}）"))
-            }
+            Reply::Failed(reason) => self.chat.notice = Some(format!("回答できませんでした（{reason}）")),
             _ => {
                 self.chat.notice = Some(ANSWER_UNCONFIRMED.into());
                 self.attach(session);
@@ -584,8 +495,7 @@ impl App {
                     if earlier.subscription_id != live.subscription_id {
                         self.detach(&earlier);
                     }
-                    ended = (self.chat.stream_done && !earlier.stream.is_empty())
-                        .then(|| earlier.stream.clone());
+                    ended = (self.chat.stream_done && !earlier.stream.is_empty()).then(|| earlier.stream.clone());
                     live.keep_turn(earlier);
                 }
                 let waits = ended.is_some_and(|ended| live.stream == ended);
@@ -603,9 +513,7 @@ impl App {
                 }
             }
             Reply::Failed(reason) if current => {
-                self.chat.notice = Some(format!(
-                    "会話に接続できないため、送信できません（{reason}）"
-                ));
+                self.chat.notice = Some(format!("会話に接続できないため、送信できません（{reason}）"));
             }
             _ => {}
         }
@@ -615,16 +523,10 @@ impl App {
     /// An event for a conversation left while it ran.
     fn on_parked(&mut self, event: &GatewayEvent) {
         let outcome = {
-            let Some(live) = self.chat.parked.get_mut(&event.session_id) else {
-                return;
-            };
+            let Some(live) = self.chat.parked.get_mut(&event.session_id) else { return };
             let change = live.apply(event);
             let done = change == Change::Resync || (change != Change::Ignored && !live.running);
-            let filed = if done {
-                transcript::file_subagents(&live.work)
-            } else {
-                Vec::new()
-            };
+            let filed = if done { transcript::file_subagents(&live.work) } else { Vec::new() };
             (done, filed, event.session_id.clone())
         };
         self.chat.remember_subagents(outcome.1);
@@ -644,19 +546,13 @@ impl App {
         }
         let Some((change, filed)) = self.chat.live.as_mut().map(|live| {
             let change = live.apply(event);
-            let filed = if matches!(change, Change::Finished) {
-                transcript::file_subagents(&live.work)
-            } else {
-                Vec::new()
-            };
+            let filed = if matches!(change, Change::Finished) { transcript::file_subagents(&live.work) } else { Vec::new() };
             (change, filed)
         }) else {
             return Task::none();
         };
         self.chat.remember_subagents(filed);
-        let Some(live) = &mut self.chat.live else {
-            return Task::none();
-        };
+        let Some(live) = &mut self.chat.live else { return Task::none() };
         match change {
             Change::Ignored => {}
             Change::Updated => {
@@ -709,11 +605,7 @@ impl App {
         } else if self.run_typed_command() {
         } else if self.chat.live.as_ref().is_some_and(|l| l.running) {
             // A picture cannot steer the running turn: it waits for the next one.
-            if self.chat.has_attachments() {
-                self.submit(true)
-            } else {
-                self.steer()
-            }
+            if self.chat.has_attachments() { self.submit(true) } else { self.steer() }
         } else {
             self.submit(false);
         }
@@ -730,18 +622,8 @@ impl App {
 
     /// `composed`: the text is the composer's, not a message sent again.
     pub(super) fn send_text(&mut self, text: String, queued: bool, composed: bool) {
-        let Some(live) = self
-            .chat
-            .live
-            .as_ref()
-            .filter(|l| !l.waiting() && (queued || !l.running))
-        else {
-            return;
-        };
-        if self.chat.sending.is_some()
-            || self.chat.steering.contains(&live.session_id)
-            || self.chat.image_busy()
-        {
+        let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting() && (queued || !l.running)) else { return };
+        if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) || self.chat.image_busy() {
             return;
         }
         if text.trim().is_empty() && !self.chat.has_attachments() {
@@ -749,18 +631,11 @@ impl App {
         }
         let session = live.session_id.clone();
         let subscription = live.subscription_id.clone();
-        let mut params =
-            json!({"session_id": session, "input_id": self.chat.new_id(), "text": text});
+        let mut params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text});
         if queued {
             params["queued"] = json!(true);
         }
-        let call = Call::Submit {
-            session: session.clone(),
-            text,
-            queued,
-            composed,
-            locks: true,
-        };
+        let call = Call::Submit { session: session.clone(), text, queued, composed, locks: true };
         if self.call("prompt.submit", params, Decode::Value, call) {
             self.chat.sending = Some(session);
             self.chat.sent_on = Some(subscription);
@@ -770,55 +645,24 @@ impl App {
     }
 
     fn steer(&mut self) {
-        let Some(live) = self
-            .chat
-            .live
-            .as_ref()
-            .filter(|l| l.running && !l.waiting())
-        else {
-            return;
-        };
+        let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !l.waiting()) else { return };
         if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
             return;
         }
         let Some(text) = self.chat.text() else { return };
         let session = live.session_id.clone();
         let params = json!({"session_id": session, "execution_generation": live.execution_generation, "text": text});
-        if self.call(
-            "session.steer",
-            params,
-            Decode::Value,
-            Call::Steer {
-                session: session.clone(),
-                text,
-            },
-        ) {
+        if self.call("session.steer", params, Decode::Value, Call::Steer { session: session.clone(), text }) {
             self.chat.steering.insert(session);
             self.chat.notice = None;
         }
     }
 
     pub(super) fn stop_turn(&mut self) {
-        let Some(live) = self
-            .chat
-            .live
-            .as_ref()
-            .filter(|l| l.running && !self.chat.stopping)
-        else {
-            return;
-        };
+        let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !self.chat.stopping) else { return };
         let session = live.session_id.clone();
-        let params =
-            json!({"session_id": session, "execution_generation": live.execution_generation});
-        if self.call(
-            "session.interrupt",
-            params,
-            Decode::Value,
-            Call::Interrupt {
-                session,
-                turn: self.chat.turns,
-            },
-        ) {
+        let params = json!({"session_id": session, "execution_generation": live.execution_generation});
+        if self.call("session.interrupt", params, Decode::Value, Call::Interrupt { session, turn: self.chat.turns }) {
             self.chat.stopping = true;
         }
     }
@@ -839,14 +683,7 @@ impl App {
         }
     }
 
-    pub(super) fn on_submitted(
-        &mut self,
-        session: String,
-        text: String,
-        queued: bool,
-        composed: bool,
-        reply: Reply,
-    ) -> Task<Msg> {
+    pub(super) fn on_submitted(&mut self, session: String, text: String, queued: bool, composed: bool, reply: Reply) -> Task<Msg> {
         let current = self.selected.as_deref() == Some(session.as_str());
         match reply {
             Reply::Value(receipt) => {
@@ -882,11 +719,7 @@ impl App {
                 // The turn was seen to end, or the conversation was subscribed to anew since (its
                 // snapshot says what runs): the stored rows have what happened.
                 let sent_on = self.chat.sent_on.as_deref();
-                let followed = self
-                    .chat
-                    .live
-                    .as_ref()
-                    .is_some_and(|l| sent_on == Some(l.subscription_id.as_str()));
+                let followed = self.chat.live.as_ref().is_some_and(|l| sent_on == Some(l.subscription_id.as_str()));
                 if self.chat.ended_since_send || !followed {
                     self.read_latest(&session, Fetch::Refresh);
                     return Task::none();
@@ -899,13 +732,7 @@ impl App {
                 if let Some(thread) = &mut self.thread {
                     self.chat.local_rows += 1;
                     let key = i64::MIN + self.chat.local_rows;
-                    thread.entries.push(Entry {
-                        key,
-                        role: Role::User,
-                        text,
-                        work: None,
-                        at: clock::now(),
-                    });
+                    thread.entries.push(Entry { key, role: Role::User, text, work: None, at: clock::now() });
                 }
                 self.window.from_bottom = 0.0;
                 return operation::snap_to(scroller_id(), scrollable::RelativeOffset::START);
@@ -918,9 +745,7 @@ impl App {
                     self.read_latest(&session, Fetch::Refresh);
                 }
             }
-            Reply::Failed(reason) => {
-                self.note(&session, format!("送信できませんでした（{reason}）"))
-            }
+            Reply::Failed(reason) => self.note(&session, format!("送信できませんでした（{reason}）")),
             _ => {}
         }
         Task::none()
@@ -998,20 +823,10 @@ impl App {
         self.open_seq += 1;
         self.thread_epoch += 1;
         self.pane = Pane::Thread;
-        if self.call(
-            "session.create",
-            params,
-            Decode::Value,
-            Call::Create {
-                visit: self.open_seq,
-            },
-        ) {
+        if self.call("session.create", params, Decode::Value, Call::Create { visit: self.open_seq }) {
             self.chat.creating = Some(self.open_seq);
             self.opening = true;
-            self.thread = Some(Thread {
-                title: UNTITLED.into(),
-                ..Thread::default()
-            });
+            self.thread = Some(Thread { title: UNTITLED.into(), ..Thread::default() });
         }
         Task::none()
     }
@@ -1029,23 +844,13 @@ impl App {
                 }
                 let id = live.session_id.clone();
                 self.selected = Some(id.clone());
-                self.thread = Some(Thread {
-                    session_id: id.clone(),
-                    loaded: true,
-                    ..Thread::default()
-                });
+                self.thread = Some(Thread { session_id: id.clone(), loaded: true, ..Thread::default() });
                 self.opening = false;
                 self.thread_epoch += 1;
                 self.chat.follow(live, self.generation);
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0.0, |d| d.as_secs_f64());
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
                 self.list.fresh = Some(id.clone());
-                let row = SessionRow {
-                    id,
-                    last_active: now,
-                    ..SessionRow::default()
-                };
+                let row = SessionRow { id, last_active: now, ..SessionRow::default() };
                 self.sessions.insert(0, row);
                 self.place_shared();
                 Task::none()
@@ -1098,8 +903,7 @@ impl App {
 
     /// After a lost connection, tries again by itself, waiting longer each time.
     pub(super) fn retry_later(&mut self) -> Task<Msg> {
-        let can = self.opts.token_file.is_some()
-            || self.login.as_ref().is_some_and(|l| !l.cookies.is_empty());
+        let can = self.opts.token_file.is_some() || self.login.as_ref().is_some_and(|l| !l.cookies.is_empty());
         // One waiting try per connection: a reconnect by hand makes the earlier timer moot.
         if !can || self.retry_pending == Some(self.generation) {
             return Task::none();
@@ -1115,32 +919,18 @@ impl App {
 
     /// Whether anything is shown below the stored rows.
     pub(super) fn has_tail(&self) -> bool {
-        self.chat.live.as_ref().is_some_and(|l| {
-            !l.stream.is_empty()
-                || self.shows_work(l)
-                || l.running
-                || !l.queued.is_empty()
-                || l.error.is_some()
-        })
+        self.chat.live.as_ref().is_some_and(|l| !l.stream.is_empty() || self.shows_work(l) || l.running || !l.queued.is_empty() || l.error.is_some())
     }
 
     /// The turn's work is below the rows until they show it: a turn that ended without a
     /// reply leaves its work as the rows' trailing entry.
     fn shows_work(&self, live: &Live) -> bool {
-        let trailing = self
-            .thread
-            .as_ref()
-            .and_then(|t| t.entries.last())
-            .is_some_and(|e| e.key == i64::MIN);
+        let trailing = self.thread.as_ref().and_then(|t| t.entries.last()).is_some_and(|e| e.key == i64::MIN);
         !live.work.is_empty() && !(self.chat.stream_done && trailing)
     }
 
     pub(super) fn tail_height(&self) -> f32 {
-        if self.has_tail() {
-            self.chat.tail_height
-        } else {
-            0.0
-        }
+        if self.has_tail() { self.chat.tail_height } else { 0.0 }
     }
 
     /// The tail grew. Scrolled up, the rows being read stay where they are.
@@ -1148,10 +938,7 @@ impl App {
         let grew = height - self.chat.tail_height;
         self.chat.tail_height = height;
         if grew > 0.5 && self.window.from_bottom > 40.0 {
-            return operation::scroll_by(
-                scroller_id(),
-                scrollable::AbsoluteOffset { x: 0.0, y: grew },
-            );
+            return operation::scroll_by(scroller_id(), scrollable::AbsoluteOffset { x: 0.0, y: grew });
         }
         Task::none()
     }
@@ -1164,11 +951,7 @@ impl App {
             parts = parts.push(self.work_view(reply::LIVE_WORK, &live.work));
         }
         if live.partial && !live.stream.is_empty() {
-            parts = parts.push(
-                text("…（一部が抜けています。返信が終わると全文を読み込みます）")
-                    .size(12)
-                    .style(text::secondary),
-            );
+            parts = parts.push(text("…（一部が抜けています。返信が終わると全文を読み込みます）").size(12).style(text::secondary));
         }
         if !live.stream.is_empty() {
             parts = parts.push(self.markdown_view(self.chat.stream.items()));
@@ -1180,17 +963,8 @@ impl App {
             let doing = match (&live.tool, live.status.as_str()) {
                 _ if live.waiting() => "回答を待っています".to_string(),
                 (Some(tool), _) => {
-                    let done = live
-                        .work
-                        .calls
-                        .iter()
-                        .filter(|c| !c.output.is_empty() || c.failed)
-                        .count();
-                    let done = if done == 0 {
-                        String::new()
-                    } else {
-                        format!(" · {done} 件完了")
-                    };
+                    let done = live.work.calls.iter().filter(|c| !c.output.is_empty() || c.failed).count();
+                    let done = if done == 0 { String::new() } else { format!(" · {done} 件完了") };
                     format!("ツールを実行中: {}{done}", transcript::truncate(tool, 120))
                 }
                 (None, "") => "応答中…".to_string(),
@@ -1198,15 +972,9 @@ impl App {
             };
             parts = parts.push(text(doing).size(12).style(text::secondary));
         }
-        for queued in live
-            .queued
-            .iter()
-            .filter(|q| Some(&q.admission_id) != self.chat.sent.as_ref())
-        {
+        for queued in live.queued.iter().filter(|q| Some(&q.admission_id) != self.chat.sent.as_ref()) {
             let label = format!("予約: {}", transcript::truncate(&queued.text, 200));
-            let bubble = container(text(label).size(13).style(text::secondary))
-                .padding([6, 10])
-                .style(container::bordered_box);
+            let bubble = container(text(label).size(13).style(text::secondary)).padding([6, 10]).style(container::bordered_box);
             parts = parts.push(container(bubble).align_right(Fill));
         }
         if let Some(error) = &live.error {
@@ -1222,9 +990,7 @@ impl App {
     pub(super) fn prompt_view<'a>(&'a self) -> Element<'a, Msg> {
         // Nothing, in a place of its own (see `composer_view`).
         let live = self.chat.live.as_ref().filter(|_| self.selected.is_some());
-        let Some((live, prompt)) = live.and_then(|l| Some((l, l.prompts.first()?))) else {
-            return Column::new().into();
-        };
+        let Some((live, prompt)) = live.and_then(|l| Some((l, l.prompts.first()?))) else { return Column::new().into() };
         let free = self.gateway.is_some() && self.chat.responding.is_none();
         let title = match prompt.kind {
             PromptKind::Approval => "承認待ち",
@@ -1239,47 +1005,23 @@ impl App {
             PromptKind::Approval => self.approval(card, live, prompt, free),
             PromptKind::Clarify => self.clarify(card, prompt, free),
         };
-        let card = container(card)
-            .padding(10)
-            .width(Fill)
-            .style(container::bordered_box);
+        let card = container(card).padding(10).width(Fill).style(container::bordered_box);
         // Never more than half of what is in view; the rest scrolls.
         let visible = self.height - self.insets.top - self.insets.bottom;
         let card = scrollable(container(card).padding([4, 10])).id(prompt_scroller_id());
-        let card: Element<'a, Msg> = container(card)
-            .max_height((visible * 0.5).max(120.0))
-            .width(Fill)
-            .into();
-        if self.opts.touch {
-            crate::touch::on_hold(card, Msg::PromptTouched)
-        } else {
-            card
-        }
+        let card: Element<'a, Msg> = container(card).max_height((visible * 0.5).max(120.0)).width(Fill).into();
+        if self.opts.touch { crate::touch::on_hold(card, Msg::PromptTouched) } else { card }
     }
 
-    fn approval<'a>(
-        &'a self,
-        mut card: Column<'a, Msg>,
-        live: &'a Live,
-        prompt: &'a Prompt,
-        free: bool,
-    ) -> Column<'a, Msg> {
+    fn approval<'a>(&'a self, mut card: Column<'a, Msg>, live: &'a Live, prompt: &'a Prompt, free: bool) -> Column<'a, Msg> {
         if !prompt.description.is_empty() {
             card = card.push(text(prompt.description.as_str()).size(14));
         }
         if let Some((endpoint, _)) = &self.account {
-            card = card.push(
-                text(format!("接続先: {}", endpoint.origin()))
-                    .size(12)
-                    .style(text::secondary),
-            );
+            card = card.push(text(format!("接続先: {}", endpoint.origin())).size(12).style(text::secondary));
         }
         if !live.cwd.is_empty() {
-            card = card.push(
-                text(format!("作業場所: {}", live.cwd))
-                    .size(12)
-                    .style(text::secondary),
-            );
+            card = card.push(text(format!("作業場所: {}", live.cwd)).size(12).style(text::secondary));
         }
         let detail = if prompt.diff.is_empty() {
             prompt.command.clone()
@@ -1290,45 +1032,20 @@ impl App {
         };
         if !detail.is_empty() {
             // Whole: every character of what is being allowed is on the card.
-            let code = text(detail)
-                .size(13)
-                .font(Font::MONOSPACE)
-                .wrapping(text::Wrapping::WordOrGlyph);
-            card = card.push(
-                container(code)
-                    .padding(8)
-                    .width(Fill)
-                    .style(container::rounded_box),
-            );
+            let code = text(detail).size(13).font(Font::MONOSPACE).wrapping(text::Wrapping::WordOrGlyph);
+            card = card.push(container(code).padding(8).width(Fill).style(container::rounded_box));
         }
         if !prompt.reviewable() {
-            let note =
-                "このアプリでは内容を確認できないため、許可できません。PC で確認してください。";
+            let note = "このアプリでは内容を確認できないため、許可できません。PC で確認してください。";
             card = card.push(text(note).size(13).style(text::danger));
         }
-        let answer = |choice: &str| Msg::Respond {
-            prompt: prompt.id.clone(),
-            value: choice.to_string(),
-        };
-        let allow = self.command(
-            "今回のみ許可",
-            (free && prompt.reviewable()).then(|| answer("once")),
-            true,
-        );
-        let deny = self.command(
-            "拒否",
-            (free && prompt.offers("deny")).then(|| answer("deny")),
-            false,
-        );
+        let answer = |choice: &str| Msg::Respond { prompt: prompt.id.clone(), value: choice.to_string() };
+        let allow = self.command("今回のみ許可", (free && prompt.reviewable()).then(|| answer("once")), true);
+        let deny = self.command("拒否", (free && prompt.offers("deny")).then(|| answer("deny")), false);
         card.push(row![allow, deny].spacing(12))
     }
 
-    fn clarify<'a>(
-        &'a self,
-        mut card: Column<'a, Msg>,
-        prompt: &'a Prompt,
-        free: bool,
-    ) -> Column<'a, Msg> {
+    fn clarify<'a>(&'a self, mut card: Column<'a, Msg>, prompt: &'a Prompt, free: bool) -> Column<'a, Msg> {
         card = card.push(text(prompt.question.as_str()).size(15));
         for choice in &prompt.choices {
             let picked = prompt.multi_select && self.chat.picked.contains(choice);
@@ -1341,32 +1058,19 @@ impl App {
             let msg = if prompt.multi_select {
                 Msg::Pick(prompt.id.clone(), choice.clone())
             } else {
-                Msg::Respond {
-                    prompt: prompt.id.clone(),
-                    value: choice.clone(),
-                }
+                Msg::Respond { prompt: prompt.id.clone(), value: choice.clone() }
             };
             let padding = self.target([6, 10], [13, 12]);
             card = card.push(if free {
-                container(self.tappable(label, msg, true, Fill, padding))
-                    .width(Fill)
-                    .into()
+                container(self.tappable(label, msg, true, Fill, padding)).width(Fill).into()
             } else {
                 Element::from(container(label).padding(padding).width(Fill))
             });
         }
         if prompt.multi_select {
             let count = self.chat.picked.len();
-            let label = if count == 0 {
-                "選択を送信".to_string()
-            } else {
-                format!("選択を送信（{count} 件）")
-            };
-            card = card.push(self.command(
-                label,
-                (free && count > 0).then_some(Msg::SendPicked),
-                true,
-            ));
+            let label = if count == 0 { "選択を送信".to_string() } else { format!("選択を送信（{count} 件）") };
+            card = card.push(self.command(label, (free && count > 0).then_some(Msg::SendPicked), true));
         }
         let hint = if prompt.choices.is_empty() {
             "下の欄に入力して「回答」を押してください"
@@ -1377,24 +1081,11 @@ impl App {
     }
 
     /// A button, greyed and dead without a message.
-    pub(super) fn command<'a>(
-        &self,
-        label: impl text::IntoFragment<'a>,
-        msg: Option<Msg>,
-        primary: bool,
-    ) -> Element<'a, Msg> {
+    pub(super) fn command<'a>(&self, label: impl text::IntoFragment<'a>, msg: Option<Msg>, primary: bool) -> Element<'a, Msg> {
         let label = text(label).size(14);
         if !self.opts.touch {
-            let style = if primary {
-                button::primary
-            } else {
-                button::secondary
-            };
-            return button(label)
-                .style(style)
-                .padding([8, 14])
-                .on_press_maybe(msg)
-                .into();
+            let style = if primary { button::primary } else { button::secondary };
+            return button(label).style(style).padding([8, 14]).on_press_maybe(msg).into();
         }
         let enabled = msg.is_some();
         let style = move |theme: &iced::Theme| {
@@ -1407,11 +1098,7 @@ impl App {
             container::Style {
                 background: Some(pair.color.into()),
                 // A dead button reads as one: its words are faded.
-                text_color: Some(if enabled {
-                    pair.text
-                } else {
-                    pair.text.scale_alpha(0.4)
-                }),
+                text_color: Some(if enabled { pair.text } else { pair.text.scale_alpha(0.4) }),
                 border: iced::border::rounded(4),
                 ..container::Style::default()
             }
@@ -1419,13 +1106,7 @@ impl App {
         let face = container(label).padding([13, 16]).style(style);
         match msg {
             Some(msg) => access::pressable(mouse_area(face).on_release(Msg::Tap(Box::new(msg)))),
-            None => access::pressable_as(
-                face,
-                access::Button {
-                    disabled: true,
-                    ..Default::default()
-                },
-            ),
+            None => access::pressable_as(face, access::Button { disabled: true, ..Default::default() }),
         }
     }
 
@@ -1444,11 +1125,7 @@ impl App {
                 // On a keyboard of its own, Enter sends and Shift+Enter breaks the line; the
                 // on-screen keyboard's Enter breaks the line, and the button sends.
                 let focused = matches!(press.status, text_editor::Status::Focused { .. });
-                if !touch
-                    && focused
-                    && press.key == keyboard::Key::Named(Named::Enter)
-                    && !press.modifiers.shift()
-                {
+                if !touch && focused && press.key == keyboard::Key::Named(Named::Enter) && !press.modifiers.shift() {
                     Some(Binding::Custom(Msg::Submit))
                 } else {
                     Binding::from_key_press(press)
@@ -1458,12 +1135,7 @@ impl App {
         if touch {
             let offer = Msg::Hold(Box::new(Msg::Clip(ClipMsg::Offer)));
             let editor = crate::touch::on_hold(crate::touch::tap_as_click(editor), offer);
-            access::editable(
-                editor,
-                format!("{placeholder} {}", self.chat.composer.text())
-                    .trim()
-                    .to_string(),
-            )
+            access::editable(editor, format!("{placeholder} {}", self.chat.composer.text()).trim().to_string())
         } else {
             editor.into()
         }
@@ -1478,10 +1150,7 @@ impl App {
         let running = live.is_some_and(|l| l.running);
         let waiting = live.is_some_and(|l| l.waiting());
         let has_text = self.chat.text().is_some();
-        let steering = self
-            .selected
-            .as_ref()
-            .is_some_and(|s| self.chat.steering.contains(s));
+        let steering = self.selected.as_ref().is_some_and(|s| self.chat.steering.contains(s));
         let files = self.chat.has_attachments();
         let busy_image = self.chat.image_busy();
         let idle = online && self.chat.sending.is_none() && !steering && !waiting && !busy_image;
@@ -1497,56 +1166,31 @@ impl App {
             (_, true) => "方針変更か次の依頼",
             _ => "メッセージ",
         };
-        let stop_label = if self.chat.stopping {
-            "停止中…"
-        } else {
-            "■ 停止"
-        };
+        let stop_label = if self.chat.stopping { "停止中…" } else { "■ 停止" };
         let stop = (online && !self.chat.stopping).then_some(Msg::Stop);
         let primary = if answering {
             let ready = online && self.chat.responding.is_none() && has_text;
             // Sent for the question pressed for: one that ended while the finger was down sends nothing.
-            let asked = self
-                .chat
-                .answering
-                .clone()
-                .filter(|_| ready)
-                .map(Msg::Answer);
+            let asked = self.chat.answering.clone().filter(|_| ready).map(Msg::Answer);
             self.command("回答", asked, true)
         } else if running && !has_text && !files {
             self.command(stop_label, stop.clone(), true)
         } else if running && files {
-            self.command(
-                if busy_image { "送信中…" } else { "予約" },
-                (idle && !self.chat.stopping).then_some(Msg::Queue),
-                true,
-            )
+            self.command(if busy_image { "送信中…" } else { "予約" }, (idle && !self.chat.stopping).then_some(Msg::Queue), true)
         } else {
             let label = match (self.chat.sending.is_some() || steering, running) {
                 (true, _) => "送信中…",
                 (false, true) => "方針変更",
                 (false, false) => "送信",
             };
-            self.command(
-                label,
-                (idle && (has_text || files)).then_some(Msg::Submit),
-                true,
-            )
+            self.command(label, (idle && (has_text || files)).then_some(Msg::Submit), true)
         };
         // Controls, the picker and attached pictures sit in this first place, so the editor below
         // stays the third child and keeps its focus.
-        let above: Vec<Element<'_, Msg>> = [
-            self.control_bar(),
-            self.picker_view(),
-            self.attachment_bar(),
-        ]
-        .into_iter()
-        .chain(
-            [self.clip_view(), self.command_view()]
-                .into_iter()
-                .flatten(),
-        )
-        .collect();
+        let above: Vec<Element<'_, Msg>> = [self.control_bar(), self.picker_view(), self.attachment_bar()]
+            .into_iter()
+            .chain([self.clip_view(), self.command_view()].into_iter().flatten())
+            .collect();
         let commands: Element<'_, Msg> = Column::with_children(above).spacing(6).into();
         // Four places whatever they hold: the editor keeps its focus (and the keyboard) only
         // while it stays at the same place. An empty column, not a space of no height, which iced
@@ -1554,66 +1198,33 @@ impl App {
         let note: Element<'_, Msg> = match (&self.phase, &self.chat.notice) {
             // A narrow window shows no list: a lost connection is said here too.
             (Phase::Offline(reason), notice) => {
-                let lost = text(format!("{reason}（自動で再接続します）"))
-                    .size(12)
-                    .style(text::danger);
-                let now = self.tappable(
-                    text("再接続").size(12),
-                    Msg::Reconnect,
-                    true,
-                    Length::Shrink,
-                    self.target([2, 8], [8, 12]),
-                );
-                let line = row![lost.width(Fill), now]
-                    .spacing(8)
-                    .align_y(iced::Alignment::Center);
+                let lost = text(format!("{reason}（自動で再接続します）")).size(12).style(text::danger);
+                let now = self.tappable(text("再接続").size(12), Msg::Reconnect, true, Length::Shrink, self.target([2, 8], [8, 12]));
+                let line = row![lost.width(Fill), now].spacing(8).align_y(iced::Alignment::Center);
                 match notice {
-                    Some(notice) => {
-                        column![text(notice.as_str()).size(12).style(text::secondary), line]
-                            .spacing(4)
-                            .into()
-                    }
+                    Some(notice) => column![text(notice.as_str()).size(12).style(text::secondary), line].spacing(4).into(),
                     None => line.into(),
                 }
             }
             (_, Some(note)) => text(note.as_str()).size(12).style(text::secondary).into(),
             (_, None) => Column::new().into(),
         };
-        let line = row![self.editor(placeholder), primary]
-            .spacing(8)
-            .align_y(iced::Alignment::End);
-        let attach_label = if busy_image {
-            "画像を添付中…"
-        } else {
-            "画像"
-        };
+        let line = row![self.editor(placeholder), primary].spacing(8).align_y(iced::Alignment::End);
+        let attach_label = if busy_image { "画像を添付中…" } else { "画像" };
         let can_attach = idle && !answering && self.opts.pick_images.is_some();
-        let attach = self.command(
-            attach_label,
-            can_attach.then_some(Msg::ImageOp(super::images::ImageMsg::Pick)),
-            false,
-        );
+        let attach = self.command(attach_label, can_attach.then_some(Msg::ImageOp(super::images::ImageMsg::Pick)), false);
         let more: Element<'_, Msg> = if answering && running {
-            container(self.command(stop_label, stop, false))
-                .align_right(Fill)
-                .into()
+            container(self.command(stop_label, stop, false)).align_right(Fill).into()
         } else if running && has_text && !files {
             let queue = self.command("予約", idle.then_some(Msg::Queue), false);
             let stop = self.command(stop_label, stop, false);
-            container(row![attach, queue, stop].spacing(8))
-                .align_right(Fill)
-                .into()
+            container(row![attach, queue, stop].spacing(8)).align_right(Fill).into()
         } else if running && files {
-            container(row![attach, self.command(stop_label, stop, false)].spacing(8))
-                .align_right(Fill)
-                .into()
+            container(row![attach, self.command(stop_label, stop, false)].spacing(8)).align_right(Fill).into()
         } else {
             container(attach).align_left(Fill).into()
         };
-        container(column![commands, note, line, more].spacing(4))
-            .padding([6, 10])
-            .width(Fill)
-            .into()
+        container(column![commands, note, line, more].spacing(4)).padding([6, 10]).width(Fill).into()
     }
 }
 
@@ -1635,10 +1246,7 @@ mod tests {
         fn new() -> Self {
             let (mut app, _) = App::new(Options::default(), Instant::now());
             let (handle, sent) = Handle::detached();
-            let _ = app.on_gateway(Event::Connected {
-                handle,
-                cookies: None,
-            });
+            let _ = app.on_gateway(Event::Connected { handle, cookies: None });
             let mut bench = Self { app, sent };
             bench.drain();
             bench.app.calls.clear();
@@ -1657,32 +1265,17 @@ mod tests {
 
         fn call(&mut self, method: &str) -> (u64, serde_json::Value) {
             let calls = self.drain();
-            let found = calls
-                .iter()
-                .find(|c| c.1 == method)
-                .unwrap_or_else(|| panic!("no {method} in {calls:?}"));
+            let found = calls.iter().find(|c| c.1 == method).unwrap_or_else(|| panic!("no {method} in {calls:?}"));
             (found.0, found.2.clone())
         }
 
         fn answer(&mut self, id: u64, reply: Reply) {
             let at = Instant::now();
-            let _ = self.app.on_gateway(Event::Reply {
-                id,
-                reply,
-                received: at,
-                decoded: at,
-            });
+            let _ = self.app.on_gateway(Event::Reply { id, reply, received: at, decoded: at });
         }
 
         fn event(&mut self, seq: i64, kind: &str, payload: serde_json::Value) {
-            let event = GatewayEvent {
-                kind: kind.into(),
-                session_id: "s".into(),
-                payload,
-                seq: Some(seq),
-                replay_epoch: "e".into(),
-                execution_generation: Some(1),
-            };
+            let event = GatewayEvent { kind: kind.into(), session_id: "s".into(), payload, seq: Some(seq), replay_epoch: "e".into(), execution_generation: Some(1) };
             let _ = self.app.on_gateway(Event::Notify(Box::new(event)));
         }
 
@@ -1702,14 +1295,7 @@ mod tests {
         }
 
         fn rows(&self) -> Vec<String> {
-            self.app
-                .thread
-                .as_ref()
-                .unwrap()
-                .entries
-                .iter()
-                .map(|e| e.text.clone())
-                .collect()
+            self.app.thread.as_ref().unwrap().entries.iter().map(|e| e.text.clone()).collect()
         }
     }
 
@@ -1732,11 +1318,7 @@ mod tests {
         assert_eq!(params["text"], "やって\nください");
         assert_eq!(params["session_id"], "s");
         assert!(params.get("queued").is_none());
-        assert_eq!(
-            t.typed(),
-            "やって\nください",
-            "kept until the Gateway says it has it"
-        );
+        assert_eq!(t.typed(), "やって\nください", "kept until the Gateway says it has it");
         let _ = t.app.update(Msg::Submit);
         assert!(t.drain().is_empty(), "not sent twice");
         t.answer(id, receipt("queued"));
@@ -1752,24 +1334,15 @@ mod tests {
         t.type_text("once");
         let _ = t.app.update(Msg::Submit);
         t.drain();
-        let _ = t.app.on_gateway(Event::Disconnected {
-            reason: "r".into(),
-            sign_in: false,
-        });
+        let _ = t.app.on_gateway(Event::Disconnected { reason: "r".into(), sign_in: false });
         assert_eq!(t.typed(), "once");
         assert_eq!(t.app.chat.notice.as_deref(), Some(UNCONFIRMED));
         assert!(t.app.chat.sending.is_none());
         let (handle, sent) = Handle::detached();
         t.sent = sent;
-        let _ = t.app.on_gateway(Event::Connected {
-            handle,
-            cookies: None,
-        });
+        let _ = t.app.on_gateway(Event::Connected { handle, cookies: None });
         let methods: Vec<_> = t.drain().iter().map(|c| c.1).collect();
-        assert!(
-            methods.contains(&"session.resume") && !methods.contains(&"prompt.submit"),
-            "{methods:?}"
-        );
+        assert!(methods.contains(&"session.resume") && !methods.contains(&"prompt.submit"), "{methods:?}");
     }
 
     #[test]
@@ -1780,13 +1353,7 @@ mod tests {
         t.type_text("別の案で");
         let _ = t.app.update(Msg::Submit);
         let (id, params) = t.call("session.steer");
-        assert_eq!(
-            (
-                params["text"].as_str(),
-                params["execution_generation"].as_i64()
-            ),
-            (Some("別の案で"), Some(1))
-        );
+        assert_eq!((params["text"].as_str(), params["execution_generation"].as_i64()), (Some("別の案で"), Some(1)));
         t.answer(id, Reply::Value(json!({"status": "queued"})));
         assert_eq!(t.typed(), "");
 
@@ -1817,23 +1384,8 @@ mod tests {
         t.event(3, "message.complete", json!({"status": "complete"}));
         let (id, _) = t.call("session.transcript");
         assert!(t.app.has_tail(), "shown until the rows are read");
-        let rows = vec![Entry {
-            key: 7,
-            role: Role::Assistant,
-            text: "**途中**".into(),
-            work: None,
-            at: 0.0,
-        }];
-        let page = Page {
-            session_id: "s".into(),
-            rows: 1,
-            entries: rows,
-            trailing: Work::default(),
-            next_cursor: None,
-            reset: false,
-            frame_bytes: 0,
-            markdown: Vec::new(),
-        };
+        let rows = vec![Entry { key: 7, role: Role::Assistant, text: "**途中**".into(), work: None, at: 0.0 }];
+        let page = Page { session_id: "s".into(), rows: 1, entries: rows, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(id, Reply::Transcript(Box::new(page)));
         assert_eq!(t.rows(), vec!["**途中**".to_string()]);
         assert!(!t.app.has_tail());
@@ -1845,34 +1397,15 @@ mod tests {
         t.open();
         t.event(1, "message.start", json!({}));
         t.event(2, "reasoning.delta", json!({"text": "考える"}));
-        t.event(
-            3,
-            "tool.start",
-            json!({"tool_id": "c", "name": "terminal", "context": "ls"}),
-        );
+        t.event(3, "tool.start", json!({"tool_id": "c", "name": "terminal", "context": "ls"}));
         assert!(t.app.has_tail());
         assert_eq!(t.app.chat.live.as_ref().unwrap().work.calls.len(), 1);
         t.drain();
         t.event(4, "message.complete", json!({"status": "complete"}));
         let (id, _) = t.call("session.transcript");
         let work = t.app.chat.live.as_ref().unwrap().work.clone();
-        let rows = vec![Entry {
-            key: 2,
-            role: Role::Assistant,
-            text: "done".into(),
-            work: Some(work),
-            at: 0.0,
-        }];
-        let page = Page {
-            session_id: "s".into(),
-            rows: 1,
-            entries: rows,
-            trailing: Work::default(),
-            next_cursor: None,
-            reset: false,
-            frame_bytes: 0,
-            markdown: Vec::new(),
-        };
+        let rows = vec![Entry { key: 2, role: Role::Assistant, text: "done".into(), work: Some(work), at: 0.0 }];
+        let page = Page { session_id: "s".into(), rows: 1, entries: rows, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(id, Reply::Transcript(Box::new(page)));
         assert!(!t.app.has_tail());
     }
@@ -1882,37 +1415,15 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.event(1, "message.start", json!({}));
-        t.event(
-            2,
-            "tool.start",
-            json!({"tool_id": "c", "name": "terminal", "context": "ls"}),
-        );
+        t.event(2, "tool.start", json!({"tool_id": "c", "name": "terminal", "context": "ls"}));
         t.drain();
         t.event(3, "message.complete", json!({"status": "interrupted"}));
         let (id, _) = t.call("session.transcript");
         assert!(t.app.has_tail(), "shown until the rows are read");
         let work = t.app.chat.live.as_ref().unwrap().work.clone();
-        let page = Page {
-            session_id: "s".into(),
-            rows: 1,
-            entries: Vec::new(),
-            trailing: work,
-            next_cursor: None,
-            reset: false,
-            frame_bytes: 0,
-            markdown: Vec::new(),
-        };
+        let page = Page { session_id: "s".into(), rows: 1, entries: Vec::new(), trailing: work, next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(id, Reply::Transcript(Box::new(page)));
-        assert!(
-            !t.app.has_tail()
-                && t.app
-                    .thread
-                    .as_ref()
-                    .unwrap()
-                    .entries
-                    .last()
-                    .is_some_and(|e| e.work.is_some())
-        );
+        assert!(!t.app.has_tail() && t.app.thread.as_ref().unwrap().entries.last().is_some_and(|e| e.work.is_some()));
     }
 
     #[test]
@@ -1938,15 +1449,9 @@ mod tests {
         let (id, _) = t.call("prompt.submit");
         let _ = t.app.select("t".into());
         t.answer(id, Reply::Failed(UNANSWERED.into()));
-        assert_eq!(
-            t.app.chat.notice, None,
-            "not about the conversation in front"
-        );
+        assert_eq!(t.app.chat.notice, None, "not about the conversation in front");
         let _ = t.app.select("s".into());
-        assert_eq!(
-            (t.app.chat.notice.as_deref(), t.typed().as_str()),
-            (Some(UNCONFIRMED), "once")
-        );
+        assert_eq!((t.app.chat.notice.as_deref(), t.typed().as_str()), (Some(UNCONFIRMED), "once"));
     }
 
     #[test]
@@ -1975,20 +1480,8 @@ mod tests {
     fn a_message_is_edited_asked_again_or_branched_from() {
         let mut t = Bench::new();
         t.open();
-        let user = Entry {
-            key: 1,
-            role: Role::User,
-            text: "q".into(),
-            work: None,
-            at: 0.0,
-        };
-        let reply = Entry {
-            key: 2,
-            role: Role::Assistant,
-            text: "a".into(),
-            work: None,
-            at: 0.0,
-        };
+        let user = Entry { key: 1, role: Role::User, text: "q".into(), work: None, at: 0.0 };
+        let reply = Entry { key: 2, role: Role::Assistant, text: "a".into(), work: None, at: 0.0 };
         t.app.thread.as_mut().unwrap().entries = vec![user, reply];
         t.type_text("下書き");
         let _ = t.app.update(Msg::Message(MessageOp::Edit, 1));
@@ -2009,13 +1502,7 @@ mod tests {
         t.drain();
         let _ = t.app.update(Msg::Message(MessageOp::Branch, 2));
         let (id, params) = t.call("session.mutate");
-        assert_eq!(
-            (
-                params["operation"].as_str(),
-                params["payload"]["through_message_id"].as_i64()
-            ),
-            (Some("branch"), Some(2))
-        );
+        assert_eq!((params["operation"].as_str(), params["payload"]["through_message_id"].as_i64()), (Some("branch"), Some(2)));
         let _ = t.app.update(Msg::Message(MessageOp::Branch, 2));
         assert!(t.drain().is_empty(), "one branch at a time");
         t.answer(id, Reply::Value(json!({"branched_session_id": "b"})));
@@ -2041,16 +1528,10 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.event(1, "message.start", json!({}));
-        let _ = t.app.on_gateway(Event::Disconnected {
-            reason: "r".into(),
-            sign_in: false,
-        });
+        let _ = t.app.on_gateway(Event::Disconnected { reason: "r".into(), sign_in: false });
         let _ = t.app.select("t".into());
         let (handle, sent) = Handle::detached();
-        let _ = t.app.on_gateway(Event::Connected {
-            handle,
-            cookies: None,
-        });
+        let _ = t.app.on_gateway(Event::Connected { handle, cookies: None });
         t.sent = sent;
         t.drain();
         let _ = t.app.select("s".into());
@@ -2090,10 +1571,7 @@ mod tests {
         t.answer(id, Reply::Value(json!({"type": "alias", "target": "help"})));
         let (id, params) = t.call("slash.exec");
         assert_eq!(params["command"], "/help");
-        t.answer(
-            id,
-            Reply::Value(json!({"type": "exec", "output": "commands"})),
-        );
+        t.answer(id, Reply::Value(json!({"type": "exec", "output": "commands"})));
         assert!(t.app.close_panel());
 
         // A command that asks for a prompt sends it.
@@ -2101,15 +1579,9 @@ mod tests {
         t.type_text("/skill");
         let _ = t.app.update(Msg::Submit);
         let (id, _) = t.call("slash.exec");
-        t.answer(
-            id,
-            Reply::Value(json!({"type": "send", "message": "do it"})),
-        );
+        t.answer(id, Reply::Value(json!({"type": "send", "message": "do it"})));
         let (_, params) = t.call("prompt.submit");
-        assert_eq!(
-            (params["text"].as_str(), params["queued"].as_bool()),
-            (Some("do it"), Some(true))
-        );
+        assert_eq!((params["text"].as_str(), params["queued"].as_bool()), (Some("do it"), Some(true)));
     }
 
     #[test]
@@ -2121,19 +1593,10 @@ mod tests {
         let (id, _) = t.call("slash.exec");
         let _ = t.app.select("t".into());
         t.drain();
-        t.answer(
-            id,
-            Reply::Value(json!({"type": "send", "message": "do it", "output": "started"})),
-        );
+        t.answer(id, Reply::Value(json!({"type": "send", "message": "do it", "output": "started"})));
         let (_, params) = t.call("prompt.submit");
-        assert_eq!(
-            (params["session_id"].as_str(), params["text"].as_str()),
-            (Some("s"), Some("do it"))
-        );
-        assert!(
-            !t.app.close_panel(),
-            "nothing of it over the other conversation"
-        );
+        assert_eq!((params["session_id"].as_str(), params["text"].as_str()), (Some("s"), Some("do it")));
+        assert!(!t.app.close_panel(), "nothing of it over the other conversation");
         assert_eq!(t.app.chat.notice, None);
     }
 
@@ -2147,10 +1610,7 @@ mod tests {
         t.type_text("普通の依頼");
         let _ = t.app.update(Msg::Submit);
         t.call("prompt.submit");
-        t.answer(
-            command,
-            Reply::Value(json!({"type": "send", "message": "do it"})),
-        );
+        t.answer(command, Reply::Value(json!({"type": "send", "message": "do it"})));
         assert_eq!(t.call("prompt.submit").1["text"], "do it");
     }
 
@@ -2166,10 +1626,7 @@ mod tests {
         t.answer(attach, Reply::Value(snapshot("t", "sub2")));
         t.type_text("/c");
         t.app.complete();
-        assert!(
-            t.drain().iter().all(|c| c.1 != "complete.slash"),
-            "one question at a time"
-        );
+        assert!(t.drain().iter().all(|c| c.1 != "complete.slash"), "one question at a time");
         t.answer(first, Reply::Value(json!({"items": []})));
         assert_eq!(t.call("complete.slash").1["session_id"], "t");
     }
@@ -2179,20 +1636,13 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.type_text("@");
-        t.app
-            .chat
-            .composer
-            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        t.app.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         let _ = t.app.update(Msg::Composing("src".into()));
         let (id, _) = t.call("complete.path");
         t.answer(id, Reply::Value(json!({"items": [{"text": "@src/"}]})));
         let choose = t.app.offered(0).unwrap();
         let _ = t.app.update(Msg::Command(choose));
-        assert_eq!(
-            t.typed(),
-            "@",
-            "not put into text that lacks what is composed"
-        );
+        assert_eq!(t.typed(), "@", "not put into text that lacks what is composed");
     }
 
     #[test]
@@ -2202,16 +1652,9 @@ mod tests {
         t.type_text("下書き");
         t.app.width = 400.0;
         let _ = t.app.update(Msg::Shared("https://example.com".into()));
-        assert_eq!(
-            (t.app.pane, t.typed().as_str()),
-            (Pane::List, "下書き"),
-            "waits to be placed"
-        );
+        assert_eq!((t.app.pane, t.typed().as_str()), (Pane::List, "下書き"), "waits to be placed");
         let _ = t.app.update(Msg::Select("s".into()));
-        assert_eq!(
-            (t.typed().as_str(), t.app.shared.as_deref()),
-            ("下書き\nhttps://example.com", None)
-        );
+        assert_eq!((t.typed().as_str(), t.app.shared.as_deref()), ("下書き\nhttps://example.com", None));
         // Dropped, it goes nowhere; a new conversation takes it like any other.
         let _ = t.app.update(Msg::Shared("x".into()));
         let _ = t.app.update(Msg::DropShared);
@@ -2228,14 +1671,8 @@ mod tests {
         t.open();
         t.app.opts.paste = Some(|| Some("貼る".into()));
         t.type_text("前後");
-        t.app
-            .chat
-            .composer
-            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-        t.app
-            .chat
-            .composer
-            .perform(text_editor::Action::Move(text_editor::Motion::Left));
+        t.app.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        t.app.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::Left));
         let _ = t.app.update(Msg::Clip(ClipMsg::Offer));
         assert!(t.app.clip_view().is_some());
         let _ = t.app.update(Msg::Clip(ClipMsg::Paste));
@@ -2247,21 +1684,12 @@ mod tests {
     fn a_message_is_selected_from_without_being_changed() {
         let mut t = Bench::new();
         t.open();
-        let row = Entry {
-            key: 1,
-            role: Role::Assistant,
-            text: "返信".into(),
-            work: None,
-            at: 0.0,
-        };
+        let row = Entry { key: 1, role: Role::Assistant, text: "返信".into(), work: None, at: 0.0 };
         t.app.thread.as_mut().unwrap().entries = vec![row];
         let _ = t.app.update(Msg::Message(MessageOp::Select, 1));
         let edit = text_editor::Action::Edit(text_editor::Edit::Insert('x'));
         let _ = t.app.update(Msg::Clip(ClipMsg::Selection(edit)));
-        assert!(
-            t.app.close_selection(),
-            "a panel where the platform has no screen for it"
-        );
+        assert!(t.app.close_selection(), "a panel where the platform has no screen for it");
     }
 
     #[test]
@@ -2287,10 +1715,7 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.type_text("見て @sr");
-        t.app
-            .chat
-            .composer
-            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        t.app.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         t.app.complete();
         let (id, params) = t.call("complete.path");
         assert_eq!(params["word"], "@sr");
@@ -2311,10 +1736,7 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.app.chat.composer = text_editor::Content::with_text("@sr\n\n");
-        t.app.chat.composer.move_to(text_editor::Cursor {
-            position: text_editor::Position { line: 0, column: 3 },
-            selection: None,
-        });
+        t.app.chat.composer.move_to(text_editor::Cursor { position: text_editor::Position { line: 0, column: 3 }, selection: None });
         t.app.complete();
         let (id, _) = t.call("complete.path");
         t.answer(id, Reply::Value(json!({"items": [{"text": "@src/"}]})));
@@ -2331,14 +1753,8 @@ mod tests {
         t.type_text("/review");
         let _ = t.app.update(Msg::Submit);
         t.call("slash.exec");
-        let _ = t.app.on_gateway(Event::Disconnected {
-            reason: "reset".into(),
-            sign_in: false,
-        });
-        assert_eq!(
-            t.app.chat.notice.as_deref(),
-            Some("結果を確認できませんでした。会話を確かめてください")
-        );
+        let _ = t.app.on_gateway(Event::Disconnected { reason: "reset".into(), sign_in: false });
+        assert_eq!(t.app.chat.notice.as_deref(), Some("結果を確認できませんでした。会話を確かめてください"));
     }
 
     #[test]
@@ -2351,21 +1767,12 @@ mod tests {
         t.type_text("ふつうの文");
         let _ = t.app.update(Msg::Submit);
         let (ordinary, _) = t.call("prompt.submit");
-        t.answer(
-            command,
-            Reply::Value(json!({"type": "send", "message": "do it"})),
-        );
+        t.answer(command, Reply::Value(json!({"type": "send", "message": "do it"})));
         let (generated, _) = t.call("prompt.submit");
         // The command's prompt is accepted first: the composer's is still on its way.
-        t.answer(
-            generated,
-            Reply::Value(json!({"admission_id": "a2", "status": "queued"})),
-        );
+        t.answer(generated, Reply::Value(json!({"admission_id": "a2", "status": "queued"})));
         assert!(t.app.chat.sending.is_some());
-        t.answer(
-            ordinary,
-            Reply::Value(json!({"admission_id": "a1", "status": "started"})),
-        );
+        t.answer(ordinary, Reply::Value(json!({"admission_id": "a1", "status": "started"})));
         assert!(t.app.chat.sending.is_none());
     }
 
@@ -2381,23 +1788,8 @@ mod tests {
         t.event(4, "message.start", json!({}));
         t.event(5, "message.delta", json!({"text": "二"}));
         t.event(6, "message.complete", json!({"status": "complete"}));
-        let entries = vec![Entry {
-            key: 2,
-            role: Role::Assistant,
-            text: "一".into(),
-            work: None,
-            at: 0.0,
-        }];
-        let page = Page {
-            session_id: "s".into(),
-            rows: 1,
-            entries,
-            trailing: Work::default(),
-            next_cursor: None,
-            reset: false,
-            frame_bytes: 0,
-            markdown: Vec::new(),
-        };
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "一".into(), work: None, at: 0.0 }];
+        let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(first, Reply::Transcript(Box::new(page)));
         assert!(t.app.has_tail(), "the second reply is not in it");
     }
@@ -2408,16 +1800,7 @@ mod tests {
         t.open();
         t.event(1, "message.start", json!({}));
         t.event(2, "message.delta", json!({"text": "返信"}));
-        t.app
-            .chat
-            .live
-            .as_mut()
-            .unwrap()
-            .queued
-            .push(hermes_core::live::Queued {
-                admission_id: "q".into(),
-                text: "次".into(),
-            });
+        t.app.chat.live.as_mut().unwrap().queued.push(hermes_core::live::Queued { admission_id: "q".into(), text: "次".into() });
         t.event(3, "message.complete", json!({"status": "complete"}));
         t.drain();
         t.app.attach("s");
@@ -2426,23 +1809,8 @@ mod tests {
         again["running"] = json!(true);
         t.answer(attach, Reply::Value(again));
         let (read, _) = t.call("session.transcript");
-        let entries = vec![Entry {
-            key: 2,
-            role: Role::Assistant,
-            text: "返信".into(),
-            work: None,
-            at: 0.0,
-        }];
-        let page = Page {
-            session_id: "s".into(),
-            rows: 1,
-            entries,
-            trailing: Work::default(),
-            next_cursor: None,
-            reset: false,
-            frame_bytes: 0,
-            markdown: Vec::new(),
-        };
+        let entries = vec![Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None, at: 0.0 }];
+        let page = Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(read, Reply::Transcript(Box::new(page)));
         assert_eq!(t.app.chat.live.as_ref().unwrap().stream, "");
     }
@@ -2457,23 +1825,8 @@ mod tests {
         let _ = t.app.read_latest("s", Fetch::Refresh);
         let (newer, _) = t.call("session.transcript");
         let page = |text: &str| {
-            let entries = vec![Entry {
-                key: 5,
-                role: Role::Assistant,
-                text: text.into(),
-                work: None,
-                at: 0.0,
-            }];
-            Reply::Transcript(Box::new(Page {
-                session_id: "s".into(),
-                rows: 1,
-                entries,
-                trailing: Work::default(),
-                next_cursor: None,
-                reset: false,
-                frame_bytes: 0,
-                markdown: Vec::new(),
-            }))
+            let entries = vec![Entry { key: 5, role: Role::Assistant, text: text.into(), work: None, at: 0.0 }];
+            Reply::Transcript(Box::new(Page { session_id: "s".into(), rows: 1, entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() }))
         };
         t.answer(newer, page("新しい"));
         t.answer(older, page("古い"));
@@ -2485,47 +1838,16 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.event(1, "message.start", json!({}));
-        t.event(
-            2,
-            "tool.start",
-            json!({"tool_id": "c", "name": "terminal", "context": "ls"}),
-        );
-        t.event(
-            3,
-            "tool.complete",
-            json!({"tool_id": "c", "name": "terminal", "summary": "a"}),
-        );
-        t.event(
-            4,
-            "tool.start",
-            json!({"tool_id": "d", "name": "terminal", "context": "pwd"}),
-        );
+        t.event(2, "tool.start", json!({"tool_id": "c", "name": "terminal", "context": "ls"}));
+        t.event(3, "tool.complete", json!({"tool_id": "c", "name": "terminal", "summary": "a"}));
+        t.event(4, "tool.start", json!({"tool_id": "d", "name": "terminal", "context": "pwd"}));
         t.drain();
         let work = t.app.chat.live.as_ref().unwrap().work.clone();
         let _ = t.app.read_latest("s", Fetch::Refresh);
         let (id, _) = t.call("session.transcript");
-        let page = Page {
-            session_id: "s".into(),
-            rows: 1,
-            entries: Vec::new(),
-            trailing: work,
-            next_cursor: None,
-            reset: false,
-            frame_bytes: 0,
-            markdown: Vec::new(),
-        };
+        let page = Page { session_id: "s".into(), rows: 1, entries: Vec::new(), trailing: work, next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(id, Reply::Transcript(Box::new(page)));
-        let left: Vec<_> = t
-            .app
-            .chat
-            .live
-            .as_ref()
-            .unwrap()
-            .work
-            .calls
-            .iter()
-            .map(|c| c.id.clone())
-            .collect();
+        let left: Vec<_> = t.app.chat.live.as_ref().unwrap().work.calls.iter().map(|c| c.id.clone()).collect();
         assert_eq!(left, ["d"], "the one still running stays below");
     }
 
@@ -2552,10 +1874,7 @@ mod tests {
         let _ = t.app.update(Msg::Submit);
         let (id, _) = t.call("prompt.submit");
         t.answer(id, Reply::Failed(UNANSWERED.into()));
-        assert_eq!(
-            (t.app.chat.notice.as_deref(), t.typed().as_str()),
-            (Some(UNCONFIRMED), "once")
-        );
+        assert_eq!((t.app.chat.notice.as_deref(), t.typed().as_str()), (Some(UNCONFIRMED), "once"));
         t.call("session.resume");
     }
 
@@ -2571,43 +1890,16 @@ mod tests {
         t.event(3, "message.complete", json!({"status": "complete"}));
         let (late, _) = t.call("session.transcript");
         let page = |entries: Vec<Entry>| {
-            Reply::Transcript(Box::new(Page {
-                session_id: "s".into(),
-                rows: entries.len(),
-                entries,
-                trailing: Work::default(),
-                next_cursor: None,
-                reset: false,
-                frame_bytes: 0,
-                markdown: Vec::new(),
-            }))
+            Reply::Transcript(Box::new(Page { session_id: "s".into(), rows: entries.len(), entries, trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() }))
         };
-        let user = Entry {
-            key: 1,
-            role: Role::User,
-            text: "q".into(),
-            work: None,
-            at: 0.0,
-        };
+        let user = Entry { key: 1, role: Role::User, text: "q".into(), work: None, at: 0.0 };
         t.answer(early, page(vec![user.clone()]));
         assert!(t.app.has_tail(), "read before the end");
         t.answer(late, page(vec![user.clone()]));
         assert!(t.app.has_tail(), "the reply is not in it yet");
         let _ = t.app.read_latest("s", Fetch::Refresh);
         let (next, _) = t.call("session.transcript");
-        t.answer(
-            next,
-            page(vec![
-                user,
-                Entry {
-                    key: 2,
-                    role: Role::Assistant,
-                    text: "返信".into(),
-                    work: None,
-                    at: 0.0,
-                },
-            ]),
-        );
+        t.answer(next, page(vec![user, Entry { key: 2, role: Role::Assistant, text: "返信".into(), work: None, at: 0.0 }]));
         assert!(!t.app.has_tail());
     }
 
@@ -2615,10 +1907,7 @@ mod tests {
     fn a_code_block_is_copied_and_the_newest_message_is_one_tap_away() {
         let mut t = Bench::new();
         t.open();
-        assert!(
-            t.app.update(Msg::CopyText("fn main() {}".into())).units() > 0,
-            "the desktop's own clipboard"
-        );
+        assert!(t.app.update(Msg::CopyText("fn main() {}".into())).units() > 0, "the desktop's own clipboard");
         t.app.window.from_bottom = 900.0;
         let _ = t.app.update(Msg::JumpToLatest);
         assert_eq!(t.app.window.from_bottom, 0.0);
@@ -2653,10 +1942,7 @@ mod tests {
         let (attach, _) = t.call("session.resume");
         t.app.thread.as_mut().unwrap().loaded = true;
         let _ = t.app.select("s".into());
-        assert!(
-            t.drain().iter().all(|c| c.1 != "session.resume"),
-            "not while one is on its way"
-        );
+        assert!(t.drain().iter().all(|c| c.1 != "session.resume"), "not while one is on its way");
         t.answer(attach, Reply::Failed(UNANSWERED.into()));
         t.type_text("下書き");
         let _ = t.app.select("s".into());
@@ -2671,12 +1957,7 @@ mod tests {
         t.type_text("下書き");
         let _ = t.app.select("t".into());
         let calls = t.drain();
-        assert!(
-            calls
-                .iter()
-                .any(|c| c.1 == "session.detach" && c.2["subscription_id"] == "sub"),
-            "{calls:?}"
-        );
+        assert!(calls.iter().any(|c| c.1 == "session.detach" && c.2["subscription_id"] == "sub"), "{calls:?}");
         assert_eq!(t.typed(), "");
         let resume = calls.iter().find(|c| c.1 == "session.resume").unwrap().0;
         let _ = t.app.select("s".into());
@@ -2710,19 +1991,11 @@ mod tests {
         t.event(1, "message.start", json!({}));
         t.event(2, "message.delta", json!({"text": "前半"}));
         let _ = t.app.select("t".into());
-        assert!(
-            t.drain().iter().all(|c| c.1 != "session.detach"),
-            "still subscribed"
-        );
+        assert!(t.drain().iter().all(|c| c.1 != "session.detach"), "still subscribed");
         t.event(3, "message.delta", json!({"text": "後半"}));
         let _ = t.app.select("s".into());
         assert_eq!(t.app.chat.live.as_ref().unwrap().stream, "前半後半");
-        assert!(
-            t.drain()
-                .iter()
-                .all(|c| c.1 != "session.resume" || c.2["session_id"] != "s"),
-            "not attached again"
-        );
+        assert!(t.drain().iter().all(|c| c.1 != "session.resume" || c.2["session_id"] != "s"), "not attached again");
         // Left again, its turn ends: the subscription goes.
         let _ = t.app.select("t".into());
         t.drain();
@@ -2749,29 +2022,14 @@ mod tests {
         t.type_text("別の依頼");
         let _ = t.app.update(Msg::Submit);
         assert!(t.drain().is_empty(), "nothing is sent while the turn waits");
-        let _ = t.app.update(Msg::Respond {
-            prompt: "gone".into(),
-            value: "once".into(),
-        });
+        let _ = t.app.update(Msg::Respond { prompt: "gone".into(), value: "once".into() });
         assert!(t.drain().is_empty(), "a card from before answers nothing");
-        let _ = t.app.update(Msg::Respond {
-            prompt: "p1".into(),
-            value: "once".into(),
-        });
+        let _ = t.app.update(Msg::Respond { prompt: "p1".into(), value: "once".into() });
         let (id, params) = t.call("approval.respond");
-        assert_eq!(
-            params,
-            json!({"session_id": "s", "execution_generation": 1, "prompt_id": "p1", "choice": "once"})
-        );
-        let _ = t.app.update(Msg::Respond {
-            prompt: "p1".into(),
-            value: "deny".into(),
-        });
+        assert_eq!(params, json!({"session_id": "s", "execution_generation": 1, "prompt_id": "p1", "choice": "once"}));
+        let _ = t.app.update(Msg::Respond { prompt: "p1".into(), value: "deny".into() });
         assert!(t.drain().is_empty(), "one answer at a time");
-        t.answer(
-            id,
-            Reply::Value(json!({"status": "resolved", "prompt_id": "p1"})),
-        );
+        t.answer(id, Reply::Value(json!({"status": "resolved", "prompt_id": "p1"})));
         assert!(!t.app.chat.live.as_ref().unwrap().waiting());
         assert_eq!(t.typed(), "別の依頼");
     }
@@ -2787,10 +2045,7 @@ mod tests {
         let _ = t.app.update(Msg::Submit);
         let (id, params) = t.call("clarify.respond");
         assert_eq!(params["answer"], "どちらでも");
-        t.answer(
-            id,
-            Reply::Value(json!({"status": "resolved", "prompt_id": "q1"})),
-        );
+        t.answer(id, Reply::Value(json!({"status": "resolved", "prompt_id": "q1"})));
         assert_eq!(t.typed(), "書きかけ");
 
         // Answered elsewhere: the message comes back too.
@@ -2803,10 +2058,7 @@ mod tests {
         t.type_text("回答の途中");
         let _ = t.app.select("t".into());
         let _ = t.app.select("s".into());
-        assert_eq!(
-            t.app.chat.drafts.get("s").map(String::as_str),
-            Some("書きかけ")
-        );
+        assert_eq!(t.app.chat.drafts.get("s").map(String::as_str), Some("書きかけ"));
     }
 
     #[test]
@@ -2819,10 +2071,7 @@ mod tests {
         let _ = t.app.update(Msg::Submit);
         let (id, _) = t.call("clarify.respond");
         t.event(2, "clarify.settled", json!({"prompt_id": "q1"}));
-        t.answer(
-            id,
-            Reply::Value(json!({"status": "resolved", "prompt_id": "q1"})),
-        );
+        t.answer(id, Reply::Value(json!({"status": "resolved", "prompt_id": "q1"})));
         assert_eq!(t.typed(), "yes", "the message typed before the question");
     }
 
@@ -2884,10 +2133,7 @@ mod tests {
 
     fn picture() -> hermes_core::images::Encoded {
         let png: &[u8] = &[
-            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
-            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
-            130,
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
         ];
         hermes_core::images::encode_for_upload(png).expect("png")
     }
@@ -2899,20 +2145,12 @@ mod tests {
         let encoded = picture();
         let thumb = encoded.thumb.clone();
         t.app.chat.encoding = Some(1);
-        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded {
-            id: 1,
-            session: "s".into(),
-            name: "写真.png".into(),
-            result: Ok(encoded),
-        }));
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded { id: 1, session: "s".into(), name: "写真.png".into(), result: Ok(encoded) }));
         let (id, params) = t.call("image.attach_bytes");
         assert_eq!(params["session_id"], "s");
         assert_eq!(params["filename"], "写真.png");
         assert!(params["content_base64"].as_str().unwrap().len() > 16);
-        t.answer(
-            id,
-            Reply::Value(json!({"attached": true, "path": "/tmp/写真.png", "name": "写真.png"})),
-        );
+        t.answer(id, Reply::Value(json!({"attached": true, "path": "/tmp/写真.png", "name": "写真.png"})));
         assert_eq!(t.app.chat.attachments.len(), 1);
         assert_eq!(t.app.chat.attachments[0].path, "/tmp/写真.png");
         assert_eq!(t.app.chat.attachments[0].thumb.width, thumb.width);
@@ -2920,47 +2158,19 @@ mod tests {
         let (id, params) = t.call("prompt.submit");
         assert_eq!(params["text"], "");
         t.answer(id, receipt("started"));
-        assert!(
-            t.app.chat.attachments.is_empty(),
-            "accepted, so the chips go"
-        );
+        assert!(t.app.chat.attachments.is_empty(), "accepted, so the chips go");
 
         let encoded = picture();
         t.app.chat.encoding = Some(2);
-        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded {
-            id: 2,
-            session: "s".into(),
-            name: "a.png".into(),
-            result: Ok(encoded),
-        }));
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded { id: 2, session: "s".into(), name: "a.png".into(), result: Ok(encoded) }));
         let (id, _) = t.call("image.attach_bytes");
-        t.answer(
-            id,
-            Reply::Value(json!({"attached": true, "path": "/tmp/a.png", "name": "a.png"})),
-        );
-        t.app.thread.as_mut().unwrap().entries.push(Entry {
-            key: 1,
-            role: Role::User,
-            text: "もう一度".into(),
-            work: None,
-            at: 0.0,
-        });
-        t.app.thread.as_mut().unwrap().entries.push(Entry {
-            key: 2,
-            role: Role::Assistant,
-            text: "ok".into(),
-            work: None,
-            at: 0.0,
-        });
+        t.answer(id, Reply::Value(json!({"attached": true, "path": "/tmp/a.png", "name": "a.png"})));
+        t.app.thread.as_mut().unwrap().entries.push(Entry { key: 1, role: Role::User, text: "もう一度".into(), work: None, at: 0.0 });
+        t.app.thread.as_mut().unwrap().entries.push(Entry { key: 2, role: Role::Assistant, text: "ok".into(), work: None, at: 0.0 });
         let _ = t.app.update(Msg::Message(MessageOp::Regenerate, 2));
-        assert_eq!(
-            t.app.chat.notice.as_deref(),
-            Some("再生成する前に添付画像を外してください。")
-        );
+        assert_eq!(t.app.chat.notice.as_deref(), Some("再生成する前に添付画像を外してください。"));
         assert!(t.drain().iter().all(|call| call.1 != "prompt.submit"));
-        let _ = t
-            .app
-            .update(Msg::ImageOp(images::ImageMsg::Remove("/tmp/a.png".into())));
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Remove("/tmp/a.png".into())));
         let (id, params) = t.call("image.detach");
         assert_eq!(params["path"], "/tmp/a.png");
         t.answer(id, Reply::Value(json!({"detached": true})));
@@ -2973,85 +2183,45 @@ mod tests {
         t.open();
         t.app.opening = false;
         t.event(1, "session.info", json!({"model": "anthropic/claude-sonnet-4-6", "reasoning_effort": "medium", "cwd": "/work/alpha", "branch": "main"}));
-        assert_eq!(
-            t.app.chat.live.as_ref().unwrap().model,
-            "anthropic/claude-sonnet-4-6"
-        );
+        assert_eq!(t.app.chat.live.as_ref().unwrap().model, "anthropic/claude-sonnet-4-6");
         let _ = t.app.update(Msg::Control(controls::ControlMsg::Models));
         let (id, params) = t.call("model.options");
         assert_eq!(params["session_id"], "s");
         let _ = t.app.update(Msg::Control(controls::ControlMsg::Models));
-        assert!(
-            t.drain().iter().all(|call| call.1 != "model.options"),
-            "one options call at a time"
-        );
+        assert!(t.drain().iter().all(|call| call.1 != "model.options"), "one options call at a time");
         t.answer(id, Reply::Value(json!({"model": "anthropic/claude-sonnet-4-6", "providers": [
             {"name": "Anthropic", "authenticated": true, "models": ["claude-opus-4-6", "anthropic/claude-sonnet-4-6"]},
             {"name": "Off", "authenticated": false, "models": ["hidden"]}
         ]})));
-        let controls::Picker::Models(choices) = &t.app.chat.picker else {
-            panic!("picker")
-        };
+        let controls::Picker::Models(choices) = &t.app.chat.picker else { panic!("picker") };
         assert!(choices.iter().any(|c| c.value == "claude-opus-4-6"));
         assert!(choices.iter().all(|c| c.value != "hidden"));
-        let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseModel(
-            "claude-opus-4-6".into(),
-        )));
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseModel("claude-opus-4-6".into())));
         let (id, params) = t.call("config.set");
-        assert_eq!(
-            (params["key"].as_str(), params["value"].as_str()),
-            (Some("model"), Some("claude-opus-4-6"))
-        );
+        assert_eq!((params["key"].as_str(), params["value"].as_str()), (Some("model"), Some("claude-opus-4-6")));
         assert!(params.get("confirm_expensive_model").is_none());
-        t.answer(
-            id,
-            Reply::Value(json!({"confirm_required": true, "confirm_message": "高いモデルです"})),
-        );
-        let _ = t
-            .app
-            .update(Msg::Control(controls::ControlMsg::ConfirmModel(
-                "claude-opus-4-6".into(),
-            )));
+        t.answer(id, Reply::Value(json!({"confirm_required": true, "confirm_message": "高いモデルです"})));
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ConfirmModel("claude-opus-4-6".into())));
         let (id, params) = t.call("config.set");
         assert_eq!(params["confirm_expensive_model"], true);
         t.answer(id, Reply::Value(json!({"value": "claude-opus-4-6"})));
         assert_eq!(t.app.chat.live.as_ref().unwrap().model, "claude-opus-4-6");
 
-        let _ = t
-            .app
-            .update(Msg::Control(controls::ControlMsg::ChooseEffort(
-                "high".into(),
-            )));
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseEffort("high".into())));
         let (id, params) = t.call("config.set");
-        assert_eq!(
-            (
-                params["key"].as_str(),
-                params["value"].as_str(),
-                params["scope"].as_str()
-            ),
-            (Some("reasoning"), Some("high"), Some("session"))
-        );
+        assert_eq!((params["key"].as_str(), params["value"].as_str(), params["scope"].as_str()), (Some("reasoning"), Some("high"), Some("session")));
         t.answer(id, Reply::Value(json!({"value": "high"})));
         assert_eq!(t.app.chat.live.as_ref().unwrap().effort, "high");
 
         let _ = t.app.update(Msg::Control(controls::ControlMsg::Folder));
         let (id, _) = t.call("projects.list");
         t.answer(id, Reply::Value(json!({"projects": [{"name": "beta", "primary_path": "/work/beta", "folders": [{"path": "/work/other"}]}]})));
-        let _ = t
-            .app
-            .update(Msg::Control(controls::ControlMsg::ChooseFolder(1)));
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseFolder(1)));
         let (id, params) = t.call("session.cwd.set");
         assert_eq!(params["cwd"], "/work/other");
         t.answer(id, Reply::Value(json!({"ok": true})));
         let live = t.app.chat.live.as_ref().unwrap();
-        assert_eq!(
-            (
-                live.cwd.as_str(),
-                live.project.as_str(),
-                live.branch.as_str()
-            ),
-            ("/work/other", "beta", "")
-        );
+        assert_eq!((live.cwd.as_str(), live.project.as_str(), live.branch.as_str()), ("/work/other", "beta", ""));
     }
 
     #[test]
@@ -3059,39 +2229,19 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.event(1, "message.start", json!({}));
-        t.event(
-            2,
-            "tool.start",
-            json!({"tool_id": "d", "name": "delegate_task"}),
-        );
-        t.event(
-            3,
-            "subagent.start",
-            json!({"subagent_id": "s", "goal": "Run tests"}),
-        );
-        t.event(
-            4,
-            "subagent.tool",
-            json!({"subagent_id": "s", "tool": "terminal"}),
-        );
+        t.event(2, "tool.start", json!({"tool_id": "d", "name": "delegate_task"}));
+        t.event(3, "subagent.start", json!({"subagent_id": "s", "goal": "Run tests"}));
+        t.event(4, "subagent.tool", json!({"subagent_id": "s", "tool": "terminal"}));
         t.event(5, "todo.updated", json!({"todos": [{"content": "Build APK", "status": "completed"}, {"content": "Write tests", "status": "in_progress"}]}));
         let live = t.app.chat.live.as_ref().unwrap();
         assert_eq!(live.work.subagents.len(), 1);
         assert_eq!(live.work.subagents[0].detail, "terminal");
-        assert_eq!(
-            transcript::todo_title(&live.todos, false),
-            "TODO // 1/2 完了 ▾"
-        );
+        assert_eq!(transcript::todo_title(&live.todos, false), "TODO // 1/2 完了 ▾");
         assert!(!t.app.chat.todos_open);
-        let _ = t
-            .app
-            .update(Msg::Control(controls::ControlMsg::ToggleTodos));
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ToggleTodos));
         assert!(t.app.chat.todos_open);
         t.event(6, "message.complete", json!({"status": "complete"}));
-        assert!(
-            t.app.chat.delegated.contains_key("d"),
-            "the subagent stays with its call"
-        );
+        assert!(t.app.chat.delegated.contains_key("d"), "the subagent stays with its call");
     }
 
     #[test]
@@ -3099,30 +2249,13 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         let png = vec![
-            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
-            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
-            130,
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
         ];
         let path = "/home/a/x.png";
-        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Preview {
-            path: path.into(),
-            result: Ok(png),
-            epoch: t.app.image_epoch,
-        }));
-        assert_eq!(
-            t.app.preview_state(path),
-            hermes_core::images::MediaState::Ready
-        );
-        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Preview {
-            path: "/home/a/y.png".into(),
-            result: Err("no".into()),
-            epoch: t.app.image_epoch,
-        }));
-        assert_eq!(
-            t.app.preview_state("/home/a/y.png"),
-            hermes_core::images::MediaState::Failed
-        );
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Preview { path: path.into(), result: Ok(png), epoch: t.app.image_epoch }));
+        assert_eq!(t.app.preview_state(path), hermes_core::images::MediaState::Ready);
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Preview { path: "/home/a/y.png".into(), result: Err("no".into()), epoch: t.app.image_epoch }));
+        assert_eq!(t.app.preview_state("/home/a/y.png"), hermes_core::images::MediaState::Failed);
         let token = std::env::temp_dir().join(format!("hermes-media-token-{}", std::process::id()));
         std::fs::write(&token, "secret").unwrap();
         t.app.opts.token_file = Some(token);
@@ -3131,13 +2264,8 @@ mod tests {
             endpoint: hermes_core::net::Endpoint::parse("http://127.0.0.1:9").unwrap(),
             auth: std::sync::Arc::new(std::sync::Mutex::new(None)),
         });
-        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Retry(
-            "/home/a/y.png".into(),
-        )));
-        assert_eq!(
-            t.app.preview_state("/home/a/y.png"),
-            hermes_core::images::MediaState::Loading
-        );
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Retry("/home/a/y.png".into())));
+        assert_eq!(t.app.preview_state("/home/a/y.png"), hermes_core::images::MediaState::Loading);
     }
 
     #[test]
@@ -3145,16 +2273,9 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.app.opening = false;
-        t.app.chat.pick_scope = Some(images::ImageScope {
-            session: "s".into(),
-            profile: None,
-            account: t.app.context.clone(),
-        });
+        t.app.chat.pick_scope = Some(images::ImageScope { session: "s".into(), profile: None, account: t.app.context.clone() });
         t.app.selected = Some("other".into());
-        let _ = t.app.update(Msg::Picked(Picked::File {
-            name: "a.png".into(),
-            bytes: vec![1, 2, 3],
-        }));
+        let _ = t.app.update(Msg::Picked(Picked::File { name: "a.png".into(), bytes: vec![1, 2, 3] }));
         assert!(t.drain().is_empty());
         assert!(t.app.chat.attach_queue.is_empty());
     }
@@ -3166,12 +2287,7 @@ mod tests {
         t.app.opening = false;
         t.app.chat.encoding = Some(2);
         let encoded = picture();
-        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded {
-            id: 1,
-            session: "s".into(),
-            name: "old.png".into(),
-            result: Ok(encoded),
-        }));
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded { id: 1, session: "s".into(), name: "old.png".into(), result: Ok(encoded) }));
         assert_eq!(t.app.chat.encoding, Some(2));
         assert!(t.drain().iter().all(|call| call.1 != "image.attach_bytes"));
     }
@@ -3181,17 +2297,10 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         let encoded = picture();
-        t.app.chat.attachments.push(images::Attachment {
-            path: "/tmp/a.png".into(),
-            name: "a.png".into(),
-            thumb: encoded.thumb,
-        });
+        t.app.chat.attachments.push(images::Attachment { path: "/tmp/a.png".into(), name: "a.png".into(), thumb: encoded.thumb });
         let _ = t.app.select("t".into());
         let calls = t.drain();
-        let detach = calls
-            .iter()
-            .find(|call| call.1 == "image.detach")
-            .expect("detach");
+        let detach = calls.iter().find(|call| call.1 == "image.detach").expect("detach");
         assert_eq!(detach.2["session_id"], "s");
         assert_eq!(detach.2["path"], "/tmp/a.png");
         assert!(t.app.chat.attachments.is_empty());
@@ -3203,27 +2312,11 @@ mod tests {
         t.open();
         t.app.opening = false;
         let encoded = picture();
-        t.app.calls.insert(
-            9,
-            Call::AttachImage {
-                id: 1,
-                session: "s".into(),
-                name: "a.png".into(),
-                thumb: encoded.thumb,
-                profile: Some("old".into()),
-                account: t.app.context.clone(),
-            },
-        );
+        t.app.calls.insert(9, Call::AttachImage { id: 1, session: "s".into(), name: "a.png".into(), thumb: encoded.thumb, profile: Some("old".into()), account: t.app.context.clone() });
         t.app.profiles.chosen = Some("new".into());
-        t.answer(
-            9,
-            Reply::Value(json!({"attached": true, "path": "/tmp/a.png", "name": "a.png"})),
-        );
+        t.answer(9, Reply::Value(json!({"attached": true, "path": "/tmp/a.png", "name": "a.png"})));
         let calls = t.drain();
-        let detach = calls
-            .iter()
-            .find(|call| call.1 == "image.detach")
-            .expect("detach");
+        let detach = calls.iter().find(|call| call.1 == "image.detach").expect("detach");
         assert_eq!(detach.2["profile"], "old");
         assert_eq!(detach.2["session_id"], "s");
         assert_eq!(detach.2["path"], "/tmp/a.png");
@@ -3235,13 +2328,7 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         let entries: Vec<Entry> = (0..20)
-            .map(|i| Entry {
-                key: i,
-                role: Role::Assistant,
-                text: format!("MEDIA:/img/{i}.png"),
-                work: None,
-                at: 0.0,
-            })
+            .map(|i| Entry { key: i, role: Role::Assistant, text: format!("MEDIA:/img/{i}.png"), work: None, at: 0.0 })
             .collect();
         t.app.thread.as_mut().unwrap().entries = entries;
         let paths = t.app.preview_candidates();
@@ -3254,20 +2341,11 @@ mod tests {
     fn a_preview_without_a_source_is_not_left_loading() {
         let mut t = Bench::new();
         t.open();
-        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Preview {
-            path: "/home/a/z.png".into(),
-            result: Err("no".into()),
-            epoch: t.app.image_epoch,
-        }));
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Preview { path: "/home/a/z.png".into(), result: Err("no".into()), epoch: t.app.image_epoch }));
         t.app.account = None;
         t.app.opts.token_file = None;
-        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Retry(
-            "/home/a/z.png".into(),
-        )));
-        assert_eq!(
-            t.app.preview_state("/home/a/z.png"),
-            hermes_core::images::MediaState::Failed
-        );
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Retry("/home/a/z.png".into())));
+        assert_eq!(t.app.preview_state("/home/a/z.png"), hermes_core::images::MediaState::Failed);
     }
 
     #[test]
@@ -3276,40 +2354,13 @@ mod tests {
         t.open();
         t.app.opening = false;
         t.app.thread.as_mut().unwrap().entries = vec![
-            Entry {
-                key: 1,
-                role: Role::User,
-                text: "古い発言".into(),
-                work: None,
-                at: 0.0,
-            },
-            Entry {
-                key: 2,
-                role: Role::Assistant,
-                text: "ok".into(),
-                work: None,
-                at: 0.0,
-            },
-            Entry {
-                key: 3,
-                role: Role::User,
-                text: String::new(),
-                work: None,
-                at: 0.0,
-            },
-            Entry {
-                key: 4,
-                role: Role::Assistant,
-                text: "画像です".into(),
-                work: None,
-                at: 0.0,
-            },
+            Entry { key: 1, role: Role::User, text: "古い発言".into(), work: None, at: 0.0 },
+            Entry { key: 2, role: Role::Assistant, text: "ok".into(), work: None, at: 0.0 },
+            Entry { key: 3, role: Role::User, text: String::new(), work: None, at: 0.0 },
+            Entry { key: 4, role: Role::Assistant, text: "画像です".into(), work: None, at: 0.0 },
         ];
         let _ = t.app.update(Msg::Message(MessageOp::Regenerate, 4));
-        assert_eq!(
-            t.app.chat.notice.as_deref(),
-            Some("画像だけの発言は再生成できません")
-        );
+        assert_eq!(t.app.chat.notice.as_deref(), Some("画像だけの発言は再生成できません"));
         assert!(t.drain().iter().all(|call| call.1 != "prompt.submit"));
     }
 }

@@ -37,11 +37,7 @@ pub struct Raster {
 
 impl std::fmt::Debug for Raster {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Raster")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("bytes", &self.pixels.len())
-            .finish()
+        f.debug_struct("Raster").field("width", &self.width).field("height", &self.height).field("bytes", &self.pixels.len()).finish()
     }
 }
 
@@ -55,10 +51,7 @@ pub struct Encoded {
 
 impl std::fmt::Debug for Encoded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Encoded")
-            .field("base64_len", &self.base64.len())
-            .field("thumb", &self.thumb)
-            .finish()
+        f.debug_struct("Encoded").field("base64_len", &self.base64.len()).field("thumb", &self.thumb).finish()
     }
 }
 
@@ -94,11 +87,7 @@ pub fn attachment_name(name: &str) -> String {
     let base = name.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
     let clean: String = base.chars().filter(|c| !c.is_control()).take(80).collect();
     let clean = clean.trim().trim_matches('.').to_string();
-    if clean.is_empty() {
-        "photo.jpg".into()
-    } else {
-        clean
-    }
+    if clean.is_empty() { "photo.jpg".into() } else { clean }
 }
 
 /// Scales and re-encodes a picture for `image.attach_bytes`. `Err` is the notice to show.
@@ -112,34 +101,18 @@ pub fn encode_for_upload(raw: &[u8]) -> Result<Encoded, &'static str> {
         return Err("画像を添付できませんでした");
     }
     let (nw, nh) = fit(width, height, MAX_UPLOAD_EDGE);
-    let scaled = if (nw, nh) == (width, height) {
-        rgba
-    } else {
-        image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle)
-    };
+    let scaled = if (nw, nh) == (width, height) { rgba } else { image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle) };
     let (tw, th) = fit(nw, nh, THUMB_EDGE);
-    let thumb = if (tw, th) == (nw, nh) {
-        scaled.clone()
-    } else {
-        image::imageops::resize(&scaled, tw, th, image::imageops::FilterType::Triangle)
-    };
+    let thumb = if (tw, th) == (nw, nh) { scaled.clone() } else { image::imageops::resize(&scaled, tw, th, image::imageops::FilterType::Triangle) };
     let rgb = image::DynamicImage::ImageRgba8(scaled).into_rgb8();
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
-        .write_image(
-            rgb.as_raw(),
-            rgb.width(),
-            rgb.height(),
-            image::ExtendedColorType::Rgb8,
-        )
+        .write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
         .map_err(|_| "画像を添付できませんでした")?;
     if jpeg.is_empty() || jpeg.len() > MAX_UPLOAD_ENCODED {
         return Err("画像を添付できませんでした");
     }
-    Ok(Encoded {
-        base64: base64_encode(&jpeg),
-        thumb: raster(thumb),
-    })
+    Ok(Encoded { base64: base64_encode(&jpeg), thumb: raster(thumb) })
 }
 
 /// A preview of a picture the Gateway returned, no side longer than `edge`.
@@ -153,37 +126,23 @@ pub fn decode_preview(raw: &[u8], edge: u32) -> Result<Raster, &'static str> {
         return Err("画像を読み込めませんでした");
     }
     let (nw, nh) = fit(width, height, edge.max(1));
-    let scaled = if (nw, nh) == (width, height) {
-        rgba
-    } else {
-        image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle)
-    };
+    let scaled = if (nw, nh) == (width, height) { rgba } else { image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle) };
     Ok(raster(scaled))
 }
 
 fn decode_rgba(raw: &[u8]) -> Result<image::RgbaImage, &'static str> {
     let (width, height) = dimensions(raw).ok_or("画像を読み込めませんでした")?;
-    if width == 0
-        || height == 0
-        || width > MAX_SIDE
-        || height > MAX_SIDE
-        || u64::from(width) * u64::from(height) > MAX_PIXELS
-    {
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err("画像を読み込めませんでした");
     }
-    let reader = image::ImageReader::new(Cursor::new(raw))
-        .with_guessed_format()
-        .map_err(|_| "画像を読み込めませんでした")?;
+    let reader = image::ImageReader::new(Cursor::new(raw)).with_guessed_format().map_err(|_| "画像を読み込めませんでした")?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_PIXELS.saturating_mul(4));
     let mut reader = reader;
     reader.limits(limits);
-    reader
-        .decode()
-        .map(|img| img.into_rgba8())
-        .map_err(|_| "画像を読み込めませんでした")
+    reader.decode().map(|img| img.into_rgba8()).map_err(|_| "画像を読み込めませんでした")
 }
 
 /// Width and height from the header, when the kind is one that is accepted.
@@ -198,18 +157,12 @@ fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 
 fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let ihdr = bytes.get(16..24)?;
-    Some((
-        u32::from_be_bytes(ihdr[0..4].try_into().ok()?),
-        u32::from_be_bytes(ihdr[4..8].try_into().ok()?),
-    ))
+    Some((u32::from_be_bytes(ihdr[0..4].try_into().ok()?), u32::from_be_bytes(ihdr[4..8].try_into().ok()?)))
 }
 
 fn gif_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let wh = bytes.get(6..10)?;
-    Some((
-        u32::from(u16::from_le_bytes(wh[0..2].try_into().ok()?)),
-        u32::from(u16::from_le_bytes(wh[2..4].try_into().ok()?)),
-    ))
+    Some((u32::from(u16::from_le_bytes(wh[0..2].try_into().ok()?)), u32::from(u16::from_le_bytes(wh[2..4].try_into().ok()?))))
 }
 
 fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -246,10 +199,8 @@ fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let chunk = bytes.get(12..16)?;
     if chunk == b"VP8X" {
         let canvas = bytes.get(24..30)?;
-        let w =
-            1 + u32::from(canvas[0]) + (u32::from(canvas[1]) << 8) + (u32::from(canvas[2]) << 16);
-        let h =
-            1 + u32::from(canvas[3]) + (u32::from(canvas[4]) << 8) + (u32::from(canvas[5]) << 16);
+        let w = 1 + u32::from(canvas[0]) + (u32::from(canvas[1]) << 8) + (u32::from(canvas[2]) << 16);
+        let h = 1 + u32::from(canvas[3]) + (u32::from(canvas[4]) << 8) + (u32::from(canvas[5]) << 16);
         return Some((w, h));
     }
     if chunk == b"VP8 " {
@@ -287,11 +238,7 @@ fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
 }
 
 fn raster(image: image::RgbaImage) -> Raster {
-    Raster {
-        width: image.width(),
-        height: image.height(),
-        pixels: Arc::new(image.into_raw()),
-    }
+    Raster { width: image.width(), height: image.height(), pixels: Arc::new(image.into_raw()) }
 }
 
 /// Standard base64 with padding and no line breaks.
@@ -344,13 +291,7 @@ pub struct MediaCache {
 
 impl MediaCache {
     pub fn new(cap: usize) -> Self {
-        Self {
-            cap: cap.max(1),
-            order: VecDeque::new(),
-            ready: HashMap::new(),
-            pending: HashSet::new(),
-            failed: HashSet::new(),
-        }
+        Self { cap: cap.max(1), order: VecDeque::new(), ready: HashMap::new(), pending: HashSet::new(), failed: HashSet::new() }
     }
 
     pub fn state(&self, path: &str) -> MediaState {
@@ -401,9 +342,7 @@ impl MediaCache {
         }
         let mut dropped = Vec::new();
         while self.ready.len() >= self.cap {
-            let Some(old) = self.order.pop_front() else {
-                break;
-            };
+            let Some(old) = self.order.pop_front() else { break };
             if self.ready.remove(&old).is_some() {
                 dropped.push(old);
             }
@@ -436,9 +375,7 @@ mod tests {
         let mut image = image::RgbaImage::new(width, height);
         image.put_pixel(0, 0, image::Rgba([10, 20, 30, 255]));
         let mut out = Vec::new();
-        image::DynamicImage::ImageRgba8(image)
-            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
-            .unwrap();
+        image::DynamicImage::ImageRgba8(image).write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
         out
     }
 
@@ -448,10 +385,7 @@ mod tests {
         assert!(encoded.base64.len() > 16);
         assert!(!encoded.base64.contains('\n'));
         assert!(encoded.thumb.width <= THUMB_EDGE && encoded.thumb.height <= THUMB_EDGE);
-        assert_eq!(
-            encoded.thumb.pixels.len(),
-            encoded.thumb.width as usize * encoded.thumb.height as usize * 4
-        );
+        assert_eq!(encoded.thumb.pixels.len(), encoded.thumb.width as usize * encoded.thumb.height as usize * 4);
         let jpeg = crate::net::base64(&encoded.base64).unwrap();
         assert!(sniff(&jpeg));
         assert!(jpeg.len() <= MAX_UPLOAD_ENCODED);
@@ -507,11 +441,7 @@ mod tests {
         assert_eq!(cache.state("/a.png"), MediaState::Failed);
         assert!(!cache.begin("/a.png"));
         assert!(cache.retry("/a.png"));
-        let pixel = || Raster {
-            width: 1,
-            height: 1,
-            pixels: Arc::new(vec![0, 0, 0, 255]),
-        };
+        let pixel = || Raster { width: 1, height: 1, pixels: Arc::new(vec![0, 0, 0, 255]) };
         assert!(cache.store("/a.png", pixel()).is_empty());
         assert_eq!(cache.state("/a.png"), MediaState::Ready);
         cache.store("/b.png", pixel());
