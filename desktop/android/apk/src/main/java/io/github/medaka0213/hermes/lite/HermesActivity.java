@@ -1,6 +1,7 @@
 package io.github.medaka0213.hermes.lite;
 
 import android.Manifest;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -12,6 +13,8 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.graphics.Insets;
@@ -59,6 +62,31 @@ public final class HermesActivity extends GameActivity {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 Toast.makeText(this, "コピーしました", Toast.LENGTH_SHORT).show();
             }
+        });
+    }
+
+    /** What is on the clipboard as text, or null: called by the native code to paste. */
+    public String clipboardText() {
+        ClipData held = getSystemService(ClipboardManager.class).getPrimaryClip();
+        if (held == null || held.getItemCount() == 0) {
+            return null;
+        }
+        CharSequence text = held.getItemAt(0).coerceToText(this);
+        return text == null ? null : text.toString();
+    }
+
+    /** Shows a message's text with the system's selection: called by the native code. */
+    public void selectText(String text) {
+        runOnUiThread(() -> {
+            TextView shown = new TextView(this);
+            shown.setText(text);
+            shown.setTextSize(16);
+            shown.setTextIsSelectable(true);
+            int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+            shown.setPadding(pad, pad, pad, pad);
+            ScrollView scroller = new ScrollView(this);
+            scroller.addView(shown);
+            new AlertDialog.Builder(this).setView(scroller).setPositiveButton("閉じる", null).show();
         });
     }
 
