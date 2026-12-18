@@ -284,12 +284,21 @@ impl App {
         for item in &self.chat.attachments {
             let handle = handle_of(&item.thumb);
             let side = if self.opts.touch { 44.0 } else { 36.0 };
-            let preview = image(handle).content_fit(iced::ContentFit::Cover).width(side).height(side);
+            // Cover fills the square; the frame clips the rest, so a wide picture cannot
+            // draw past the chip's rounded border.
+            let preview = container(
+                image(handle).content_fit(iced::ContentFit::Cover).width(Length::Fill).height(Length::Fill),
+            )
+            .width(Length::Fixed(side))
+            .height(Length::Fixed(side))
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .clip(true);
             let label = text(format!("{}  ×", item.name)).size(12);
             let face = row![preview, label].spacing(6).align_y(iced::Alignment::Center);
             let remove = Msg::ImageOp(ImageMsg::Remove(item.path.clone()));
             let remove = if self.opts.touch { Msg::Tap(Box::new(remove)) } else { remove };
-            let chip = mouse_area(container(face).padding([4, 8]).style(container::rounded_box)).on_release(remove);
+            let chip = mouse_area(container(face).padding([4, 8]).style(container::rounded_box).clip(true)).on_release(remove);
             let chip = access::said(chip, format!("{} を外す", item.name));
             chips = chips.push(access::pressable(chip));
         }
