@@ -103,7 +103,7 @@ struct Known {
     asking: Option<String>,
     /// The running turn's failure was told by its `error`: its completion does not tell it again,
     /// also when that is read after a reconnect.
-    failing: bool,
+    failing: Option<i64>,
     /// Where a replay that failed was asked from: asked again from there, however far the
     /// subscription has gone since.
     behind: Option<(String, i64)>,
@@ -154,7 +154,7 @@ impl Memory {
                     active: k.get("active").and_then(Value::as_f64).unwrap_or(0.0),
                     stamps: k.get("stamps").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
                     asking: k.get("asking").and_then(Value::as_str).map(str::to_string),
-                    failing: k.get("failing").and_then(Value::as_bool).unwrap_or(false),
+                    failing: k.get("failing").and_then(Value::as_i64),
                     behind: k.get("behind").and_then(|b| Some((b.get(0)?.as_str()?.to_string(), b.get(1)?.as_i64()?))),
                 };
                 (id.clone(), known)
@@ -423,6 +423,8 @@ impl Watcher {
             self.catching.remove(&row.id);
             return Vec::new();
         };
+        // The failure mark a replay leaves behind, from where the conversation stood before it.
+        let mut carried = self.memory.sessions.get(&row.id).and_then(|k| k.failing);
         let epoch = text(&result, "replay_epoch").to_string();
         let latest = result.get("latest_seq").and_then(Value::as_i64).unwrap_or(0);
         let missing = result.get("snapshot_required").and_then(Value::as_bool).unwrap_or(false);
@@ -450,11 +452,23 @@ impl Watcher {
             let frames = result.get("events").and_then(Value::as_array).into_iter().flatten();
             let mut missed: Vec<GatewayEvent> =
                 frames.filter_map(GatewayEvent::from_params).filter(|e| e.seq.is_some_and(|s| s > after)).collect();
-            // A turn begun since the error that was told is another one.
-            if missed.iter().any(|e| e.kind == "message.start") {
-                if let Some(known) = self.memory.sessions.get_mut(&row.id) {
-                    known.failing = false;
+            // In the order they came, as the subscription hears them: a failure told by its error
+            // is not told again by its completion, and a turn begun since is another one.
+            missed.retain(|e| match e.kind.as_str() {
+                "message.start" => {
+                    carried = None;
+                    true
                 }
+                "error" => {
+                    carried = e.seq;
+                    true
+                }
+                "message.complete" => !(carried.take().is_some() && news(e) == Some(Kind::Failed)),
+                _ => true,
+            });
+            // Suppressed above, in order: what the mark said before is not asked of the news below.
+            if let Some(known) = self.memory.sessions.get_mut(&row.id) {
+                known.failing = None;
             }
             // Only its count was known: the turns before that are not news, however far back the
             // replay goes.
@@ -476,6 +490,7 @@ impl Watcher {
         // A subscription may have gone further meanwhile.
         known.seq = if known.epoch == epoch { known.seq.max(latest) } else { latest };
         known.behind = None;
+        known.failing = carried;
         (known.epoch, known.messages, known.active) = (epoch, row.messages, row.active);
         self.dirty = true;
         steps
@@ -572,7 +587,7 @@ impl Watcher {
                 sub.streamed.clear();
                 sub.erred = false;
                 if let Some(known) = self.memory.sessions.get_mut(&id) {
-                    known.failing = false;
+                    known.failing = None;
                 }
             }
             "message.delta" => {
@@ -639,7 +654,7 @@ impl Watcher {
         } else {
             [text(payload, "text"), text(payload, "rendered"), streamed].into_iter().find(|s| !s.is_empty()).unwrap_or_default()
         };
-        let told = self.memory.sessions.get_mut(session).is_some_and(|k| std::mem::take(&mut k.failing));
+        let told = self.memory.sessions.get_mut(session).is_some_and(|k| k.failing.take().is_some());
         if told && kind == Kind::Failed {
             return None;
         }
@@ -658,7 +673,7 @@ impl Watcher {
         let stamp = format!("error:{}:{}", event.replay_epoch, event.seq.unwrap_or_default());
         let body = plain(text(&event.payload, "message"));
         let step = self.alert(session, stamp, Kind::Failed, body);
-        self.memory.sessions.entry(session.to_string()).or_default().failing = true;
+        self.memory.sessions.entry(session.to_string()).or_default().failing = event.seq;
         step
     }
 
@@ -1258,6 +1273,22 @@ mod tests {
         let replay = calls(&steps)[0].2.clone();
         let done = frame(6, "message.complete", json!({"status": "error", "admission_id": "a", "text": "boom"}));
         assert!(alerts(&watcher.reply(replay, since(vec![done]))).is_empty());
+    }
+
+    #[test]
+    fn a_later_turns_failure_is_told_after_an_earlier_one_was_replayed() {
+        let (mut watcher, _) = following(json!([]));
+        watcher.event(&event(4, "message.start", "s", json!({})));
+        assert_eq!(alerts(&watcher.event(&event(5, "error", "s", json!({"message": "boom"})))).len(), 1);
+        watcher.connected();
+        let steps = compared(&mut watcher, vec![row("s", false, 4, 20.0, "")], vec![]);
+        let replay = calls(&steps)[0].2.clone();
+        // The replay has the first failure again, then a second turn that failed too.
+        let again = frame(5, "error", json!({"message": "boom"}));
+        let begun = frame(8, "message.start", json!({}));
+        let failed = frame(9, "message.complete", json!({"status": "error", "admission_id": "b", "text": "again"}));
+        let told = alerts(&watcher.reply(replay, since(vec![again, begun, failed])));
+        assert_eq!((told.len(), told[0].body.as_str()), (1, "again"));
     }
 
     #[test]
