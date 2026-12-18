@@ -24,6 +24,8 @@ const TICKET_PREFIX: &str = "hermes-gateway-ticket.";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(18);
 const HTTP_BODY_LIMIT: u64 = 1 << 20;
+/// A cron job's run history carries whole session rows; a page of them can pass a megabyte.
+const API_BODY_LIMIT: u64 = 4 << 20;
 /// An image the Gateway serves is at most 8 MB, a third more as base64.
 const MEDIA_BODY_LIMIT: u64 = 12 << 20;
 /// Transcript pages are at most 2 MiB of JSON; leave room, as the Android client does.
@@ -353,16 +355,39 @@ fn percent_encode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
+/// Percent-encodes one query value for a Gateway API path.
+pub fn encode_query(value: &str) -> String {
+    percent_encode(value)
+}
+
+/// How and as whom to read a Gateway API, or why not.
+fn auth_header(ep: &Endpoint, auth: &Auth) -> Result<(&'static str, String), String> {
+    match auth {
+        Auth::Session(cookies) => Ok(("Cookie", cookies.header())),
+        Auth::Token(token) if ep.is_loopback() => Ok(("X-Hermes-Session-Token", token.clone())),
+        _ => Err(TOKEN_LOOPBACK_ONLY.into()),
+    }
+}
+
+/// A JSON GET of the Gateway's dashboard API, for example a cron job's run history.
+pub async fn api_json(ep: &Endpoint, auth: &Auth, target: &str) -> Result<serde_json::Value, String> {
+    let (name, value) = auth_header(ep, auth)?;
+    let reply = exchange(ep, "GET", target, &[(name, value.as_str())], b"", API_BODY_LIMIT).await.map_err(io_reason)?;
+    match reply.status {
+        200 => {}
+        401 | 403 => return Err("サインインの有効期限が切れました。もう一度サインインしてください".into()),
+        404 => return Err("見つかりませんでした".into()),
+        status => return Err(format!("サーバーでエラーが起きました（HTTP {status}）")),
+    }
+    serde_json::from_slice(&reply.body).map_err(|_| "サーバーの応答を読み取れませんでした".into())
+}
+
 /// The bytes of an image on the Gateway's machine, as a reply's `MEDIA:` line names it. The
 /// server serves only images from its own media folders.
 pub async fn media(ep: &Endpoint, auth: &Auth, path: &str) -> Result<Vec<u8>, String> {
-    let header = match auth {
-        Auth::Session(cookies) => ("Cookie", cookies.header()),
-        Auth::Token(token) if ep.is_loopback() => ("X-Hermes-Session-Token", token.clone()),
-        _ => return Err(TOKEN_LOOPBACK_ONLY.into()),
-    };
+    let (name, value) = auth_header(ep, auth)?;
     let target = format!("/api/media?path={}", percent_encode(path));
-    let reply = exchange(ep, "GET", &target, &[(header.0, &header.1)], b"", MEDIA_BODY_LIMIT).await.map_err(io_reason)?;
+    let reply = exchange(ep, "GET", &target, &[(name, value.as_str())], b"", MEDIA_BODY_LIMIT).await.map_err(io_reason)?;
     match reply.status {
         200 => {}
         401 => return Err("サインインの有効期限が切れました。もう一度サインインしてください".into()),
@@ -668,6 +693,17 @@ mod tests {
         assert_eq!(seen.await.unwrap()[0], "GET /api/media?path=C%3A%5Ch+e%5Ca.png HTTP/1.1");
         assert_eq!(base64("TWE="), Some(b"Ma".to_vec()));
         assert_eq!(base64("a b"), None);
+    }
+
+    #[tokio::test]
+    async fn a_cron_runs_page_is_read_with_the_session_and_its_query_quoted() {
+        const RUNS: &str = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"runs\":[]}";
+        let (ep, seen) = server(&[RUNS]).await;
+        let target = format!("/api/cron/jobs/a%20b/runs?limit=30&profile={}", encode_query("仕事"));
+        let value = api_json(&ep, &session(), &target).await.unwrap();
+        assert!(value["runs"].as_array().unwrap().is_empty());
+        assert_eq!(seen.await.unwrap()[0], format!("GET {target} HTTP/1.1"));
+        assert!(api_json(&Endpoint::parse("https://hermes.example.com").unwrap(), &Auth::Token("t".into()), "/api/cron/jobs").await.is_err());
     }
 
     #[test]

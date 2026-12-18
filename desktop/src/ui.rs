@@ -486,6 +486,8 @@ pub enum Msg {
     Composing(String),
     /// The list's search, filters and actions.
     List(list::ListMsg),
+    /// One cron job's runs, as read over HTTP for that job and account.
+    CronRuns { job: String, result: Result<serde_json::Value, String>, epoch: u64 },
     /// The settings.
     Settings(settings::SettingsMsg),
     /// The system went dark or light.
@@ -1071,6 +1073,7 @@ impl App {
         // What the conversations are doing is asked for only where the list is watched (see polling).
         if self.polling() {
             self.read_activities();
+            self.refresh_cron();
         }
         self.list_error = None;
         // Running conversations are not among the saved ones until they end: both are read.
@@ -1398,6 +1401,8 @@ impl App {
             }
             Msg::Command(msg) => return self.command_update(msg),
             Msg::List(msg) => return self.list_update(msg),
+            Msg::CronRuns { epoch, .. } if epoch != self.image_epoch => {}
+            Msg::CronRuns { job, result, .. } => self.on_cron_runs(job, result),
             Msg::Notify(msg) => self.notice_update(msg),
             Msg::Settings(msg) => return self.settings_update(msg),
             Msg::SystemTheme(mode) => self.system_theme(mode),
@@ -1630,7 +1635,7 @@ impl App {
                 self.list_error = Some(reason);
             }
             (Call::Activities, reply) => self.on_activities(reply),
-            (Call::Jobs, reply) => self.on_jobs(reply),
+            (Call::Jobs, reply) => return self.on_jobs(reply),
             (Call::Profiles, reply) => return self.on_profiles(reply),
             (Call::Leaving { profile }, reply) => self.on_left(profile, reply),
             (Call::Check { session, count, again }, reply) => self.on_checked(session, count, again, reply),
@@ -1771,7 +1776,7 @@ impl App {
         self.selected = Some(id.clone());
         self.open_seq += 1;
         self.thread_epoch += 1;
-        let title = self.sessions.iter().find(|s| s.id == id).map(|s| s.title.clone()).unwrap_or_default();
+        let title = self.listed_row(&id).map(|s| s.title.clone()).unwrap_or_default();
         let snap = operation::snap_to(scroller_id(), scrollable::RelativeOffset::START);
         self.window.from_bottom = 0.0;
         self.window.from_top = f32::MAX;
