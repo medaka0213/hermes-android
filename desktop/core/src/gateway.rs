@@ -63,11 +63,7 @@ struct Pending {
 
 /// Takes the calls whose deadline has passed out of `pending`.
 fn expire(pending: &mut HashMap<u64, Pending>, now: tokio::time::Instant) -> Vec<u64> {
-    let mut gone: Vec<u64> = pending
-        .iter()
-        .filter(|(_, p)| p.deadline <= now)
-        .map(|(id, _)| *id)
-        .collect();
+    let mut gone: Vec<u64> = pending.iter().filter(|(_, p)| p.deadline <= now).map(|(id, _)| *id).collect();
     gone.sort_unstable();
     for id in &gone {
         pending.remove(id);
@@ -84,28 +80,14 @@ pub struct Handle {
 impl Handle {
     pub fn call(&self, method: &'static str, params: Value, decode: Decode) -> Option<u64> {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        self.tx
-            .send(Command {
-                id,
-                method,
-                params,
-                decode,
-            })
-            .ok()
-            .map(|_| id)
+        self.tx.send(Command { id, method, params, decode }).ok().map(|_| id)
     }
 
     /// A handle with no socket behind it, and the calls sent through it. For tests of a front end.
     #[doc(hidden)]
     pub fn detached() -> (Self, cmd::UnboundedReceiver<Command>) {
         let (tx, rx) = cmd::unbounded_channel();
-        (
-            Self {
-                tx,
-                next: Arc::new(AtomicU64::new(0)),
-            },
-            rx,
-        )
+        (Self { tx, next: Arc::new(AtomicU64::new(0)) }, rx)
     }
 }
 
@@ -116,26 +98,15 @@ pub enum Reply<M = ()> {
     Transcript(Box<Page<M>>),
     Value(Value),
     /// The change was asked for against an older state than the Gateway's.
-    Stale {
-        revision: u64,
-        generation: u64,
-    },
+    Stale { revision: u64, generation: u64 },
     Failed(String),
 }
 
 #[derive(Debug, Clone)]
 pub enum Event<M = ()> {
     /// With the session cookies to connect with next time (none for a token).
-    Connected {
-        handle: Handle,
-        cookies: Option<Cookies>,
-    },
-    Reply {
-        id: u64,
-        reply: Reply<M>,
-        received: Instant,
-        decoded: Instant,
-    },
+    Connected { handle: Handle, cookies: Option<Cookies> },
+    Reply { id: u64, reply: Reply<M>, received: Instant, decoded: Instant },
     /// Something that happened on the Gateway: the turn of an attached conversation, or the list.
     Notify(Box<GatewayEvent>),
     /// `sign_in`: the server wants a password again, so the saved session is of no more use.
@@ -144,10 +115,7 @@ pub enum Event<M = ()> {
 
 impl<M> Event<M> {
     fn disconnected(reason: impl Into<String>) -> Self {
-        Self::Disconnected {
-            reason: reason.into(),
-            sign_in: false,
-        }
+        Self::Disconnected { reason: reason.into(), sign_in: false }
     }
 }
 
@@ -161,32 +129,19 @@ where
     serve_pinging(endpoint, auth, out, parse, PING).await;
 }
 
-async fn serve_pinging<M, S>(
-    endpoint: &Endpoint,
-    auth: Option<Auth>,
-    out: &mut S,
-    parse: fn(&str) -> M,
-    every: Duration,
-) where
+async fn serve_pinging<M, S>(endpoint: &Endpoint, auth: Option<Auth>, out: &mut S, parse: fn(&str) -> M, every: Duration)
+where
     S: Sink<Event<M>> + Unpin,
 {
     let Some(auth) = auth else {
-        let _ = out
-            .send(Event::Disconnected {
-                reason: "サインインが必要です".into(),
-                sign_in: true,
-            })
-            .await;
+        let _ = out.send(Event::Disconnected { reason: "サインインが必要です".into(), sign_in: true }).await;
         return;
     };
     let opened = match net::open(endpoint, auth).await {
         Ok(opened) => opened,
         Err(refusal) => {
             let event = match refusal {
-                Refusal::SignIn(reason) => Event::Disconnected {
-                    reason,
-                    sign_in: true,
-                },
+                Refusal::SignIn(reason) => Event::Disconnected { reason, sign_in: true },
                 Refusal::Failed(reason) => Event::disconnected(reason),
             };
             let _ = out.send(event).await;
@@ -195,15 +150,8 @@ async fn serve_pinging<M, S>(
     };
     let net::Opened { socket, cookies } = opened;
     let (tx, mut rx) = cmd::unbounded_channel();
-    let handle = Handle {
-        tx,
-        next: Arc::new(AtomicU64::new(0)),
-    };
-    if out
-        .send(Event::Connected { handle, cookies })
-        .await
-        .is_err()
-    {
+    let handle = Handle { tx, next: Arc::new(AtomicU64::new(0)) };
+    if out.send(Event::Connected { handle, cookies }).await.is_err() {
         return;
     }
     let (mut sink, mut stream) = socket.split();
@@ -272,18 +220,13 @@ enum Decoded<M> {
 }
 
 /// A reply to one of our calls, or an event, decoded.
-fn decode<M>(
-    text: &str,
-    pending: &mut HashMap<u64, Pending>,
-    parse: fn(&str) -> M,
-) -> Option<Decoded<M>> {
+fn decode<M>(text: &str, pending: &mut HashMap<u64, Pending>, parse: fn(&str) -> M) -> Option<Decoded<M>> {
     let packet: Value = serde_json::from_str(text).ok()?;
     if let Some(method) = packet.get("method") {
         if method != "event" {
             return None;
         }
-        return GatewayEvent::from_params(packet.get("params")?)
-            .map(|e| Decoded::Notify(Box::new(e)));
+        return GatewayEvent::from_params(packet.get("params")?).map(|e| Decoded::Notify(Box::new(e)));
     }
     let id = match packet.get("id")? {
         Value::String(s) => s.parse().ok()?,
@@ -292,33 +235,16 @@ fn decode<M>(
     };
     let kind = pending.remove(&id)?.decode;
     if let Some(error) = packet.get("error") {
-        let fence = |key: &str| {
-            error
-                .get("data")
-                .and_then(|d| d.get(key))
-                .and_then(Value::as_u64)
-        };
+        let fence = |key: &str| error.get("data").and_then(|d| d.get(key)).and_then(Value::as_u64);
         if let (Decode::Mutation, Some(revision)) = (kind, fence("revision")) {
             let generation = fence("execution_generation").unwrap_or(0);
-            return Some(Decoded::Reply(
-                id,
-                Reply::Stale {
-                    revision,
-                    generation,
-                },
-            ));
+            return Some(Decoded::Reply(id, Reply::Stale { revision, generation }));
         }
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("Gateway がエラーを返しました");
+        let message = error.get("message").and_then(Value::as_str).unwrap_or("Gateway がエラーを返しました");
         return Some(Decoded::Reply(id, Reply::Failed(message.to_string())));
     }
     let Some(result) = packet.get("result") else {
-        return Some(Decoded::Reply(
-            id,
-            Reply::Failed("Gateway の応答に結果がありません".into()),
-        ));
+        return Some(Decoded::Reply(id, Reply::Failed("Gateway の応答に結果がありません".into())));
     };
     let reply = match kind {
         Decode::Value | Decode::Mutation => Reply::Value(result.clone()),
@@ -351,86 +277,27 @@ mod tests {
         let start = tokio::time::Instant::now();
         let map = calls
             .iter()
-            .map(|&(id, decode, secs)| {
-                (
-                    id,
-                    Pending {
-                        decode,
-                        deadline: start + Duration::from_secs(secs),
-                    },
-                )
-            })
+            .map(|&(id, decode, secs)| (id, Pending { decode, deadline: start + Duration::from_secs(secs) }))
             .collect();
         (map, start)
     }
 
     #[test]
     fn replies_are_matched_to_calls_and_events_are_passed_on() {
-        let (mut pending, _) = pending(&[
-            (1, Decode::Sessions, 20),
-            (2, Decode::Transcript, 20),
-            (3, Decode::Sessions, 20),
-            (4, Decode::Value, 20),
-        ]);
-        assert!(
-            decode(
-                r#"{"method":"event","params":{}}"#,
-                &mut pending,
-                no_markdown
-            )
-            .is_none()
-        );
-        let event = decode(
-            r#"{"method":"event","params":{"type":"message.delta","session_id":"s","seq":3,"payload":{"text":"a"}}}"#,
-            &mut pending,
-            no_markdown,
-        );
-        assert!(
-            matches!(event, Some(Decoded::Notify(e)) if e.kind == "message.delta" && e.seq == Some(3))
-        );
-        assert!(
-            decode(
-                r#"{"method":"approval","id":"x","params":{}}"#,
-                &mut pending,
-                no_markdown
-            )
-            .is_none()
-        );
-        let (id, reply) = reply_of(decode(
-            r#"{"id":"1","result":{"sessions":[{"id":"a"}]}}"#,
-            &mut pending,
-            no_markdown,
-        ))
-        .unwrap();
+        let (mut pending, _) = pending(&[(1, Decode::Sessions, 20), (2, Decode::Transcript, 20), (3, Decode::Sessions, 20), (4, Decode::Value, 20)]);
+        assert!(decode(r#"{"method":"event","params":{}}"#, &mut pending, no_markdown).is_none());
+        let event = decode(r#"{"method":"event","params":{"type":"message.delta","session_id":"s","seq":3,"payload":{"text":"a"}}}"#, &mut pending, no_markdown);
+        assert!(matches!(event, Some(Decoded::Notify(e)) if e.kind == "message.delta" && e.seq == Some(3)));
+        assert!(decode(r#"{"method":"approval","id":"x","params":{}}"#, &mut pending, no_markdown).is_none());
+        let (id, reply) = reply_of(decode(r#"{"id":"1","result":{"sessions":[{"id":"a"}]}}"#, &mut pending, no_markdown)).unwrap();
         assert_eq!(id, 1);
         assert!(matches!(reply, Reply::Sessions(rows) if rows.len() == 1));
-        let (_, reply) = reply_of(decode(
-            r#"{"id":"2","error":{"message":"not_found"}}"#,
-            &mut pending,
-            no_markdown,
-        ))
-        .unwrap();
+        let (_, reply) = reply_of(decode(r#"{"id":"2","error":{"message":"not_found"}}"#, &mut pending, no_markdown)).unwrap();
         assert!(matches!(reply, Reply::Failed(m) if m == "not_found"));
-        assert!(
-            decode(r#"{"id":"2","result":{}}"#, &mut pending, no_markdown).is_none(),
-            "already answered"
-        );
-        let (_, reply) = reply_of(decode(
-            r#"{"id":"3","result":null}"#,
-            &mut pending,
-            no_markdown,
-        ))
-        .unwrap();
-        assert!(
-            matches!(reply, Reply::Failed(_)),
-            "a null list is not an empty one"
-        );
-        let (_, reply) = reply_of(decode(
-            r#"{"id":"4","result":{"status":"queued"}}"#,
-            &mut pending,
-            no_markdown,
-        ))
-        .unwrap();
+        assert!(decode(r#"{"id":"2","result":{}}"#, &mut pending, no_markdown).is_none(), "already answered");
+        let (_, reply) = reply_of(decode(r#"{"id":"3","result":null}"#, &mut pending, no_markdown)).unwrap();
+        assert!(matches!(reply, Reply::Failed(_)), "a null list is not an empty one");
+        let (_, reply) = reply_of(decode(r#"{"id":"4","result":{"status":"queued"}}"#, &mut pending, no_markdown)).unwrap();
         assert!(matches!(reply, Reply::Value(v) if v["status"] == "queued"));
     }
 
@@ -439,17 +306,10 @@ mod tests {
         let refusal = r#"{"id":"1","error":{"message":"revision_conflict","data":{"revision":4,"execution_generation":2}}}"#;
         let (mut waiting, _) = pending(&[(1, Decode::Mutation, 20)]);
         let (_, reply) = reply_of(decode(refusal, &mut waiting, no_markdown)).unwrap();
-        assert!(matches!(
-            reply,
-            Reply::Stale {
-                revision: 4,
-                generation: 2
-            }
-        ));
+        assert!(matches!(reply, Reply::Stale { revision: 4, generation: 2 }));
         // Refused for another reason, or asked by another kind of call, it is a failure.
         let (mut waiting, _) = pending(&[(1, Decode::Mutation, 20)]);
-        let busy =
-            r#"{"id":"1","error":{"message":"session_busy","data":{"reason":"session_busy"}}}"#;
+        let busy = r#"{"id":"1","error":{"message":"session_busy","data":{"reason":"session_busy"}}}"#;
         let (_, reply) = reply_of(decode(busy, &mut waiting, no_markdown)).unwrap();
         assert!(matches!(reply, Reply::Failed(m) if m == "session_busy"));
         let (mut waiting, _) = pending(&[(1, Decode::Value, 20)]);
@@ -460,11 +320,7 @@ mod tests {
     #[tokio::test]
     async fn a_socket_that_stops_answering_is_given_up() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = Endpoint::parse(&format!(
-            "http://127.0.0.1:{}",
-            listener.local_addr().unwrap().port()
-        ))
-        .unwrap();
+        let endpoint = Endpoint::parse(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
         let server = tokio::spawn(async move {
             let (conn, _) = listener.accept().await.unwrap();
             let _socket = tokio_tungstenite::accept_async(conn).await.unwrap();
@@ -478,43 +334,19 @@ mod tests {
         });
         let mut out = std::pin::pin!(out);
         let auth = Some(Auth::Token("t".into()));
-        let served = serve_pinging(
-            &endpoint,
-            auth,
-            &mut out,
-            no_markdown,
-            Duration::from_millis(20),
-        );
-        tokio::time::timeout(Duration::from_secs(5), served)
-            .await
-            .expect("given up");
+        let served = serve_pinging(&endpoint, auth, &mut out, no_markdown, Duration::from_millis(20));
+        tokio::time::timeout(Duration::from_secs(5), served).await.expect("given up");
         assert!(matches!(heard.recv().await, Some(Event::Connected { .. })));
-        assert!(
-            matches!(heard.recv().await, Some(Event::Disconnected { sign_in: false, reason }) if reason.contains("応答"))
-        );
+        assert!(matches!(heard.recv().await, Some(Event::Disconnected { sign_in: false, reason }) if reason.contains("応答")));
         server.abort();
     }
 
     #[test]
     fn unanswered_calls_expire_and_their_late_replies_are_dropped() {
-        let (mut pending, start) = pending(&[
-            (1, Decode::Transcript, 5),
-            (2, Decode::Transcript, 20),
-            (3, Decode::Sessions, 5),
-        ]);
+        let (mut pending, start) = pending(&[(1, Decode::Transcript, 5), (2, Decode::Transcript, 20), (3, Decode::Sessions, 5)]);
         assert!(expire(&mut pending, start + Duration::from_secs(4)).is_empty());
-        assert_eq!(
-            expire(&mut pending, start + Duration::from_secs(5)),
-            vec![1, 3]
-        );
+        assert_eq!(expire(&mut pending, start + Duration::from_secs(5)), vec![1, 3]);
         assert_eq!(pending.len(), 1);
-        assert!(
-            decode(
-                r#"{"id":"1","result":{"session_id":"s","rows":[]}}"#,
-                &mut pending,
-                no_markdown
-            )
-            .is_none()
-        );
+        assert!(decode(r#"{"id":"1","result":{"session_id":"s","rows":[]}}"#, &mut pending, no_markdown).is_none());
     }
 }

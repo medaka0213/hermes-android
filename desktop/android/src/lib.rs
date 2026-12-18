@@ -14,8 +14,8 @@ use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -34,12 +34,8 @@ const SYSTEM_FONTS: &str = "/system/fonts";
 /// Japanese first: the CJK collection also covers Latin, so it is the default face. The symbols
 /// font has the triangles of the tool toggles (▸ ▾), which the CJK one lacks. Mapped, not read
 /// into memory (fontdb's `memmap`).
-const FONTS: [&str; 4] = [
-    "NotoSansCJK-Regular.ttc",
-    "DroidSansMono.ttf",
-    "NotoSansSymbols-Regular-Subsetted.ttf",
-    "NotoColorEmoji.ttf",
-];
+const FONTS: [&str; 4] =
+    ["NotoSansCJK-Regular.ttc", "DroidSansMono.ttf", "NotoSansSymbols-Regular-Subsetted.ttf", "NotoColorEmoji.ttf"];
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 
@@ -51,11 +47,7 @@ fn android_main(app: AndroidApp) {
             .with_max_level(log::LevelFilter::Info)
             .with_tag("hermes")
             // iced and winit describe every window and surface at info.
-            .with_filter(
-                android_logger::FilterBuilder::new()
-                    .parse("warn,hermes_android=info")
-                    .build(),
-            ),
+            .with_filter(android_logger::FilterBuilder::new().parse("warn,hermes_android=info").build()),
     );
     std::panic::set_hook(Box::new(|info| log::error!("{info}")));
     let output = forward_output();
@@ -83,13 +75,7 @@ fn android_main(app: AndroidApp) {
 fn options(files: Option<&Path>) -> Options {
     let mut opts = files
         .and_then(|dir| std::fs::read_to_string(dir.join("args")).ok())
-        .map(|text| {
-            text.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
+        .map(|text| text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>())
         .and_then(|args| match cli::parse(args) {
             Ok(Cli::Run(opts)) => Some(*opts),
             Ok(Cli::Help) => None,
@@ -120,9 +106,7 @@ fn options(files: Option<&Path>) -> Options {
     opts.reading = Some(reading_changes);
     opts.open = Some(open_link);
     if let Some(dir) = files {
-        opts.vault = Some(Arc::new(KeystoreVault {
-            path: dir.join("login"),
-        }));
+        opts.vault = Some(Arc::new(KeystoreVault { path: dir.join("login") }));
     }
     opts.notices = Some(Arc::new(AndroidNotices));
     opts.shares = Some(shares);
@@ -132,10 +116,7 @@ fn options(files: Option<&Path>) -> Options {
     opts
 }
 
-type Opened = (
-    mpsc::UnboundedSender<String>,
-    Mutex<Option<mpsc::UnboundedReceiver<String>>>,
-);
+type Opened = (mpsc::UnboundedSender<String>, Mutex<Option<mpsc::UnboundedReceiver<String>>>);
 
 /// Tapped notifications, on their way from the activity's thread to the app's.
 fn opened() -> &'static Opened {
@@ -160,10 +141,7 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onOpen<'
     .resolve::<jni::errors::LogErrorAndDefault>();
 }
 
-type Reading = (
-    mpsc::UnboundedSender<bool>,
-    Mutex<Option<mpsc::UnboundedReceiver<bool>>>,
-);
+type Reading = (mpsc::UnboundedSender<bool>, Mutex<Option<mpsc::UnboundedReceiver<bool>>>);
 
 /// Whether a screen reader is on, as the activity says it.
 fn reading() -> &'static Reading {
@@ -195,10 +173,7 @@ fn picked_images() -> BoxStream<'static, hermes_desktop::ui::Picked> {
     taken_picked()
 }
 
-type PickedCh = (
-    mpsc::UnboundedSender<hermes_desktop::ui::Picked>,
-    Mutex<Option<mpsc::UnboundedReceiver<hermes_desktop::ui::Picked>>>,
-);
+type PickedCh = (mpsc::UnboundedSender<hermes_desktop::ui::Picked>, Mutex<Option<mpsc::UnboundedReceiver<hermes_desktop::ui::Picked>>>);
 
 fn picked_channel() -> &'static PickedCh {
     static PICKED: OnceLock<PickedCh> = OnceLock::new();
@@ -209,12 +184,7 @@ fn picked_channel() -> &'static PickedCh {
 }
 
 fn taken_picked() -> BoxStream<'static, hermes_desktop::ui::Picked> {
-    match picked_channel()
-        .1
-        .lock()
-        .ok()
-        .and_then(|mut taken| taken.take())
-    {
+    match picked_channel().1.lock().ok().and_then(|mut taken| taken.take()) {
         Some(receiver) => Box::pin(receiver),
         None => Box::pin(iced::futures::stream::pending()),
     }
@@ -229,9 +199,7 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onImageP
     data: JByteArray<'caller>,
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
-        let name = name
-            .try_to_string(env)
-            .unwrap_or_else(|_| "photo.jpg".into());
+        let name = name.try_to_string(env).unwrap_or_else(|_| "photo.jpg".into());
         // `as_ref` is implemented for both the array and `JObject`; the null check wants the object.
         let picked = if AsRef::<JObject>::as_ref(&data).as_raw().is_null() {
             hermes_desktop::ui::Picked::Failed
@@ -249,12 +217,7 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onImageP
 
 fn pick_image() {
     with_activity(|env, activity| {
-        env.call_method(
-            activity,
-            jni::jni_str!("pickImage"),
-            jni::jni_sig!("()V"),
-            &[],
-        )?;
+        env.call_method(activity, jni::jni_str!("pickImage"), jni::jni_sig!("()V"), &[])?;
         Ok(())
     });
 }
@@ -265,12 +228,7 @@ fn show_image(bytes: Vec<u8>, name: String) {
         let bytes = env.byte_array_from_slice(&bytes)?;
         let name = env.new_string(&name)?;
         let arguments = [jni::JValue::Object(&bytes), jni::JValue::Object(&name)];
-        env.call_method(
-            activity,
-            jni::jni_str!("showImage"),
-            jni::jni_sig!("([BLjava/lang/String;)V"),
-            &arguments,
-        )?;
+        env.call_method(activity, jni::jni_str!("showImage"), jni::jni_sig!("([BLjava/lang/String;)V"), &arguments)?;
         Ok(())
     });
 }
@@ -278,11 +236,7 @@ fn show_image(bytes: Vec<u8>, name: String) {
 /// What is on screen, for `HermesActivity.describe`: the labels in one string, and for each its
 /// bounds and what it is: the sum of pressed (1), typed in (2), chosen (4) and dead (8).
 fn describe(nodes: &[Node]) {
-    let labels = nodes
-        .iter()
-        .map(|n| n.label.replace('\u{1f}', " "))
-        .collect::<Vec<_>>()
-        .join("\u{1f}");
+    let labels = nodes.iter().map(|n| n.label.replace('\u{1f}', " ")).collect::<Vec<_>>().join("\u{1f}");
     let places: Vec<f32> = nodes
         .iter()
         .flat_map(|n| {
@@ -290,13 +244,7 @@ fn describe(nodes: &[Node]) {
                 .iter()
                 .enumerate()
                 .fold(0u8, |sum, (bit, on)| sum | (u8::from(*on) << bit));
-            [
-                n.bounds[0],
-                n.bounds[1],
-                n.bounds[2],
-                n.bounds[3],
-                f32::from(kind),
-            ]
+            [n.bounds[0], n.bounds[1], n.bounds[2], n.bounds[3], f32::from(kind)]
         })
         .collect();
     with_activity(|env, activity| {
@@ -304,12 +252,7 @@ fn describe(nodes: &[Node]) {
         let array = env.new_float_array(places.len())?;
         array.set_region(env, 0, &places)?;
         let arguments = [jni::JValue::Object(&labels), jni::JValue::Object(&array)];
-        env.call_method(
-            activity,
-            jni::jni_str!("describe"),
-            jni::jni_sig!("(Ljava/lang/String;[F)V"),
-            &arguments,
-        )?;
+        env.call_method(activity, jni::jni_str!("describe"), jni::jni_sig!("(Ljava/lang/String;[F)V"), &arguments)?;
         Ok(())
     });
 }
@@ -352,12 +295,7 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onShare<
 /// Calls a method of the activity that takes a boolean.
 fn call_flag(method: &'static jni::strings::JNIStr, flag: bool) {
     with_activity(|env, activity| {
-        env.call_method(
-            activity,
-            method,
-            jni::jni_sig!("(Z)V"),
-            &[jni::JValue::Bool(flag)],
-        )?;
+        env.call_method(activity, method, jni::jni_sig!("(Z)V"), &[jni::JValue::Bool(flag)])?;
         Ok(())
     });
 }
@@ -376,15 +314,7 @@ struct AndroidNotices;
 
 impl Notices for AndroidNotices {
     fn reception(&self) -> Reception {
-        let state = with_activity(|env, activity| {
-            env.call_method(
-                activity,
-                jni::jni_str!("reception"),
-                jni::jni_sig!("()I"),
-                &[],
-            )?
-            .i()
-        });
+        let state = with_activity(|env, activity| env.call_method(activity, jni::jni_str!("reception"), jni::jni_sig!("()I"), &[])?.i());
         match state {
             Some(1) => Reception::On,
             Some(2) => Reception::Blocked,
@@ -397,16 +327,7 @@ impl Notices for AndroidNotices {
     }
 
     fn preview(&self) -> bool {
-        with_activity(|env, activity| {
-            env.call_method(
-                activity,
-                jni::jni_str!("preview"),
-                jni::jni_sig!("()Z"),
-                &[],
-            )?
-            .z()
-        })
-        .unwrap_or(true)
+        with_activity(|env, activity| env.call_method(activity, jni::jni_str!("preview"), jni::jni_sig!("()Z"), &[])?.z()).unwrap_or(true)
     }
 
     fn set_preview(&self, preview: bool) {
@@ -433,12 +354,7 @@ impl Notices for AndroidNotices {
         with_activity(|env, activity| {
             let session = env.new_string(session.unwrap_or_default())?;
             let signature = jni::jni_sig!("(Ljava/lang/String;)V");
-            env.call_method(
-                activity,
-                jni::jni_str!("viewing"),
-                signature,
-                &[jni::JValue::Object(&session)],
-            )?;
+            env.call_method(activity, jni::jni_str!("viewing"), signature, &[jni::JValue::Object(&session)])?;
             Ok(())
         });
     }
@@ -450,8 +366,7 @@ impl Notices for AndroidNotices {
 
 /// Whether the system is in dark mode now.
 fn night() -> bool {
-    APP.get()
-        .is_some_and(|app| app.config().ui_mode_night() == UiModeNight::Yes)
+    APP.get().is_some_and(|app| app.config().ui_mode_night() == UiModeNight::Yes)
 }
 
 /// Draws the system bars' icons to be read on a dark or a light background, through
@@ -483,25 +398,14 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onInsets
 /// What the status bar, the navigation bar, the cutout and the keyboard cover, in logical
 /// pixels. GameActivity gives the app the whole window and draws nothing there itself.
 fn insets() -> Insets {
-    let Some(app) = APP.get() else {
-        return Insets::default();
-    };
+    let Some(app) = APP.get() else { return Insets::default() };
     let scale = app.config().density().map_or(1.0, |dpi| dpi as f32 / 160.0);
-    let [left, top, right, bottom] = COVERED
-        .each_ref()
-        .map(|px| px.load(Ordering::Relaxed).max(0) as f32 / scale);
-    Insets {
-        top,
-        right,
-        bottom,
-        left,
-    }
+    let [left, top, right, bottom] = COVERED.each_ref().map(|px| px.load(Ordering::Relaxed).max(0) as f32 / scale);
+    Insets { top, right, bottom, left }
 }
 
 /// Runs `call` with the activity, on the current thread attached to the Java VM.
-fn with_activity<T>(
-    call: impl FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<T>,
-) -> Option<T> {
+fn with_activity<T>(call: impl FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<T>) -> Option<T> {
     let app = APP.get()?;
     // SAFETY: the VM pointer is the process's own, valid for as long as it runs.
     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
@@ -525,12 +429,7 @@ fn with_activity<T>(
 fn copy(text: String) {
     with_activity(|env, activity| {
         let text = env.new_string(&text)?;
-        env.call_method(
-            activity,
-            jni::jni_str!("copyText"),
-            jni::jni_sig!("(Ljava/lang/String;)V"),
-            &[jni::JValue::Object(&text)],
-        )?;
+        env.call_method(activity, jni::jni_str!("copyText"), jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::Object(&text)])?;
         Ok(())
     });
 }
@@ -538,20 +437,11 @@ fn copy(text: String) {
 /// What is on the clipboard, through `HermesActivity.clipboardText`.
 fn paste() -> Option<String> {
     with_activity(|env, activity| {
-        let text = env
-            .call_method(
-                activity,
-                jni::jni_str!("clipboardText"),
-                jni::jni_sig!("()Ljava/lang/String;"),
-                &[],
-            )?
-            .l()?;
+        let text = env.call_method(activity, jni::jni_str!("clipboardText"), jni::jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
         if text.is_null() {
             return Ok(None);
         }
-        env.cast_local::<JString>(text)?
-            .try_to_string(env)
-            .map(Some)
+        env.cast_local::<JString>(text)?.try_to_string(env).map(Some)
     })
     .flatten()
 }
@@ -560,12 +450,7 @@ fn paste() -> Option<String> {
 fn select(text: String) {
     with_activity(|env, activity| {
         let text = env.new_string(&text)?;
-        env.call_method(
-            activity,
-            jni::jni_str!("selectText"),
-            jni::jni_sig!("(Ljava/lang/String;)V"),
-            &[jni::JValue::Object(&text)],
-        )?;
+        env.call_method(activity, jni::jni_str!("selectText"), jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::Object(&text)])?;
         Ok(())
     });
 }
@@ -574,12 +459,7 @@ fn select(text: String) {
 fn open_link(url: String) {
     with_activity(|env, activity| {
         let url = env.new_string(&url)?;
-        env.call_method(
-            activity,
-            jni::jni_str!("openLink"),
-            jni::jni_sig!("(Ljava/lang/String;)V"),
-            &[jni::JValue::Object(&url)],
-        )?;
+        env.call_method(activity, jni::jni_str!("openLink"), jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::Object(&url)])?;
         Ok(())
     });
 }
@@ -589,12 +469,7 @@ fn keystore(method: &'static jni::strings::JNIStr, data: &[u8]) -> Option<Vec<u8
     with_activity(|env, activity| {
         let data = env.byte_array_from_slice(data)?;
         let result = env
-            .call_method(
-                activity,
-                method,
-                jni::jni_sig!("([B)[B"),
-                &[jni::JValue::Object(&data)],
-            )?
+            .call_method(activity, method, jni::jni_sig!("([B)[B"), &[jni::JValue::Object(&data)])?
             .l()?;
         if result.is_null() {
             return Ok(None);
@@ -617,8 +492,7 @@ impl Vault for KeystoreVault {
     }
 
     fn store(&self, data: &[u8]) -> Result<(), String> {
-        let sealed = keystore(jni::jni_str!("seal"), data)
-            .ok_or("サインインの状態を暗号化できませんでした")?;
+        let sealed = keystore(jni::jni_str!("seal"), data).ok_or("サインインの状態を暗号化できませんでした")?;
         let part = self.path.with_extension("part");
         std::fs::write(&part, sealed)
             .and_then(|()| std::fs::rename(&part, &self.path))
@@ -632,9 +506,7 @@ impl Vault for KeystoreVault {
 
 /// fontdb finds no system fonts on Android, so the ones the UI needs are added by path.
 fn load_fonts() {
-    let Ok(mut system) = iced::advanced::graphics::text::font_system().write() else {
-        return;
-    };
+    let Ok(mut system) = iced::advanced::graphics::text::font_system().write() else { return };
     let db = system.raw().db_mut();
     for name in FONTS {
         if let Err(error) = db.load_font_file(Path::new(SYSTEM_FONTS).join(name)) {
@@ -655,13 +527,11 @@ fn forward_output() -> Option<JoinHandle<()>> {
     }
     // SAFETY: the read end was just made and nothing else owns it.
     let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-    let thread = std::thread::Builder::new()
-        .name("stdout".into())
-        .spawn(move || {
-            for line in BufReader::new(reader).lines().map_while(Result::ok) {
-                log::info!("{line}");
-            }
-        });
+    let thread = std::thread::Builder::new().name("stdout".into()).spawn(move || {
+        for line in BufReader::new(reader).lines().map_while(Result::ok) {
+            log::info!("{line}");
+        }
+    });
     // Only with a reader are stdout and stderr pointed at the pipe; without one (the read end
     // went with the thread that was not made) they stay as they were.
     // SAFETY: the write end is this process's own; 1 and 2 are open descriptors of it.

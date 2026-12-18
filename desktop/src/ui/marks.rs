@@ -45,39 +45,19 @@ pub(super) struct Marks {
 
 impl Marks {
     pub fn load(path: Option<PathBuf>) -> Self {
-        let kept = path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|data| serde_json::from_slice::<Value>(&data).ok());
-        let scopes = kept
-            .as_ref()
-            .filter(|v| v["v"] == 1)
-            .and_then(|v| v["scopes"].as_object());
+        let kept = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+        let scopes = kept.as_ref().filter(|v| v["v"] == 1).and_then(|v| v["scopes"].as_object());
         let all = scopes
             .into_iter()
             .flatten()
             .map(|(scope, marks)| {
-                let marks = marks
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(id, m)| {
-                        Some((
-                            id.clone(),
-                            Mark {
-                                read: m.get(0)?.as_u64()?,
-                                failed: m.get(1)?.as_u64()?,
-                            },
-                        ))
-                    });
+                let marks = marks.as_object().into_iter().flatten().filter_map(|(id, m)| {
+                    Some((id.clone(), Mark { read: m.get(0)?.as_u64()?, failed: m.get(1)?.as_u64()? }))
+                });
                 (scope.clone(), marks.collect())
             })
             .collect();
-        Self {
-            path,
-            all,
-            ..Self::default()
-        }
+        Self { path, all, ..Self::default() }
     }
 
     /// Writes what changed. Lost, it only means a few conversations show as read or unread again.
@@ -90,10 +70,7 @@ impl Marks {
             .all
             .iter()
             .map(|(scope, marks)| {
-                let marks: Map<String, Value> = marks
-                    .iter()
-                    .map(|(id, m)| (id.clone(), json!([m.read, m.failed])))
-                    .collect();
+                let marks: Map<String, Value> = marks.iter().map(|(id, m)| (id.clone(), json!([m.read, m.failed]))).collect();
                 (scope.clone(), Value::Object(marks))
             })
             .collect();
@@ -119,23 +96,14 @@ impl Marks {
         let first = !self.all.contains_key(&self.scope);
         let marks = self.all.entry(self.scope.clone()).or_default();
         for row in rows {
-            let just_left = self
-                .left
-                .get(&row.id)
-                .is_some_and(|&first| request >= first);
+            let just_left = self.left.get(&row.id).is_some_and(|&first| request >= first);
             let seen = self.viewing.as_deref() == Some(&row.id) || (just_left && !row.running);
             let known = marks.get(&row.id).copied();
             let mark = match known {
-                Some(_) | None if seen => Mark {
-                    read: row.messages,
-                    failed: 0,
-                },
+                Some(_) | None if seen => Mark { read: row.messages, failed: 0 },
                 Some(known) => known,
                 // One that runs has nothing to read yet; its reply is news when it is done.
-                None if first && !row.running => Mark {
-                    read: row.messages,
-                    failed: 0,
-                },
+                None if first && !row.running => Mark { read: row.messages, failed: 0 },
                 None => Mark::default(),
             };
             if known != Some(mark) {
@@ -155,13 +123,7 @@ impl Marks {
     /// The conversation on screen is now `now`; `running` says whether a turn runs in one, and
     /// `next` numbers the list read sent from here on. `true` when the list is to be read, for
     /// what one just left held.
-    pub fn viewing(
-        &mut self,
-        now: Option<&str>,
-        rows: &[SessionRow],
-        running: impl Fn(&str) -> bool,
-        next: u64,
-    ) -> bool {
+    pub fn viewing(&mut self, now: Option<&str>, rows: &[SessionRow], running: impl Fn(&str) -> bool, next: u64) -> bool {
         if self.viewing.as_deref() == now {
             return false;
         }
@@ -175,10 +137,7 @@ impl Marks {
         self.left.remove(now);
         let row = rows.iter().find(|r| r.id == now);
         if let (Some(row), Some(marks)) = (row, self.all.get_mut(&self.scope)) {
-            let read = Mark {
-                read: row.messages,
-                failed: 0,
-            };
+            let read = Mark { read: row.messages, failed: 0 };
             self.dirty |= marks.insert(row.id.clone(), read) != Some(read);
         }
         left
@@ -215,10 +174,7 @@ impl Marks {
     pub fn to_check(&mut self, rows: &[SessionRow], limit: usize) -> Vec<(String, u64)> {
         let unchecked: Vec<(String, u64)> = rows
             .iter()
-            .filter(|row| {
-                self.badge(row) == Some(Badge::Unread)
-                    && self.checked.get(&row.id) != Some(&row.messages)
-            })
+            .filter(|row| self.badge(row) == Some(Badge::Unread) && self.checked.get(&row.id) != Some(&row.messages))
             .take(limit)
             .map(|row| (row.id.clone(), row.messages))
             .collect();
@@ -228,11 +184,7 @@ impl Marks {
 
     /// The turn that brought `session` to `messages` failed.
     pub fn failed(&mut self, session: &str, messages: u64) {
-        if let Some(mark) = self
-            .all
-            .get_mut(&self.scope)
-            .and_then(|marks| marks.get_mut(session))
-        {
+        if let Some(mark) = self.all.get_mut(&self.scope).and_then(|marks| marks.get_mut(session)) {
             mark.failed = messages;
             self.dirty = true;
         }
@@ -244,12 +196,7 @@ mod tests {
     use super::*;
 
     fn row(id: &str, messages: u64, running: bool) -> SessionRow {
-        SessionRow {
-            id: id.into(),
-            messages,
-            running,
-            ..SessionRow::default()
-        }
+        SessionRow { id: id.into(), messages, running, ..SessionRow::default() }
     }
 
     #[test]
@@ -259,29 +206,14 @@ mod tests {
         let mut marks = Marks::load(Some(path.clone()));
         marks.scope("server#me".into());
         marks.listed(&[row("a", 2, false), row("b", 4, false)], 1);
-        assert_eq!(
-            marks.badge(&row("a", 2, false)),
-            None,
-            "the first list holds no news"
-        );
+        assert_eq!(marks.badge(&row("a", 2, false)), None, "the first list holds no news");
         // One made elsewhere, and a reply in another.
-        let rows = [
-            row("a", 4, false),
-            row("b", 4, false),
-            row("c", 2, false),
-            row("d", 1, true),
-        ];
+        let rows = [row("a", 4, false), row("b", 4, false), row("c", 2, false), row("d", 1, true)];
         marks.listed(&rows, 2);
         let badges: Vec<_> = rows.iter().map(|r| marks.badge(r)).collect();
-        assert_eq!(
-            badges,
-            [Some(Badge::Unread), None, Some(Badge::Unread), None]
-        );
+        assert_eq!(badges, [Some(Badge::Unread), None, Some(Badge::Unread), None]);
         // A failed turn says so.
-        assert_eq!(
-            marks.to_check(&rows, 8),
-            [("a".to_string(), 4), ("c".to_string(), 2)]
-        );
+        assert_eq!(marks.to_check(&rows, 8), [("a".to_string(), 4), ("c".to_string(), 2)]);
         assert!(marks.to_check(&rows, 8).is_empty(), "looked into once");
         marks.failed("a", 4);
         assert_eq!(marks.badge(&rows[0]), Some(Badge::Failed));
@@ -289,10 +221,7 @@ mod tests {
         let idle = |_: &str| false;
         marks.viewing(Some("a"), &rows, idle, 3);
         assert_eq!(marks.badge(&rows[0]), None);
-        assert!(
-            marks.viewing(None, &rows, idle, 3),
-            "the list is read for what it held"
-        );
+        assert!(marks.viewing(None, &rows, idle, 3), "the list is read for what it held");
         marks.listed(&[row("a", 6, false)], 3);
         assert_eq!(marks.badge(&row("a", 6, false)), None);
         // Left while its turn ran: that reply is still to be read.

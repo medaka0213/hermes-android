@@ -33,12 +33,7 @@ impl App {
             ClipMsg::Offer => self.clip.offering = self.opts.paste.is_some(),
             ClipMsg::Paste => {
                 self.clip.offering = false;
-                if let Some(held) = self
-                    .opts
-                    .paste
-                    .and_then(|paste| paste())
-                    .filter(|t| !t.is_empty())
-                {
+                if let Some(held) = self.opts.paste.and_then(|paste| paste()).filter(|t| !t.is_empty()) {
                     let paste = text_editor::Edit::Paste(Arc::new(held));
                     self.chat.composer.perform(text_editor::Action::Edit(paste));
                     self.complete();
@@ -78,25 +73,15 @@ impl App {
     pub(super) fn clip_view(&self) -> Option<Element<'_, Msg>> {
         let mut parts = Column::new().spacing(6);
         let mut any = false;
-        let small = |label: &'static str, msg: ClipMsg| {
-            self.action(text(label).size(12), Msg::Clip(msg), [3, 8])
-        };
+        let small = |label: &'static str, msg: ClipMsg| self.action(text(label).size(12), Msg::Clip(msg), [3, 8]);
         if let Some(shown) = &self.clip.selecting {
-            let head = row![
-                text("選んでコピーできます").size(13).width(Fill),
-                small("閉じる", ClipMsg::Close)
-            ];
+            let head = row![text("選んでコピーできます").size(13).width(Fill), small("閉じる", ClipMsg::Close)];
             let body = text_editor::TextEditor::new(shown)
                 .size(14)
                 .height(Length::Fixed(SELECT_HEIGHT))
                 .on_action(|action| Msg::Clip(ClipMsg::Selection(action)));
             let held = column![head.align_y(iced::Alignment::Center), body].spacing(6);
-            parts = parts.push(
-                container(held)
-                    .padding(8)
-                    .width(Fill)
-                    .style(container::bordered_box),
-            );
+            parts = parts.push(container(held).padding(8).width(Fill).style(container::bordered_box));
             any = true;
         }
         if self.clip.offering {

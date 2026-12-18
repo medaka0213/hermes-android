@@ -84,9 +84,7 @@ impl App {
     }
 
     pub(super) fn notice_update(&mut self, msg: NoticeMsg) {
-        let Some(notices) = self.opts.notices.clone() else {
-            return;
-        };
+        let Some(notices) = self.opts.notices.clone() else { return };
         match msg {
             NoticeMsg::Reception(on) => notices.set_reception(on),
             NoticeMsg::Preview(preview) => notices.set_preview(preview),
@@ -98,9 +96,7 @@ impl App {
 
     /// Tells the platform which conversation is on screen, when that changes.
     pub(super) fn report_viewing(&mut self) {
-        let Some(notices) = &self.opts.notices else {
-            return;
-        };
+        let Some(notices) = &self.opts.notices else { return };
         let viewing = self.on_screen().map(str::to_string);
         if viewing != self.viewing {
             self.viewing = viewing;
@@ -124,39 +120,20 @@ impl App {
         self.opts.notices.as_ref()?;
         let (status, style): (&str, fn(&Theme) -> text::Style) = match self.notices.reception {
             Reception::Off => ("受信していません。", text::secondary),
-            Reception::On => (
-                "受信中です。アプリを閉じていても、返信が届いたときと、質問や承認を待つときに知らせます。",
-                text::success,
-            ),
-            Reception::Blocked => (
-                "通知が許可されていません。「通知の設定を開く」で許可してください。",
-                text::danger,
-            ),
+            Reception::On => ("受信中です。アプリを閉じていても、返信が届いたときと、質問や承認を待つときに知らせます。", text::success),
+            Reception::Blocked => ("通知が許可されていません。「通知の設定を開く」で許可してください。", text::danger),
         };
         let msg = |msg: NoticeMsg| Some(Msg::Notify(msg));
         let on = self.notices.reception != Reception::Off;
-        let toggle = if on {
-            "受信を停止"
-        } else {
-            "受信を始める"
-        };
-        let preview = if self.notices.preview {
-            "名前と本文を表示: オン"
-        } else {
-            "名前と本文を表示: オフ"
-        };
-        let test =
-            (self.notices.reception == Reception::On).then_some(Msg::Notify(NoticeMsg::Test));
+        let toggle = if on { "受信を停止" } else { "受信を始める" };
+        let preview = if self.notices.preview { "名前と本文を表示: オン" } else { "名前と本文を表示: オフ" };
+        let test = (self.notices.reception == Reception::On).then_some(Msg::Notify(NoticeMsg::Test));
         let note = "ロック画面には通知の種類だけを表示します。端末の省電力の設定によっては、届くのが遅れることがあります。";
         let section = column![
             text("通知").size(15),
             text(status).size(13).style(style),
             self.command(toggle, msg(NoticeMsg::Reception(!on)), !on),
-            self.command(
-                preview,
-                msg(NoticeMsg::Preview(!self.notices.preview)),
-                false
-            ),
+            self.command(preview, msg(NoticeMsg::Preview(!self.notices.preview)), false),
             self.command("テスト通知を送る", test, false),
             self.command("通知の設定を開く", msg(NoticeMsg::Settings), false),
             text(note).size(12).style(text::secondary),
@@ -223,26 +200,16 @@ mod tests {
     /// A phone held upright, signed in with a password.
     fn phone() -> (App, Arc<Fake>) {
         let fake = Arc::new(Fake::default());
-        let options = Options {
-            notices: Some(fake.clone()),
-            touch: true,
-            ..Options::default()
-        };
+        let options = Options { notices: Some(fake.clone()), touch: true, ..Options::default() };
         let (mut app, _) = App::new(options, Instant::now());
         app.width = 400.0;
-        app.account = Some((
-            Endpoint::parse("https://hermes.example.com").unwrap(),
-            "u".into(),
-        ));
+        app.account = Some((Endpoint::parse("https://hermes.example.com").unwrap(), "u".into()));
         (app, fake)
     }
 
     fn connect(app: &mut App) {
         let (handle, _sent) = Handle::detached();
-        let _ = app.on_gateway(Event::Connected {
-            handle,
-            cookies: None,
-        });
+        let _ = app.on_gateway(Event::Connected { handle, cookies: None });
     }
 
     #[test]
@@ -255,10 +222,7 @@ mod tests {
         assert!(fake.take().contains(&"signed in".to_string()));
         // Connected, it opens at once.
         let _ = app.update(Msg::OpenConversation("t".into()));
-        assert_eq!(
-            (app.selected.as_deref(), app.pane),
-            (Some("t"), Pane::Thread)
-        );
+        assert_eq!((app.selected.as_deref(), app.pane), (Some("t"), Pane::Thread));
     }
 
     #[test]
@@ -266,24 +230,15 @@ mod tests {
         let (mut app, _) = phone();
         connect(&mut app);
         let _ = app.update(Msg::OpenConversation("s".into()));
-        let _ = app.on_gateway(Event::Disconnected {
-            reason: "r".into(),
-            sign_in: false,
-        });
+        let _ = app.on_gateway(Event::Disconnected { reason: "r".into(), sign_in: false });
         let _ = app.update(Msg::OpenConversation("s".into()));
         let (handle, mut sent) = Handle::detached();
-        let _ = app.on_gateway(Event::Connected {
-            handle,
-            cookies: None,
-        });
+        let _ = app.on_gateway(Event::Connected { handle, cookies: None });
         let mut methods = Vec::new();
         while let Ok(command) = sent.try_recv() {
             methods.push(command.call().1);
         }
-        assert!(
-            methods.contains(&"session.resume") && methods.contains(&"session.transcript"),
-            "{methods:?}"
-        );
+        assert!(methods.contains(&"session.resume") && methods.contains(&"session.transcript"), "{methods:?}");
     }
 
     #[test]
@@ -300,11 +255,7 @@ mod tests {
         let _ = app.update(Msg::Focused(false));
         let _ = app.update(Msg::Focused(true));
         let _ = app.update(Msg::Focused(true));
-        let said: Vec<_> = fake
-            .take()
-            .into_iter()
-            .filter(|s| s.starts_with("viewing"))
-            .collect();
+        let said: Vec<_> = fake.take().into_iter().filter(|s| s.starts_with("viewing")).collect();
         assert_eq!(said, vec!["viewing s", "viewing -", "viewing s"]);
     }
 
@@ -320,10 +271,6 @@ mod tests {
         assert!(!app.settings.shown);
         let _ = app.update(Msg::SignOut);
         let said = fake.take();
-        assert!(
-            said.contains(&"reception false".to_string())
-                && said.contains(&"signed out".to_string()),
-            "{said:?}"
-        );
+        assert!(said.contains(&"reception false".to_string()) && said.contains(&"signed out".to_string()), "{said:?}");
     }
 }

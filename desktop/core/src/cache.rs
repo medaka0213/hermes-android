@@ -45,13 +45,7 @@ pub struct HistoryCache {
 
 impl HistoryCache {
     pub fn new(budget: usize, max_threads: usize) -> Self {
-        Self {
-            threads: HashMap::new(),
-            order: VecDeque::new(),
-            bytes: 0,
-            budget,
-            max_threads,
-        }
+        Self { threads: HashMap::new(), order: VecDeque::new(), bytes: 0, budget, max_threads }
     }
 
     pub fn take(&mut self, session_id: &str) -> Option<Thread> {
@@ -74,9 +68,7 @@ impl HistoryCache {
         self.order.push_back(thread.session_id.clone());
         self.threads.insert(thread.session_id.clone(), thread);
         while self.bytes > self.budget || self.threads.len() > self.max_threads {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
+            let Some(oldest) = self.order.pop_front() else { break };
             if let Some(gone) = self.threads.remove(&oldest) {
                 self.bytes -= gone.bytes();
             }
@@ -112,20 +104,12 @@ pub struct MarkdownCache<T> {
 
 impl<T> MarkdownCache<T> {
     pub fn new(budget: usize, max_items: usize) -> Self {
-        Self {
-            items: HashMap::new(),
-            bytes: 0,
-            budget,
-            max_items,
-            clock: 0,
-        }
+        Self { items: HashMap::new(), bytes: 0, budget, max_items, clock: 0 }
     }
 
     pub fn get(&self, session: &str, key: i64) -> Option<&T> {
         // A borrowed lookup without building an owned key would need a custom map; the String is short.
-        self.items
-            .get(&(session.to_string(), key))
-            .map(|(items, _, _)| items)
+        self.items.get(&(session.to_string(), key)).map(|(items, _, _)| items)
     }
 
     /// Marks an entry as used; `false` if it is not parsed.
@@ -142,10 +126,7 @@ impl<T> MarkdownCache<T> {
 
     pub fn insert(&mut self, session: &str, key: i64, items: T, source_bytes: usize) {
         self.clock += 1;
-        if let Some(old) = self.items.insert(
-            (session.to_string(), key),
-            (items, source_bytes, self.clock),
-        ) {
+        if let Some(old) = self.items.insert((session.to_string(), key), (items, source_bytes, self.clock)) {
             self.bytes -= old.1;
         }
         self.bytes += source_bytes;
@@ -154,14 +135,7 @@ impl<T> MarkdownCache<T> {
 
     fn evict(&mut self) {
         while self.bytes > self.budget || self.items.len() > self.max_items {
-            let Some(oldest) = self
-                .items
-                .iter()
-                .min_by_key(|(_, slot)| slot.2)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
+            let Some(oldest) = self.items.iter().min_by_key(|(_, slot)| slot.2).map(|(k, _)| k.clone()) else { break };
             if let Some(gone) = self.items.remove(&oldest) {
                 self.bytes -= gone.1;
             }
@@ -190,13 +164,7 @@ mod tests {
     fn thread(id: &str, text_bytes: usize) -> Thread {
         Thread {
             session_id: id.into(),
-            entries: vec![Entry {
-                key: 1,
-                role: Role::User,
-                text: "x".repeat(text_bytes),
-                work: None,
-                at: 0.0,
-            }],
+            entries: vec![Entry { key: 1, role: Role::User, text: "x".repeat(text_bytes), work: None, at: 0.0 }],
             loaded: true,
             ..Thread::default()
         }
@@ -205,10 +173,7 @@ mod tests {
     #[test]
     fn a_placeholder_that_never_loaded_is_not_kept() {
         let mut cache = HistoryCache::new(10_000, 4);
-        cache.put(Thread {
-            session_id: "p".into(),
-            ..Thread::default()
-        });
+        cache.put(Thread { session_id: "p".into(), ..Thread::default() });
         assert_eq!(cache.len(), 0);
         assert!(cache.take("p").is_none());
     }

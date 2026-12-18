@@ -52,13 +52,7 @@ pub fn choice<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Renderer + '
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
     selected: bool,
 ) -> Element<'a, Message, Theme, Renderer> {
-    pressable_as(
-        content,
-        Button {
-            selected,
-            ..Button::default()
-        },
-    )
+    pressable_as(content, Button { selected, ..Button::default() })
 }
 
 /// `content`, told to a reader as a button with more to say than its texts.
@@ -66,10 +60,7 @@ pub fn pressable_as<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Render
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
     button: Button,
 ) -> Element<'a, Message, Theme, Renderer> {
-    Element::new(Marked {
-        content: content.into(),
-        says: Says::Mark(Mark::Press(button)),
-    })
+    Element::new(Marked { content: content.into(), says: Says::Mark(Mark::Press(button)) })
 }
 
 /// `content`, a field told to a reader as `label`.
@@ -77,10 +68,7 @@ pub fn editable<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Renderer +
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
     label: String,
 ) -> Element<'a, Message, Theme, Renderer> {
-    Element::new(Marked {
-        content: content.into(),
-        says: Says::Mark(Mark::Edit(label)),
-    })
+    Element::new(Marked { content: content.into(), says: Says::Mark(Mark::Edit(label)) })
 }
 
 /// `content`, whose words the widgets do not say themselves (rich text), read as `words`.
@@ -88,10 +76,7 @@ pub fn said<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Renderer + 'a>
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
     words: String,
 ) -> Element<'a, Message, Theme, Renderer> {
-    Element::new(Marked {
-        content: content.into(),
-        says: Says::Words(words),
-    })
+    Element::new(Marked { content: content.into(), says: Says::Words(words) })
 }
 
 enum Says {
@@ -104,9 +89,7 @@ struct Marked<'a, Message, Theme, Renderer> {
     says: Says,
 }
 
-impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Renderer>
-    for Marked<'_, Message, Theme, Renderer>
-{
+impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Renderer> for Marked<'_, Message, Theme, Renderer> {
     fn tag(&self) -> tree::Tag {
         self.content.as_widget().tag()
     }
@@ -131,12 +114,7 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         self.content.as_widget().size_hint()
     }
 
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
         self.content.as_widget_mut().layout(tree, renderer, limits)
     }
 
@@ -150,25 +128,15 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.content
-            .as_widget()
-            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
     }
 
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
         match &self.says {
             Says::Mark(mark) => operation.custom(None, layout.bounds(), &mut mark.clone()),
             Says::Words(words) => operation.text(None, layout.bounds(), words),
         }
-        self.content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, operation);
+        self.content.as_widget_mut().operate(tree, layout, renderer, operation);
     }
 
     fn update(
@@ -182,9 +150,7 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget_mut().update(
-            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
-        );
+        self.content.as_widget_mut().update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
     }
 
     fn mouse_interaction(
@@ -195,9 +161,7 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.content
-            .as_widget()
-            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+        self.content.as_widget().mouse_interaction(tree, layout, cursor, viewport, renderer)
     }
 
     fn overlay<'b>(
@@ -208,9 +172,7 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content
-            .as_widget_mut()
-            .overlay(tree, layout, renderer, viewport, translation)
+        self.content.as_widget_mut().overlay(tree, layout, renderer, viewport, translation)
     }
 }
 
@@ -234,22 +196,8 @@ pub struct Reading {
 
 impl Default for Reading {
     fn default() -> Self {
-        let everywhere = Rectangle {
-            x: -1e6,
-            y: -1e6,
-            width: 2e6,
-            height: 2e6,
-        };
-        Self {
-            texts: Vec::new(),
-            presses: Vec::new(),
-            fields: Vec::new(),
-            views: vec![View {
-                clip: everywhere,
-                shift: Vector::ZERO,
-            }],
-            entering: None,
-        }
+        let everywhere = Rectangle { x: -1e6, y: -1e6, width: 2e6, height: 2e6 };
+        Self { texts: Vec::new(), presses: Vec::new(), fields: Vec::new(), views: vec![View { clip: everywhere, shift: Vector::ZERO }], entering: None }
     }
 }
 
@@ -261,14 +209,8 @@ impl Reading {
     /// What of `bounds` is on screen.
     fn seen(&self, bounds: Rectangle) -> Option<Rectangle> {
         let view = self.view();
-        let moved = Rectangle {
-            x: bounds.x - view.shift.x,
-            y: bounds.y - view.shift.y,
-            ..bounds
-        };
-        moved
-            .intersection(&view.clip)
-            .filter(|r| r.width >= 1.0 && r.height >= 1.0)
+        let moved = Rectangle { x: bounds.x - view.shift.x, y: bounds.y - view.shift.y, ..bounds };
+        moved.intersection(&view.clip).filter(|r| r.width >= 1.0 && r.height >= 1.0)
     }
 
     /// The nodes: a button is one, named by all the texts inside it; a text outside every button
@@ -284,11 +226,7 @@ impl Reading {
         };
         let mut nodes: Vec<Node> = Vec::new();
         let mut buttons: Vec<Option<usize>> = vec![None; self.presses.len()];
-        for (bounds, words) in self
-            .texts
-            .iter()
-            .filter(|(_, words)| !words.trim().is_empty())
-        {
+        for (bounds, words) in self.texts.iter().filter(|(_, words)| !words.trim().is_empty()) {
             let middle = bounds.center();
             // Inside a field, the words are the field's (its placeholder).
             if self.fields.iter().any(|(field, _)| field.contains(middle)) {
@@ -300,9 +238,7 @@ impl Reading {
                 .iter()
                 .enumerate()
                 .filter(|(_, (p, _))| p.contains(middle))
-                .min_by(|(_, (a, _)), (_, (b, _))| {
-                    (a.width * a.height).total_cmp(&(b.width * b.height))
-                });
+                .min_by(|(_, (a, _)), (_, (b, _))| (a.width * a.height).total_cmp(&(b.width * b.height)));
             match around {
                 Some((index, (bounds, button))) => match buttons[index] {
                     Some(at) => {
@@ -314,30 +250,15 @@ impl Reading {
                     None => {
                         buttons[index] = Some(nodes.len());
                         let label = button.name.unwrap_or(words.trim()).to_string();
-                        nodes.push(Node {
-                            pressable: true,
-                            selected: button.selected,
-                            disabled: button.disabled,
-                            ..node(*bounds, label)
-                        });
+                        nodes.push(Node { pressable: true, selected: button.selected, disabled: button.disabled, ..node(*bounds, label) });
                     }
                 },
                 None => nodes.push(node(*bounds, words.trim().to_string())),
             }
         }
         for (bounds, label) in &self.fields {
-            let at = nodes
-                .iter()
-                .position(|n| n.bounds[1] > bounds.y)
-                .unwrap_or(nodes.len());
-            nodes.insert(
-                at,
-                Node {
-                    pressable: true,
-                    editable: true,
-                    ..node(*bounds, label.clone())
-                },
-            );
+            let at = nodes.iter().position(|n| n.bounds[1] > bounds.y).unwrap_or(nodes.len());
+            nodes.insert(at, Node { pressable: true, editable: true, ..node(*bounds, label.clone()) });
         }
         nodes
     }
@@ -351,20 +272,10 @@ impl Operation<Vec<Node>> for Reading {
         self.views.pop();
     }
 
-    fn scrollable(
-        &mut self,
-        _id: Option<&Id>,
-        bounds: Rectangle,
-        _content: Rectangle,
-        translation: Vector,
-        _state: &mut dyn Scrollable,
-    ) {
+    fn scrollable(&mut self, _id: Option<&Id>, bounds: Rectangle, _content: Rectangle, translation: Vector, _state: &mut dyn Scrollable) {
         let outer = self.view();
         let clip = self.seen(bounds).unwrap_or_default();
-        self.entering = Some(View {
-            clip,
-            shift: outer.shift + translation,
-        });
+        self.entering = Some(View { clip, shift: outer.shift + translation });
     }
 
     fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, words: &str) {
@@ -381,9 +292,7 @@ impl Operation<Vec<Node>> for Reading {
     }
 
     fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
-        let (Some(mark), Some(bounds)) = (state.downcast_ref::<Mark>(), self.seen(bounds)) else {
-            return;
-        };
+        let (Some(mark), Some(bounds)) = (state.downcast_ref::<Mark>(), self.seen(bounds)) else { return };
         match mark {
             Mark::Press(button) => self.presses.push((bounds, button.clone())),
             Mark::Edit(label) => self.fields.push((bounds, label.clone())),
@@ -405,77 +314,35 @@ mod tests {
     use super::*;
 
     fn rectangle(x: f32, y: f32, width: f32, height: f32) -> Rectangle {
-        Rectangle {
-            x,
-            y,
-            width,
-            height,
-        }
+        Rectangle { x, y, width, height }
     }
 
     #[test]
     fn a_button_is_one_node_named_by_its_texts() {
         let mut reading = Reading::default();
-        reading.custom(
-            None,
-            rectangle(0.0, 0.0, 100.0, 40.0),
-            &mut Mark::Press(Button::default()),
-        );
+        reading.custom(None, rectangle(0.0, 0.0, 100.0, 40.0), &mut Mark::Press(Button::default()));
         reading.text(None, rectangle(5.0, 5.0, 50.0, 10.0), "会話の名前");
         reading.text(None, rectangle(5.0, 20.0, 50.0, 10.0), "3 件");
         reading.text(None, rectangle(5.0, 60.0, 50.0, 10.0), "ただの文");
-        reading.custom(
-            None,
-            rectangle(0.0, 80.0, 100.0, 30.0),
-            &mut Mark::Edit("入力欄".into()),
-        );
+        reading.custom(None, rectangle(0.0, 80.0, 100.0, 30.0), &mut Mark::Edit("入力欄".into()));
         reading.text(None, rectangle(5.0, 85.0, 40.0, 10.0), "メッセージ");
         let nodes = reading.nodes();
-        let read: Vec<_> = nodes
-            .iter()
-            .map(|n| (n.label.as_str(), n.pressable, n.editable))
-            .collect();
-        assert_eq!(
-            read,
-            [
-                ("会話の名前、3 件", true, false),
-                ("ただの文", false, false),
-                ("入力欄", true, true)
-            ]
-        );
+        let read: Vec<_> = nodes.iter().map(|n| (n.label.as_str(), n.pressable, n.editable)).collect();
+        assert_eq!(read, [("会話の名前、3 件", true, false), ("ただの文", false, false), ("入力欄", true, true)]);
         assert_eq!(nodes[0].bounds, [0.0, 0.0, 100.0, 40.0]);
     }
 
     #[test]
     fn a_named_button_keeps_its_name_and_state() {
         let mut reading = Reading::default();
-        let menu = Button {
-            name: Some("会話の操作"),
-            disabled: true,
-            ..Button::default()
-        };
-        reading.custom(
-            None,
-            rectangle(0.0, 0.0, 40.0, 40.0),
-            &mut Mark::Press(menu),
-        );
+        let menu = Button { name: Some("会話の操作"), disabled: true, ..Button::default() };
+        reading.custom(None, rectangle(0.0, 0.0, 40.0, 40.0), &mut Mark::Press(menu));
         // The area it wraps says it is a button too.
-        reading.custom(
-            None,
-            rectangle(0.0, 0.0, 40.0, 40.0),
-            &mut Mark::Press(Button::default()),
-        );
+        reading.custom(None, rectangle(0.0, 0.0, 40.0, 40.0), &mut Mark::Press(Button::default()));
         reading.text(None, rectangle(10.0, 10.0, 10.0, 10.0), "…");
         let nodes = reading.nodes();
         assert_eq!(nodes.len(), 1);
-        assert_eq!(
-            (
-                nodes[0].label.as_str(),
-                nodes[0].disabled,
-                nodes[0].selected
-            ),
-            ("会話の操作", true, false)
-        );
+        assert_eq!((nodes[0].label.as_str(), nodes[0].disabled, nodes[0].selected), ("会話の操作", true, false));
     }
 
     #[test]
@@ -483,18 +350,8 @@ mod tests {
         struct Still;
         impl Scrollable for Still {
             fn snap_to(&mut self, _offset: iced::widget::scrollable::RelativeOffset<Option<f32>>) {}
-            fn scroll_to(
-                &mut self,
-                _offset: iced::widget::scrollable::AbsoluteOffset<Option<f32>>,
-            ) {
-            }
-            fn scroll_by(
-                &mut self,
-                _offset: iced::widget::scrollable::AbsoluteOffset,
-                _bounds: Rectangle,
-                _content: Rectangle,
-            ) {
-            }
+            fn scroll_to(&mut self, _offset: iced::widget::scrollable::AbsoluteOffset<Option<f32>>) {}
+            fn scroll_by(&mut self, _offset: iced::widget::scrollable::AbsoluteOffset, _bounds: Rectangle, _content: Rectangle) {}
         }
         let mut reading = Reading::default();
         let view = rectangle(0.0, 0.0, 100.0, 100.0);
@@ -505,9 +362,6 @@ mod tests {
         });
         let nodes = reading.nodes();
         assert_eq!(nodes.len(), 1);
-        assert_eq!(
-            (nodes[0].label.as_str(), nodes[0].bounds[1]),
-            ("見えている行", 50.0)
-        );
+        assert_eq!((nodes[0].label.as_str(), nodes[0].bounds[1]), ("見えている行", 50.0));
     }
 }

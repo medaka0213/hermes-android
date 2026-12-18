@@ -20,10 +20,7 @@ struct Service {
 
 impl Service {
     /// Runs `call` with the service, on this thread attached to the Java VM.
-    fn with<T>(
-        &self,
-        call: impl FnOnce(&mut Env, &JObject) -> jni::errors::Result<T>,
-    ) -> Option<T> {
+    fn with<T>(&self, call: impl FnOnce(&mut Env, &JObject) -> jni::errors::Result<T>) -> Option<T> {
         self.vm
             .attach_current_thread(|env| call(env, self.service.as_ref()))
             .map_err(|error| log::warn!("jni: {error}"))
@@ -34,9 +31,7 @@ impl Service {
 impl Host for Service {
     fn login(&self) -> Option<SavedLogin> {
         let data = self.with(|env, service| {
-            let result = env
-                .call_method(service, jni_str!("login"), jni_sig!("()[B"), &[])?
-                .l()?;
+            let result = env.call_method(service, jni_str!("login"), jni_sig!("()[B"), &[])?.l()?;
             if result.is_null() {
                 return Ok(None);
             }
@@ -49,20 +44,13 @@ impl Host for Service {
     fn keep(&self, login: &SavedLogin) {
         // Only over the same account's sign-in: after signing out, nothing is written back.
         let current = self.login();
-        if !current.is_some_and(|c| {
-            c.origin == login.origin && c.user == login.user && !c.cookies.is_empty()
-        }) {
+        if !current.is_some_and(|c| c.origin == login.origin && c.user == login.user && !c.cookies.is_empty()) {
             return;
         }
         let data = login.to_bytes();
         self.with(|env, service| {
             let data = env.byte_array_from_slice(&data)?;
-            env.call_method(
-                service,
-                jni_str!("keep"),
-                jni_sig!("([B)V"),
-                &[JValue::Object(&data)],
-            )?;
+            env.call_method(service, jni_str!("keep"), jni_sig!("([B)V"), &[JValue::Object(&data)])?;
             Ok(())
         });
     }
@@ -78,12 +66,7 @@ impl Host for Service {
             let session = env.new_string(&alert.session)?;
             let title = env.new_string(&alert.title)?;
             let body = env.new_string(&alert.body)?;
-            let args = [
-                JValue::Int(kind),
-                JValue::Object(&session),
-                JValue::Object(&title),
-                JValue::Object(&body),
-            ];
+            let args = [JValue::Int(kind), JValue::Object(&session), JValue::Object(&title), JValue::Object(&body)];
             let signature = jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
             env.call_method(service, jni_str!("alert"), signature, &args)?;
             Ok(())
@@ -93,12 +76,7 @@ impl Host for Service {
     fn cancel(&self, session: &str) {
         self.with(|env, service| {
             let session = env.new_string(session)?;
-            env.call_method(
-                service,
-                jni_str!("cancelAlert"),
-                jni_sig!("(Ljava/lang/String;)V"),
-                &[JValue::Object(&session)],
-            )?;
+            env.call_method(service, jni_str!("cancelAlert"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&session)])?;
             Ok(())
         });
     }
@@ -111,52 +89,29 @@ impl Host for Service {
             State::SignIn => 3,
         };
         self.with(|env, service| {
-            env.call_method(
-                service,
-                jni_str!("state"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(state)],
-            )?;
+            env.call_method(service, jni_str!("state"), jni_sig!("(I)V"), &[JValue::Int(state)])?;
             Ok(())
         });
     }
 
     fn recall(&self) -> Option<String> {
         self.with(|env, service| {
-            let result = env
-                .call_method(
-                    service,
-                    jni_str!("recall"),
-                    jni_sig!("()Ljava/lang/String;"),
-                    &[],
-                )?
-                .l()?;
+            let result = env.call_method(service, jni_str!("recall"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
             if result.is_null() {
                 return Ok(None);
             }
-            env.cast_local::<JString>(result)?
-                .try_to_string(env)
-                .map(Some)
+            env.cast_local::<JString>(result)?.try_to_string(env).map(Some)
         })
         .flatten()
     }
 
     fn profile_choice(&self) -> Option<String> {
         self.with(|env, service| {
-            let result = env
-                .call_method(
-                    service,
-                    jni_str!("profile"),
-                    jni_sig!("()Ljava/lang/String;"),
-                    &[],
-                )?
-                .l()?;
+            let result = env.call_method(service, jni_str!("profile"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
             if result.is_null() {
                 return Ok(None);
             }
-            env.cast_local::<JString>(result)?
-                .try_to_string(env)
-                .map(Some)
+            env.cast_local::<JString>(result)?.try_to_string(env).map(Some)
         })
         .flatten()
     }
@@ -164,12 +119,7 @@ impl Host for Service {
     fn remember(&self, memory: &str) {
         self.with(|env, service| {
             let memory = env.new_string(memory)?;
-            env.call_method(
-                service,
-                jni_str!("remember"),
-                jni_sig!("(Ljava/lang/String;)V"),
-                &[JValue::Object(&memory)],
-            )?;
+            env.call_method(service, jni_str!("remember"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&memory)])?;
             Ok(())
         });
     }
@@ -190,22 +140,15 @@ fn start(service: Service) {
     if let Ok(mut slot) = STOP.lock() {
         *slot = Some(tx);
     }
-    let thread = std::thread::Builder::new()
-        .name("watch".into())
-        .spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                return;
-            };
-            runtime.block_on(async {
-                tokio::select! {
-                    () = watch::run(&service) => {}
-                    _ = rx => {}
-                }
-            });
+    let thread = std::thread::Builder::new().name("watch".into()).spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        runtime.block_on(async {
+            tokio::select! {
+                () = watch::run(&service) => {}
+                _ = rx => {}
+            }
         });
+    });
     if let Err(error) = thread {
         log::error!("watch thread: {error}");
     }
@@ -218,11 +161,7 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_WatchService_nativeStar
     // `WatchService.Receiver`: what this start of the watcher calls.
     receiver: JObject<'caller>,
 ) {
-    android_logger::init_once(
-        android_logger::Config::default()
-            .with_max_level(log::LevelFilter::Info)
-            .with_tag("hermes-watch"),
-    );
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("hermes-watch"));
     env.with_env(|env| -> jni::errors::Result<()> {
         let vm = env.get_java_vm()?;
         let service = env.new_global_ref(receiver)?;

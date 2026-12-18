@@ -69,11 +69,7 @@ pub enum Purpose {
     /// The events since what was seen (`seen`: its epoch and sequence when asked), for a
     /// conversation listed as `row`. `from_start` once it is asked from the beginning of its
     /// current epoch.
-    Since {
-        row: Box<Row>,
-        from_start: bool,
-        seen: (String, i64),
-    },
+    Since { row: Box<Row>, from_start: bool, seen: (String, i64) },
     Ignore,
 }
 
@@ -88,11 +84,7 @@ pub struct Row {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
-    Call {
-        method: &'static str,
-        params: Value,
-        purpose: Purpose,
-    },
+    Call { method: &'static str, params: Value, purpose: Purpose },
     Alert(Alert),
     /// The question this conversation was alerted for is settled.
     Cancel(String),
@@ -146,9 +138,7 @@ impl Memory {
 
     /// Empty for anything [`Self::to_json`] did not write.
     pub fn from_json(data: &str) -> Self {
-        let Ok(value) = serde_json::from_str::<Value>(data) else {
-            return Self::default();
-        };
+        let Ok(value) = serde_json::from_str::<Value>(data) else { return Self::default() };
         if value.get("v").and_then(Value::as_u64) != Some(1) {
             return Self::default();
         }
@@ -162,31 +152,17 @@ impl Memory {
                     seq: k.get("seq").and_then(Value::as_i64).unwrap_or(0),
                     messages: k.get("messages").and_then(Value::as_u64).unwrap_or(0),
                     active: k.get("active").and_then(Value::as_f64).unwrap_or(0.0),
-                    stamps: k
-                        .get("stamps")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect(),
+                    stamps: k.get("stamps").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
                     asking: k.get("asking").and_then(Value::as_str).map(str::to_string),
                     failing: k.get("failing").and_then(Value::as_i64),
-                    behind: k
-                        .get("behind")
-                        .and_then(|b| Some((b.get(0)?.as_str()?.to_string(), b.get(1)?.as_i64()?))),
+                    behind: k.get("behind").and_then(|b| Some((b.get(0)?.as_str()?.to_string(), b.get(1)?.as_i64()?))),
                 };
                 (id.clone(), known)
             })
             .collect();
         let ready = value.get("ready").and_then(Value::as_bool).unwrap_or(false);
         let newest = value.get("newest").and_then(Value::as_f64);
-        Self {
-            account: text(&value, "account").into(),
-            ready,
-            newest,
-            sessions,
-        }
+        Self { account: text(&value, "account").into(), ready, newest, sessions }
     }
 }
 
@@ -232,10 +208,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 
 impl Watcher {
     pub fn new(memory: Memory) -> Self {
-        Self {
-            memory,
-            ..Self::default()
-        }
+        Self { memory, ..Self::default() }
     }
 
     pub fn memory(&self) -> &Memory {
@@ -245,14 +218,7 @@ impl Watcher {
     /// Forgets another account's conversations: all of this one's would pass for news.
     pub fn for_account(&mut self, account: &str) {
         if self.memory.account != account {
-            *self = Self {
-                memory: Memory {
-                    account: account.into(),
-                    ..Memory::default()
-                },
-                dirty: true,
-                ..Self::default()
-            };
+            *self = Self { memory: Memory { account: account.into(), ..Memory::default() }, dirty: true, ..Self::default() };
         }
     }
 
@@ -283,11 +249,7 @@ impl Watcher {
         }
         self.listing = true;
         let params = json!({"scope": "live", "limit": LIST_LIMIT, "picker": true});
-        vec![Step::Call {
-            method: "session.list",
-            params,
-            purpose: Purpose::List,
-        }]
+        vec![Step::Call { method: "session.list", params, purpose: Purpose::List }]
     }
 
     pub fn reply(&mut self, purpose: Purpose, result: Result<Value, String>) -> Vec<Step> {
@@ -295,11 +257,7 @@ impl Watcher {
             Purpose::List => self.running_listed(result),
             Purpose::Saved(running) => self.listed(running, result),
             Purpose::Attach(session) => self.on_attached(session, result),
-            Purpose::Since {
-                row,
-                from_start,
-                seen,
-            } => self.on_since(*row, from_start, seen, result),
+            Purpose::Since { row, from_start, seen } => self.on_since(*row, from_start, seen, result),
             Purpose::Ignore => Vec::new(),
         }
     }
@@ -310,11 +268,7 @@ impl Watcher {
         match result.ok().as_ref().and_then(transcript::sessions) {
             Some(running) => {
                 let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true});
-                vec![Step::Call {
-                    method: "session.list",
-                    params,
-                    purpose: Purpose::Saved(running),
-                }]
+                vec![Step::Call { method: "session.list", params, purpose: Purpose::Saved(running) }]
             }
             None => self.compared(),
         }
@@ -323,11 +277,7 @@ impl Watcher {
     fn listed(&mut self, mut rows: Vec<SessionRow>, result: Result<Value, String>) -> Vec<Step> {
         let mut steps = Vec::new();
         if let Some(saved) = result.ok().as_ref().and_then(transcript::sessions) {
-            let at: HashMap<String, usize> = rows
-                .iter()
-                .enumerate()
-                .map(|(i, r)| (r.id.clone(), i))
-                .collect();
+            let at: HashMap<String, usize> = rows.iter().enumerate().map(|(i, r)| (r.id.clone(), i)).collect();
             for row in saved {
                 match at.get(&row.id) {
                     None => rows.push(row),
@@ -336,29 +286,16 @@ impl Watcher {
                     Some(_) => {}
                 }
             }
-            let before = (
-                self.memory.ready,
-                self.memory.newest,
-                self.memory.sessions.len(),
-            );
+            let before = (self.memory.ready, self.memory.newest, self.memory.sessions.len());
             let newest = self.memory.newest;
             for row in &rows {
                 self.compare(row, newest, &mut steps);
             }
             self.memory.ready = true;
-            self.memory.newest = Some(
-                rows.iter()
-                    .map(|r| r.last_active)
-                    .fold(newest.unwrap_or(0.0), f64::max),
-            );
+            self.memory.newest = Some(rows.iter().map(|r| r.last_active).fold(newest.unwrap_or(0.0), f64::max));
             self.prune(&rows);
             // Most comparisons find nothing new, and nothing is written then.
-            self.dirty |= before
-                != (
-                    self.memory.ready,
-                    self.memory.newest,
-                    self.memory.sessions.len(),
-                );
+            self.dirty |= before != (self.memory.ready, self.memory.newest, self.memory.sessions.len());
         }
         steps.extend(self.compared());
         steps
@@ -367,20 +304,12 @@ impl Watcher {
     /// A comparison is over: one asked for meanwhile is made now.
     fn compared(&mut self) -> Vec<Step> {
         self.listing = false;
-        if std::mem::take(&mut self.again) {
-            self.reconcile()
-        } else {
-            Vec::new()
-        }
+        if std::mem::take(&mut self.again) { self.reconcile() } else { Vec::new() }
     }
 
     fn compare(&mut self, row: &SessionRow, newest: Option<f64>, steps: &mut Vec<Step>) {
         let id = &row.id;
-        let name = if row.title.is_empty() {
-            &row.preview
-        } else {
-            &row.title
-        };
+        let name = if row.title.is_empty() { &row.preview } else { &row.title };
         if !name.is_empty() {
             self.titles.insert(id.clone(), name.clone());
         }
@@ -391,12 +320,7 @@ impl Watcher {
         };
         let cursor = known.is_some_and(|k| !k.epoch.is_empty());
         let behind = known.is_some_and(|k| k.behind.is_some());
-        let listed = Row {
-            id: id.clone(),
-            messages: row.messages,
-            active: row.last_active,
-            last_reply: row.last_reply.clone(),
-        };
+        let listed = Row { id: id.clone(), messages: row.messages, active: row.last_active, last_reply: row.last_reply.clone() };
         if row.running {
             if !self.attached.contains_key(id) {
                 // A turn may have ended and another begun since it was seen: what was missed is
@@ -421,11 +345,7 @@ impl Watcher {
         if moved || behind {
             steps.extend(self.catch_up(listed));
         } else {
-            self.memory.sessions.entry(listed.id).or_insert(Known {
-                messages: listed.messages,
-                active: listed.active,
-                ..Known::default()
-            });
+            self.memory.sessions.entry(listed.id).or_insert(Known { messages: listed.messages, active: listed.active, ..Known::default() });
         }
     }
 
@@ -445,28 +365,16 @@ impl Watcher {
             // Told before, when it may have made way for the one just settled: shown again.
             Some(next) => {
                 let (kind, body) = words(&next);
-                self.memory
-                    .sessions
-                    .entry(session.to_string())
-                    .or_default()
-                    .asking = Some(next.id);
+                self.memory.sessions.entry(session.to_string()).or_default().asking = Some(next.id);
                 let title = self.title_of(session);
-                Some(Step::Alert(Alert {
-                    session: session.to_string(),
-                    kind,
-                    title,
-                    body,
-                }))
+                Some(Step::Alert(Alert { session: session.to_string(), kind, title, body }))
             }
             None => Some(Step::Cancel(session.to_string())),
         }
     }
 
     fn title_of(&self, session: &str) -> String {
-        self.titles
-            .get(session)
-            .map(|t| cut(t.trim(), 80))
-            .unwrap_or_default()
+        self.titles.get(session).map(|t| cut(t.trim(), 80)).unwrap_or_default()
     }
 
     /// Keeps what is remembered bounded: conversations no longer listed go first.
@@ -475,32 +383,19 @@ impl Watcher {
             return;
         }
         let listed: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        self.memory
-            .sessions
-            .retain(|id, _| listed.contains(id.as_str()));
+        self.memory.sessions.retain(|id, _| listed.contains(id.as_str()));
     }
 
     fn attach(&mut self, session: &str) -> Step {
         self.attached.insert(session.to_string(), Sub::default());
         let params = json!({"session_id": session, "omit_messages": true});
-        Step::Call {
-            method: "session.resume",
-            params,
-            purpose: Purpose::Attach(session.to_string()),
-        }
+        Step::Call { method: "session.resume", params, purpose: Purpose::Attach(session.to_string()) }
     }
 
     fn detach(&mut self, session: &str) -> Option<Step> {
-        let sub = self
-            .attached
-            .remove(session)
-            .filter(|s| !s.subscription.is_empty())?;
+        let sub = self.attached.remove(session).filter(|s| !s.subscription.is_empty())?;
         let params = json!({"session_id": session, "subscription_id": sub.subscription});
-        Some(Step::Call {
-            method: "session.detach",
-            params,
-            purpose: Purpose::Ignore,
-        })
+        Some(Step::Call { method: "session.detach", params, purpose: Purpose::Ignore })
     }
 
     fn catch_up(&mut self, row: Row) -> Option<Step> {
@@ -518,25 +413,11 @@ impl Watcher {
             params["replay_epoch"] = json!(seen.0);
             params["last_sequence"] = json!(seen.1);
         }
-        let purpose = Purpose::Since {
-            row: Box::new(row),
-            from_start: false,
-            seen,
-        };
-        Some(Step::Call {
-            method: "session.events.since",
-            params,
-            purpose,
-        })
+        let purpose = Purpose::Since { row: Box::new(row), from_start: false, seen };
+        Some(Step::Call { method: "session.events.since", params, purpose })
     }
 
-    fn on_since(
-        &mut self,
-        row: Row,
-        from_start: bool,
-        seen: (String, i64),
-        result: Result<Value, String>,
-    ) -> Vec<Step> {
+    fn on_since(&mut self, row: Row, from_start: bool, seen: (String, i64), result: Result<Value, String>) -> Vec<Step> {
         let Ok(result) = result else {
             // Asked again at the next comparison, from the same place.
             self.catching.remove(&row.id);
@@ -545,34 +426,19 @@ impl Watcher {
         // The failure mark a replay leaves behind, from where the conversation stood before it.
         let mut carried = self.memory.sessions.get(&row.id).and_then(|k| k.failing);
         let epoch = text(&result, "replay_epoch").to_string();
-        let latest = result
-            .get("latest_seq")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let missing = result
-            .get("snapshot_required")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let latest = result.get("latest_seq").and_then(Value::as_i64).unwrap_or(0);
+        let missing = result.get("snapshot_required").and_then(Value::as_bool).unwrap_or(false);
         let known = self.memory.sessions.get(&row.id).cloned();
         // Nothing seen of it, or of this epoch: the whole of the current one is asked for.
         if missing && !from_start && !epoch.is_empty() && seen.0 != epoch {
             let params = json!({"session_id": row.id, "replay_epoch": epoch, "last_sequence": 0});
-            let purpose = Purpose::Since {
-                row: Box::new(row),
-                from_start: true,
-                seen,
-            };
-            return vec![Step::Call {
-                method: "session.events.since",
-                params,
-                purpose,
-            }];
+            let purpose = Purpose::Since { row: Box::new(row), from_start: true, seen };
+            return vec![Step::Call { method: "session.events.since", params, purpose }];
         }
         self.catching.remove(&row.id);
         let mut steps = Vec::new();
         // A question it asks now is newer than anything that was missed, and keeps its alert.
-        if self.attached.contains_key(&row.id) && known.as_ref().is_some_and(|k| k.asking.is_some())
-        {
+        if self.attached.contains_key(&row.id) && known.as_ref().is_some_and(|k| k.asking.is_some()) {
         } else if missing {
             // The events are gone: the list's own words are all there is, and they are not newer
             // than an end already heard.
@@ -583,15 +449,9 @@ impl Watcher {
             }
         } else {
             let after = if seen.0 == epoch { seen.1 } else { 0 };
-            let frames = result
-                .get("events")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten();
-            let mut missed: Vec<GatewayEvent> = frames
-                .filter_map(GatewayEvent::from_params)
-                .filter(|e| e.seq.is_some_and(|s| s > after))
-                .collect();
+            let frames = result.get("events").and_then(Value::as_array).into_iter().flatten();
+            let mut missed: Vec<GatewayEvent> =
+                frames.filter_map(GatewayEvent::from_params).filter(|e| e.seq.is_some_and(|s| s > after)).collect();
             // In the order they came, as the subscription hears them: a failure told by its error
             // is not told again by its completion, and a turn begun since is another one.
             missed.retain(|e| match e.kind.as_str() {
@@ -613,26 +473,13 @@ impl Watcher {
             // Only its count was known: the turns before that are not news, however far back the
             // replay goes.
             if let Some(known) = known.as_ref().filter(|_| seen.0.is_empty()) {
-                let turns = row
-                    .messages
-                    .saturating_sub(known.messages)
-                    .div_ceil(2)
-                    .max(1) as usize;
-                let starts: Vec<usize> = missed
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.kind == "message.start")
-                    .map(|(i, _)| i)
-                    .collect();
+                let turns = row.messages.saturating_sub(known.messages).div_ceil(2).max(1) as usize;
+                let starts: Vec<usize> = missed.iter().enumerate().filter(|(_, e)| e.kind == "message.start").map(|(i, _)| i).collect();
                 if starts.len() > turns {
                     missed.drain(..starts[starts.len() - turns]);
                 }
             }
-            let newer = self
-                .told
-                .get(&row.id)
-                .filter(|told| told.0 == epoch)
-                .map_or(i64::MIN, |told| told.1);
+            let newer = self.told.get(&row.id).filter(|told| told.0 == epoch).map_or(i64::MIN, |told| told.1);
             match last_news(missed.into_iter()).filter(|end| end.seq.unwrap_or_default() > newer) {
                 Some(end) if end.kind == "error" => steps.extend(self.broke(&row.id, &end)),
                 Some(end) => steps.extend(self.ended(&row.id, &end, "")),
@@ -641,11 +488,7 @@ impl Watcher {
         }
         let known = self.memory.sessions.entry(row.id).or_default();
         // A subscription may have gone further meanwhile.
-        known.seq = if known.epoch == epoch {
-            known.seq.max(latest)
-        } else {
-            latest
-        };
+        known.seq = if known.epoch == epoch { known.seq.max(latest) } else { latest };
         known.behind = None;
         known.failing = carried;
         (known.epoch, known.messages, known.active) = (epoch, row.messages, row.active);
@@ -660,25 +503,16 @@ impl Watcher {
             self.attached.remove(&session);
             return Vec::new();
         };
-        let Some(sub) = self.attached.get_mut(&session) else {
-            return Vec::new();
-        };
+        let Some(sub) = self.attached.get_mut(&session) else { return Vec::new() };
         sub.subscription = live.subscription_id.clone();
         sub.epoch = text(snapshot, "replay_epoch").into();
-        sub.seq = snapshot
-            .get("last_sequence")
-            .and_then(Value::as_i64)
-            .unwrap_or(-1);
+        sub.seq = snapshot.get("last_sequence").and_then(Value::as_i64).unwrap_or(-1);
         let (epoch, seq) = (sub.epoch.clone(), sub.seq);
         let early = std::mem::take(&mut sub.early);
         let mut steps = Vec::new();
         // Answered or withdrawn while it was not heard: its alert is for nothing now.
         self.open.insert(session.clone(), live.prompts.clone());
-        let asked = self
-            .memory
-            .sessions
-            .get(&session)
-            .and_then(|k| k.asking.as_ref());
+        let asked = self.memory.sessions.get(&session).and_then(|k| k.asking.as_ref());
         let answered = asked.is_some_and(|asked| !live.prompts.iter().any(|p| &p.id == asked));
         let mut told = Vec::new();
         for prompt in &live.prompts {
@@ -719,14 +553,9 @@ impl Watcher {
                 self.titles.insert(id.clone(), title.to_string());
             }
         }
-        let Some(sub) = self.attached.get_mut(&id) else {
-            return Vec::new();
-        };
+        let Some(sub) = self.attached.get_mut(&id) else { return Vec::new() };
         if sub.subscription.is_empty() {
-            if sub.early.len() < EARLY
-                && event.kind != "message.delta"
-                && event.kind != "thinking.delta"
-            {
+            if sub.early.len() < EARLY && event.kind != "message.delta" && event.kind != "thinking.delta" {
                 sub.early.push(event.clone());
             }
             return Vec::new();
@@ -799,12 +628,7 @@ impl Watcher {
                 if let Some(open) = self.open.get_mut(&id) {
                     open.retain(|p| p.id != settled);
                 }
-                if self
-                    .memory
-                    .sessions
-                    .get(&id)
-                    .is_some_and(|k| k.asking.as_deref() == Some(settled))
-                {
+                if self.memory.sessions.get(&id).is_some_and(|k| k.asking.as_deref() == Some(settled)) {
                     steps.extend(self.settled(&id));
                 }
             }
@@ -814,10 +638,7 @@ impl Watcher {
     }
 
     fn told_of(&mut self, session: &str, event: &GatewayEvent) {
-        self.told.insert(
-            session.to_string(),
-            (event.replay_epoch.clone(), event.seq.unwrap_or_default()),
-        );
+        self.told.insert(session.to_string(), (event.replay_epoch.clone(), event.seq.unwrap_or_default()));
     }
 
     /// The alert for a turn's end; a turn the reader stopped says nothing.
@@ -825,39 +646,21 @@ impl Watcher {
         let payload = &event.payload;
         let kind = news(event)?;
         let body = if kind == Kind::Failed {
-            let surface = payload
-                .get("error_surface")
-                .map_or("", |s| text(s, "message"));
-            [
-                surface,
-                text(payload, "error"),
-                text(payload, "text"),
-                text(payload, "failure_reason"),
-            ]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .unwrap_or_default()
-        } else {
-            [text(payload, "text"), text(payload, "rendered"), streamed]
+            let surface = payload.get("error_surface").map_or("", |s| text(s, "message"));
+            [surface, text(payload, "error"), text(payload, "text"), text(payload, "failure_reason")]
                 .into_iter()
                 .find(|s| !s.is_empty())
                 .unwrap_or_default()
+        } else {
+            [text(payload, "text"), text(payload, "rendered"), streamed].into_iter().find(|s| !s.is_empty()).unwrap_or_default()
         };
-        let told = self
-            .memory
-            .sessions
-            .get_mut(session)
-            .is_some_and(|k| k.failing.take().is_some());
+        let told = self.memory.sessions.get_mut(session).is_some_and(|k| k.failing.take().is_some());
         if told && kind == Kind::Failed {
             return None;
         }
         let admission = text(payload, "admission_id");
         let stamp = if admission.is_empty() {
-            format!(
-                "end:{}:{}",
-                event.replay_epoch,
-                event.seq.unwrap_or_default()
-            )
+            format!("end:{}:{}", event.replay_epoch, event.seq.unwrap_or_default())
         } else {
             format!("end:{admission}")
         };
@@ -867,18 +670,10 @@ impl Watcher {
 
     /// The alert for an `error` event.
     fn broke(&mut self, session: &str, event: &GatewayEvent) -> Option<Step> {
-        let stamp = format!(
-            "error:{}:{}",
-            event.replay_epoch,
-            event.seq.unwrap_or_default()
-        );
+        let stamp = format!("error:{}:{}", event.replay_epoch, event.seq.unwrap_or_default());
         let body = plain(text(&event.payload, "message"));
         let step = self.alert(session, stamp, Kind::Failed, body);
-        self.memory
-            .sessions
-            .entry(session.to_string())
-            .or_default()
-            .failing = event.seq;
+        self.memory.sessions.entry(session.to_string()).or_default().failing = event.seq;
         step
     }
 
@@ -886,11 +681,7 @@ impl Watcher {
         let (kind, body) = words(prompt);
         let stamp = format!("ask:{}:{}", prompt.generation, prompt.id);
         let step = self.alert(session, stamp, kind, body)?;
-        self.memory
-            .sessions
-            .entry(session.to_string())
-            .or_default()
-            .asking = Some(prompt.id.clone());
+        self.memory.sessions.entry(session.to_string()).or_default().asking = Some(prompt.id.clone());
         Some(step)
     }
 
@@ -907,23 +698,14 @@ impl Watcher {
         known.asking = None;
         self.dirty = true;
         let title = self.title_of(session);
-        Some(Step::Alert(Alert {
-            session: session.to_string(),
-            kind,
-            title,
-            body,
-        }))
+        Some(Step::Alert(Alert { session: session.to_string(), kind, title, body }))
     }
 }
 
 /// Whether the last turn that ended in these replayed events (`session.events.since`) failed.
 /// One stopped after a failure did not.
 pub fn ended_in_failure(replay: &Value) -> bool {
-    let frames = replay
-        .get("events")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten();
+    let frames = replay.get("events").and_then(Value::as_array).into_iter().flatten();
     let mut failed = false;
     for event in frames.filter_map(GatewayEvent::from_params) {
         match event.kind.as_str() {
@@ -940,31 +722,13 @@ pub fn ended_in_failure(replay: &Value) -> bool {
 fn words(prompt: &Prompt) -> (Kind, String) {
     match prompt.kind {
         PromptKind::Approval => {
-            let what = if prompt.command.is_empty() {
-                prompt.path.clone()
-            } else {
-                format!("$ {}", prompt.command)
-            };
-            let body = [prompt.description.clone(), what]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let what = if prompt.command.is_empty() { prompt.path.clone() } else { format!("$ {}", prompt.command) };
+            let body = [prompt.description.clone(), what].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
             (Kind::Approval, cut(body.trim(), BODY_CHARS))
         }
         PromptKind::Clarify => {
-            let choices = prompt
-                .choices
-                .iter()
-                .take(4)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" / ");
-            let body = if choices.is_empty() {
-                prompt.question.clone()
-            } else {
-                format!("{}\n{choices}", prompt.question)
-            };
+            let choices = prompt.choices.iter().take(4).cloned().collect::<Vec<_>>().join(" / ");
+            let body = if choices.is_empty() { prompt.question.clone() } else { format!("{}\n{choices}", prompt.question) };
             (Kind::Question, plain(&body))
         }
     }
@@ -972,14 +736,8 @@ fn words(prompt: &Prompt) -> (Kind, String) {
 
 /// What a turn's completion is to be told as; nothing for a turn the reader stopped.
 fn news(event: &GatewayEvent) -> Option<Kind> {
-    let (status, outcome) = (
-        text(&event.payload, "status"),
-        text(&event.payload, "outcome"),
-    );
-    if [status, outcome]
-        .iter()
-        .any(|s| matches!(*s, "interrupted" | "cancelled"))
-    {
+    let (status, outcome) = (text(&event.payload, "status"), text(&event.payload, "outcome"));
+    if [status, outcome].iter().any(|s| matches!(*s, "interrupted" | "cancelled")) {
         None
     } else if status == "error" || status == "failed" || outcome == "failed" {
         Some(Kind::Failed)
@@ -1019,9 +777,7 @@ fn prompt_of(event: &GatewayEvent) -> Option<Prompt> {
     let kind = event.kind.split('.').next()?;
     payload.entry("kind").or_insert_with(|| json!(kind));
     if let Some(generation) = event.execution_generation {
-        payload
-            .entry("execution_generation")
-            .or_insert_with(|| json!(generation));
+        payload.entry("execution_generation").or_insert_with(|| json!(generation));
     }
     Prompt::from_value(&Value::Object(payload))
 }
@@ -1030,10 +786,7 @@ fn cut(value: &str, max: usize) -> String {
     match value.char_indices().nth(max) {
         None => value.to_string(),
         Some(_) => {
-            let end = value
-                .char_indices()
-                .nth(max - 1)
-                .map_or(value.len(), |(i, _)| i);
+            let end = value.char_indices().nth(max - 1).map_or(value.len(), |(i, _)| i);
             format!("{}…", value[..end].trim_end())
         }
     }
@@ -1059,8 +812,7 @@ fn pictures(text: &str) -> String {
         // The server shortens what a list shows, which can cut a path before its ending.
         let cut = line.ends_with("...") || line.ends_with('…');
         let path = &line["MEDIA:".len()..];
-        let absolute =
-            path.starts_with('/') || path.get(1..3).is_some_and(|s| s == ":\\" || s == ":/");
+        let absolute = path.starts_with('/') || path.get(1..3).is_some_and(|s| s == ":\\" || s == ":/");
         let used = match end.or_else(|| (cut && absolute).then_some(line.len())) {
             Some(end) => {
                 out.push_str("[画像]");
@@ -1091,20 +843,14 @@ pub fn plain(markdown: &str) -> String {
         if bare.starts_with('|') && bare.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
             continue;
         }
-        let line = if bare.starts_with('|') {
-            bare.trim_matches('|').trim()
-        } else {
-            bare.trim_start_matches('#').trim_start()
-        };
+        let line = if bare.starts_with('|') { bare.trim_matches('|').trim() } else { bare.trim_start_matches('#').trim_start() };
         let mut out = String::with_capacity(line.len());
         let mut rest = line;
         // [words](address) keeps the words.
         while let Some(open) = rest.find('[') {
             let link = rest[open + 1..].find("](").and_then(|close| {
                 let after = open + 1 + close + 2;
-                rest[after..]
-                    .find(')')
-                    .map(|end| (open + 1 + close, after + end + 1))
+                rest[after..].find(')').map(|end| (open + 1 + close, after + end + 1))
             });
             match link {
                 Some((label_end, next)) => {
@@ -1116,11 +862,7 @@ pub fn plain(markdown: &str) -> String {
             }
         }
         out.push_str(rest);
-        let out = out
-            .replace("**", "")
-            .replace("__", "")
-            .replace("~~", "")
-            .replace('`', "");
+        let out = out.replace("**", "").replace("__", "").replace("~~", "").replace('`', "");
         if out.is_empty() && lines.last().is_none_or(|l| l.is_empty()) {
             continue;
         }
@@ -1166,45 +908,24 @@ enum Ended {
 
 /// Watches until the sign-in no longer does. Dropping the future ends it.
 pub async fn run(host: &dyn Host) {
-    let mut watcher = Watcher::new(
-        host.recall()
-            .map(|m| Memory::from_json(&m))
-            .unwrap_or_default(),
-    );
+    let mut watcher = Watcher::new(host.recall().map(|m| Memory::from_json(&m)).unwrap_or_default());
     let mut delay = RETRY_FIRST;
     let mut refused: Option<Cookies> = None;
     loop {
-        let login = host
-            .login()
-            .filter(|l| !l.cookies.is_empty() && refused.as_ref() != Some(&l.cookies));
-        let Some((login, endpoint)) =
-            login.and_then(|l| Endpoint::parse(&l.origin).ok().map(|e| (l, e)))
-        else {
+        let login = host.login().filter(|l| !l.cookies.is_empty() && refused.as_ref() != Some(&l.cookies));
+        let Some((login, endpoint)) = login.and_then(|l| Endpoint::parse(&l.origin).ok().map(|e| (l, e))) else {
             host.state(State::SignIn);
             return;
         };
         let context = account_context(&login.origin, &login.user);
-        let profile = host
-            .profile_choice()
-            .and_then(|data| chosen_profile(&data, &context));
+        let profile = host.profile_choice().and_then(|data| chosen_profile(&data, &context));
         // Another profile's conversations are new ones to remember: what is there is not news.
         match &profile {
-            Some(profile) => {
-                watcher.for_account(&format!("{}#{}#{profile}", login.origin, login.user))
-            }
+            Some(profile) => watcher.for_account(&format!("{}#{}#{profile}", login.origin, login.user)),
             None => watcher.for_account(&format!("{}#{}", login.origin, login.user)),
         }
         host.state(State::Connecting);
-        match connection(
-            host,
-            &mut watcher,
-            &login,
-            &endpoint,
-            profile.as_deref(),
-            &mut delay,
-        )
-        .await
-        {
+        match connection(host, &mut watcher, &login, &endpoint, profile.as_deref(), &mut delay).await {
             Ended::Refused => refused = Some(login.cookies),
             Ended::Lost => {
                 refused = None;
@@ -1238,11 +959,7 @@ async fn connection(
     let drive = async {
         let mut handle: Option<Handle> = None;
         let mut calls: HashMap<u64, Purpose> = HashMap::new();
-        let mut tick = tokio::time::interval(if profile.is_some() {
-            RECONCILE_UNANNOUNCED
-        } else {
-            RECONCILE
-        });
+        let mut tick = tokio::time::interval(if profile.is_some() { RECONCILE_UNANNOUNCED } else { RECONCILE });
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await;
         let mut soon: Option<tokio::time::Instant> = None;
@@ -1291,18 +1008,11 @@ async fn connection(
             };
             for step in steps {
                 match step {
-                    Step::Call {
-                        method,
-                        mut params,
-                        purpose,
-                    } => {
+                    Step::Call { method, mut params, purpose } => {
                         if let Some(profile) = profile {
                             params["profile"] = json!(profile);
                         }
-                        if let Some(id) = handle
-                            .as_ref()
-                            .and_then(|h| h.call(method, params, Decode::Value))
-                        {
+                        if let Some(id) = handle.as_ref().and_then(|h| h.call(method, params, Decode::Value)) {
                             calls.insert(id, purpose);
                         }
                     }
@@ -1341,10 +1051,7 @@ mod tests {
     fn compared(watcher: &mut Watcher, running: Vec<Value>, saved: Vec<Value>) -> Vec<Step> {
         let steps = watcher.reply(Purpose::List, list(running));
         let (method, params, purpose) = calls(&steps)[0].clone();
-        assert_eq!(
-            (method, params["scope"].as_str()),
-            ("session.list", Some("stored"))
-        );
+        assert_eq!((method, params["scope"].as_str()), ("session.list", Some("stored")));
         watcher.reply(purpose, list(saved))
     }
 
@@ -1352,35 +1059,18 @@ mod tests {
         steps
             .iter()
             .filter_map(|s| match s {
-                Step::Call {
-                    method,
-                    params,
-                    purpose,
-                } => Some((*method, params.clone(), purpose.clone())),
+                Step::Call { method, params, purpose } => Some((*method, params.clone(), purpose.clone())),
                 _ => None,
             })
             .collect()
     }
 
     fn alerts(steps: &[Step]) -> Vec<Alert> {
-        steps
-            .iter()
-            .filter_map(|s| match s {
-                Step::Alert(a) => Some(a.clone()),
-                _ => None,
-            })
-            .collect()
+        steps.iter().filter_map(|s| match s { Step::Alert(a) => Some(a.clone()), _ => None }).collect()
     }
 
     fn event(seq: i64, kind: &str, session: &str, payload: Value) -> GatewayEvent {
-        GatewayEvent {
-            kind: kind.into(),
-            session_id: session.into(),
-            payload,
-            seq: Some(seq),
-            replay_epoch: "e".into(),
-            execution_generation: Some(1),
-        }
+        GatewayEvent { kind: kind.into(), session_id: session.into(), payload, seq: Some(seq), replay_epoch: "e".into(), execution_generation: Some(1) }
     }
 
     /// The first comparison, after which conversations are known.
@@ -1389,29 +1079,20 @@ mod tests {
         let steps = watcher.connected();
         assert_eq!(calls(&steps)[0].0, "session.list");
         let steps = compared(&mut watcher, rows, vec![]);
-        assert!(
-            alerts(&steps).is_empty(),
-            "what was there before is not news"
-        );
+        assert!(alerts(&steps).is_empty(), "what was there before is not news");
         watcher
     }
 
     fn snapshot(session: &str, running: bool, prompts: Value) -> Result<Value, String> {
-        Ok(
-            json!({"session_id": session, "subscription_id": "sub", "replay_epoch": "e", "last_sequence": 3,
-                  "execution_generation": 1, "running": running, "pending": [], "prompts": prompts}),
-        )
+        Ok(json!({"session_id": session, "subscription_id": "sub", "replay_epoch": "e", "last_sequence": 3,
+                  "execution_generation": 1, "running": running, "pending": [], "prompts": prompts}))
     }
 
     /// A running conversation, subscribed to.
     fn following(prompts: Value) -> (Watcher, Vec<Step>) {
         let mut watcher = ready(vec![row("s", false, 2, 10.0, "前の返信")]);
         watcher.reconcile();
-        let steps = compared(
-            &mut watcher,
-            vec![row("s", true, 3, 11.0, "前の返信")],
-            vec![],
-        );
+        let steps = compared(&mut watcher, vec![row("s", true, 3, 11.0, "前の返信")], vec![]);
         assert_eq!(calls(&steps)[0].0, "session.resume");
         let steps = watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, prompts));
         (watcher, steps)
@@ -1422,36 +1103,16 @@ mod tests {
         let (mut watcher, _) = following(json!([]));
         watcher.event(&event(4, "message.start", "s", json!({})));
         watcher.event(&event(5, "message.delta", "s", json!({"text": "**でき**"})));
-        let done = event(
-            6,
-            "message.complete",
-            "s",
-            json!({"status": "complete", "outcome": "completed", "admission_id": "a1", "text": "**できました**。[詳細](http://x)"}),
-        );
+        let done = event(6, "message.complete", "s", json!({"status": "complete", "outcome": "completed", "admission_id": "a1", "text": "**できました**。[詳細](http://x)"}));
         let steps = watcher.event(&done);
-        assert_eq!(
-            alerts(&steps),
-            vec![Alert {
-                session: "s".into(),
-                kind: Kind::Reply,
-                title: "会話 s".into(),
-                body: "できました。詳細".into()
-            }]
-        );
+        assert_eq!(alerts(&steps), vec![Alert { session: "s".into(), kind: Kind::Reply, title: "会話 s".into(), body: "できました。詳細".into() }]);
         assert_eq!(calls(&steps)[0].0, "session.detach");
         assert!(watcher.event(&done).is_empty(), "replayed");
         // The list shows the new row; the events after what was seen hold nothing new.
         watcher.reconcile();
-        let steps = compared(
-            &mut watcher,
-            vec![row("s", false, 4, 12.0, "できました")],
-            vec![],
-        );
+        let steps = compared(&mut watcher, vec![row("s", false, 4, 12.0, "できました")], vec![]);
         let (method, params, purpose) = calls(&steps)[0].clone();
-        assert_eq!(
-            (method, params["last_sequence"].as_i64()),
-            ("session.events.since", Some(6))
-        );
+        assert_eq!((method, params["last_sequence"].as_i64()), ("session.events.since", Some(6)));
         let steps = watcher.reply(purpose, Ok(json!({"replay_epoch": "e", "latest_seq": 7, "snapshot_required": false, "events": []})));
         assert!(steps.is_empty());
     }
@@ -1466,28 +1127,12 @@ mod tests {
         // Come upon again, after a reconnect: not told twice.
         watcher.connected();
         compared(&mut watcher, vec![row("s", true, 3, 11.0, "")], vec![]);
-        assert!(
-            alerts(&watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, approval)))
-                .is_empty()
-        );
-        let steps = watcher.event(&event(
-            4,
-            "approval.settled",
-            "s",
-            json!({"prompt_id": "p"}),
-        ));
+        assert!(alerts(&watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, approval))).is_empty());
+        let steps = watcher.event(&event(4, "approval.settled", "s", json!({"prompt_id": "p"})));
         assert_eq!(steps, vec![Step::Cancel("s".into())]);
         // A question in an event, without its kind in the payload.
-        let steps = watcher.event(&event(
-            5,
-            "clarify.request",
-            "s",
-            json!({"prompt_id": "q", "question": "どれ？", "choices": ["A", "B"]}),
-        ));
-        assert_eq!(
-            (alerts(&steps)[0].kind, alerts(&steps)[0].body.as_str()),
-            (Kind::Question, "どれ？\nA / B")
-        );
+        let steps = watcher.event(&event(5, "clarify.request", "s", json!({"prompt_id": "q", "question": "どれ？", "choices": ["A", "B"]})));
+        assert_eq!((alerts(&steps)[0].kind, alerts(&steps)[0].body.as_str()), (Kind::Question, "どれ？\nA / B"));
     }
 
     #[test]
@@ -1499,30 +1144,14 @@ mod tests {
         assert!(params.get("replay_epoch").is_none(), "nothing seen yet");
         let steps = watcher.reply(purpose, Ok(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": true, "events": []})));
         let (_, params, purpose) = calls(&steps)[0].clone();
-        assert_eq!(
-            (
-                params["replay_epoch"].as_str(),
-                params["last_sequence"].as_i64()
-            ),
-            (Some("e"), Some(0))
-        );
+        assert_eq!((params["replay_epoch"].as_str(), params["last_sequence"].as_i64()), (Some("e"), Some(0)));
         let failed = json!({"type": "message.complete", "session_id": "s", "seq": 8, "replay_epoch": "e",
                             "payload": {"status": "error", "outcome": "failed", "admission_id": "a2", "text": "モデルに届きません"}});
         let steps = watcher.reply(purpose, Ok(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": false, "events": [failed]})));
-        assert_eq!(
-            (alerts(&steps)[0].kind, alerts(&steps)[0].body.as_str()),
-            (Kind::Failed, "モデルに届きません")
-        );
+        assert_eq!((alerts(&steps)[0].kind, alerts(&steps)[0].body.as_str()), (Kind::Failed, "モデルに届きません"));
         // Nothing changed since: nothing is read.
         watcher.reconcile();
-        assert!(
-            calls(&compared(
-                &mut watcher,
-                vec![row("s", false, 4, 20.0, "")],
-                vec![]
-            ))
-            .is_empty()
-        );
+        assert!(calls(&compared(&mut watcher, vec![row("s", false, 4, 20.0, "")], vec![])).is_empty());
     }
 
     fn frame(seq: i64, kind: &str, payload: Value) -> Value {
@@ -1530,9 +1159,7 @@ mod tests {
     }
 
     fn since(events: Vec<Value>) -> Result<Value, String> {
-        Ok(
-            json!({"replay_epoch": "e", "latest_seq": 40, "snapshot_required": false, "events": events}),
-        )
+        Ok(json!({"replay_epoch": "e", "latest_seq": 40, "snapshot_required": false, "events": events}))
     }
 
     #[test]
@@ -1542,25 +1169,14 @@ mod tests {
         watcher.connected();
         let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
         let called = calls(&steps);
-        assert_eq!(
-            (called[0].0, called[1].0),
-            ("session.events.since", "session.resume")
-        );
+        assert_eq!((called[0].0, called[1].0), ("session.events.since", "session.resume"));
         assert_eq!(called[0].1["last_sequence"], 4);
         // The subscription answers first and moves the cursor: what was missed is still read
         // from where it was asked, and a stopped turn does not hide the one before it.
         watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
         let done = json!({"status": "complete", "admission_id": "missed", "text": "できました"});
         let stopped = json!({"status": "interrupted", "admission_id": "after"});
-        let events = vec![
-            frame(
-                2,
-                "message.complete",
-                json!({"status": "complete", "admission_id": "old"}),
-            ),
-            frame(6, "message.complete", done),
-            frame(8, "message.complete", stopped),
-        ];
+        let events = vec![frame(2, "message.complete", json!({"status": "complete", "admission_id": "old"})), frame(6, "message.complete", done), frame(8, "message.complete", stopped)];
         let told = alerts(&watcher.reply(called[0].2.clone(), since(events)));
         assert_eq!((told.len(), told[0].body.as_str()), (1, "できました"));
     }
@@ -1576,37 +1192,16 @@ mod tests {
         assert!(watcher.reply(replay, Err("timed out".into())).is_empty());
         // The subscription goes further meanwhile.
         watcher.event(&event(9, "message.delta", "s", json!({"text": "b"})));
-        assert_eq!(
-            Memory::from_json(&watcher.memory.to_json()),
-            watcher.memory,
-            "kept over a restart"
-        );
+        assert_eq!(Memory::from_json(&watcher.memory.to_json()), watcher.memory, "kept over a restart");
         watcher.reconcile();
         let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
         let (method, params, replay) = calls(&steps)[0].clone();
-        assert_eq!(
-            (method, params["last_sequence"].as_i64()),
-            ("session.events.since", Some(4))
-        );
-        let done = frame(
-            6,
-            "message.complete",
-            json!({"status": "complete", "admission_id": "missed", "text": "できました"}),
-        );
-        assert_eq!(
-            alerts(&watcher.reply(replay, since(vec![done])))[0].body,
-            "できました"
-        );
+        assert_eq!((method, params["last_sequence"].as_i64()), ("session.events.since", Some(4)));
+        let done = frame(6, "message.complete", json!({"status": "complete", "admission_id": "missed", "text": "できました"}));
+        assert_eq!(alerts(&watcher.reply(replay, since(vec![done])))[0].body, "できました");
         // Read now: not asked again.
         watcher.reconcile();
-        assert!(
-            calls(&compared(
-                &mut watcher,
-                vec![row("s", true, 7, 30.0, "")],
-                vec![]
-            ))
-            .is_empty()
-        );
+        assert!(calls(&compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![])).is_empty());
     }
 
     #[test]
@@ -1628,21 +1223,10 @@ mod tests {
         let (mut watcher, _) = following(json!([]));
         let approval = json!({"prompt_id": "p", "description": "削除", "command": "rm a", "choices": ["once", "deny"]});
         watcher.event(&event(4, "approval.request", "s", approval));
-        watcher.event(&event(
-            5,
-            "clarify.request",
-            "s",
-            json!({"prompt_id": "q", "question": "どれ？"}),
-        ));
-        let told =
-            alerts(&watcher.event(&event(6, "clarify.settled", "s", json!({"prompt_id": "q"}))));
+        watcher.event(&event(5, "clarify.request", "s", json!({"prompt_id": "q", "question": "どれ？"})));
+        let told = alerts(&watcher.event(&event(6, "clarify.settled", "s", json!({"prompt_id": "q"}))));
         assert_eq!(told[0].kind, Kind::Approval);
-        let steps = watcher.event(&event(
-            7,
-            "approval.settled",
-            "s",
-            json!({"prompt_id": "p"}),
-        ));
+        let steps = watcher.event(&event(7, "approval.settled", "s", json!({"prompt_id": "p"})));
         assert_eq!(steps, vec![Step::Cancel("s".into())]);
     }
 
@@ -1654,22 +1238,8 @@ mod tests {
         let replay = calls(&steps)[0].2.clone();
         let steps = watcher.reply(replay, Ok(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": true, "events": []})));
         let replay = calls(&steps)[0].2.clone();
-        let old = vec![
-            frame(1, "message.start", json!({})),
-            frame(
-                2,
-                "message.complete",
-                json!({"status": "complete", "admission_id": "old", "text": "前の返信"}),
-            ),
-        ];
-        let new = vec![
-            frame(3, "message.start", json!({})),
-            frame(
-                4,
-                "message.complete",
-                json!({"status": "interrupted", "admission_id": "stopped"}),
-            ),
-        ];
+        let old = vec![frame(1, "message.start", json!({})), frame(2, "message.complete", json!({"status": "complete", "admission_id": "old", "text": "前の返信"}))];
+        let new = vec![frame(3, "message.start", json!({})), frame(4, "message.complete", json!({"status": "interrupted", "admission_id": "stopped"}))];
         assert!(alerts(&watcher.reply(replay, since([old, new].concat()))).is_empty());
     }
 
@@ -1683,43 +1253,25 @@ mod tests {
         watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
         let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
         let (method, params, _) = calls(&steps)[0].clone();
-        assert_eq!(
-            (method, params["last_sequence"].as_i64()),
-            ("session.events.since", Some(4))
-        );
+        assert_eq!((method, params["last_sequence"].as_i64()), ("session.events.since", Some(4)));
     }
 
     #[test]
     fn only_the_last_turn_says_whether_a_conversation_failed() {
-        let failed = vec![
-            frame(1, "message.start", json!({})),
-            frame(2, "message.complete", json!({"status": "error"})),
-        ];
+        let failed = vec![frame(1, "message.start", json!({})), frame(2, "message.complete", json!({"status": "error"}))];
         assert!(ended_in_failure(&since(failed.clone()).unwrap()));
-        let stopped = vec![
-            frame(3, "message.start", json!({})),
-            frame(4, "message.complete", json!({"status": "interrupted"})),
-        ];
-        assert!(!ended_in_failure(
-            &since([failed, stopped].concat()).unwrap()
-        ));
+        let stopped = vec![frame(3, "message.start", json!({})), frame(4, "message.complete", json!({"status": "interrupted"}))];
+        assert!(!ended_in_failure(&since([failed, stopped].concat()).unwrap()));
     }
 
     fn a_failure_told_before_a_drop_is_not_told_again() {
         let (mut watcher, _) = following(json!([]));
         watcher.event(&event(4, "message.start", "s", json!({})));
-        assert_eq!(
-            alerts(&watcher.event(&event(5, "error", "s", json!({"message": "boom"})))).len(),
-            1
-        );
+        assert_eq!(alerts(&watcher.event(&event(5, "error", "s", json!({"message": "boom"})))).len(), 1);
         watcher.connected();
         let steps = compared(&mut watcher, vec![row("s", false, 4, 20.0, "")], vec![]);
         let replay = calls(&steps)[0].2.clone();
-        let done = frame(
-            6,
-            "message.complete",
-            json!({"status": "error", "admission_id": "a", "text": "boom"}),
-        );
+        let done = frame(6, "message.complete", json!({"status": "error", "admission_id": "a", "text": "boom"}));
         assert!(alerts(&watcher.reply(replay, since(vec![done]))).is_empty());
     }
 
@@ -1727,21 +1279,14 @@ mod tests {
     fn a_later_turns_failure_is_told_after_an_earlier_one_was_replayed() {
         let (mut watcher, _) = following(json!([]));
         watcher.event(&event(4, "message.start", "s", json!({})));
-        assert_eq!(
-            alerts(&watcher.event(&event(5, "error", "s", json!({"message": "boom"})))).len(),
-            1
-        );
+        assert_eq!(alerts(&watcher.event(&event(5, "error", "s", json!({"message": "boom"})))).len(), 1);
         watcher.connected();
         let steps = compared(&mut watcher, vec![row("s", false, 4, 20.0, "")], vec![]);
         let replay = calls(&steps)[0].2.clone();
         // The replay has the first failure again, then a second turn that failed too.
         let again = frame(5, "error", json!({"message": "boom"}));
         let begun = frame(8, "message.start", json!({}));
-        let failed = frame(
-            9,
-            "message.complete",
-            json!({"status": "error", "admission_id": "b", "text": "again"}),
-        );
+        let failed = frame(9, "message.complete", json!({"status": "error", "admission_id": "b", "text": "again"}));
         let told = alerts(&watcher.reply(replay, since(vec![again, begun, failed])));
         assert_eq!((told.len(), told[0].body.as_str()), (1, "again"));
     }
@@ -1753,40 +1298,18 @@ mod tests {
         let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
         let called = calls(&steps);
         watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
-        let newer = event(
-            9,
-            "message.complete",
-            "s",
-            json!({"status": "complete", "admission_id": "new", "text": "新しい返信"}),
-        );
+        let newer = event(9, "message.complete", "s", json!({"status": "complete", "admission_id": "new", "text": "新しい返信"}));
         assert_eq!(alerts(&watcher.event(&newer)).len(), 1);
-        let older = frame(
-            6,
-            "message.complete",
-            json!({"status": "complete", "admission_id": "old", "text": "前の返信"}),
-        );
+        let older = frame(6, "message.complete", json!({"status": "complete", "admission_id": "old", "text": "前の返信"}));
         assert!(alerts(&watcher.reply(called[0].2.clone(), since(vec![older]))).is_empty());
     }
 
     #[test]
     fn a_failure_told_by_its_error_event_is_told_once() {
         let (mut watcher, _) = following(json!([]));
-        let told = alerts(&watcher.event(&event(
-            4,
-            "error",
-            "s",
-            json!({"message": "モデルに届きません"}),
-        )));
-        assert_eq!(
-            (told[0].kind, told[0].body.as_str()),
-            (Kind::Failed, "モデルに届きません")
-        );
-        let complete = event(
-            5,
-            "message.complete",
-            "s",
-            json!({"status": "error", "admission_id": "a"}),
-        );
+        let told = alerts(&watcher.event(&event(4, "error", "s", json!({"message": "モデルに届きません"}))));
+        assert_eq!((told[0].kind, told[0].body.as_str()), (Kind::Failed, "モデルに届きません"));
+        let complete = event(5, "message.complete", "s", json!({"status": "error", "admission_id": "a"}));
         assert!(alerts(&watcher.event(&complete)).is_empty());
         // Missed altogether, the error alone is enough.
         let mut watcher = ready(vec![row("s", false, 2, 10.0, "")]);
@@ -1794,14 +1317,8 @@ mod tests {
         let (_, _, purpose) = calls(&steps)[0].clone();
         let lost = watcher.reply(purpose, Ok(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": true, "events": []})));
         let (_, _, purpose) = calls(&lost)[0].clone();
-        let told = alerts(&watcher.reply(
-            purpose,
-            since(vec![frame(3, "error", json!({"message": "boom"}))]),
-        ));
-        assert_eq!(
-            (told[0].kind, told[0].body.as_str()),
-            (Kind::Failed, "boom")
-        );
+        let told = alerts(&watcher.reply(purpose, since(vec![frame(3, "error", json!({"message": "boom"}))])));
+        assert_eq!((told[0].kind, told[0].body.as_str()), (Kind::Failed, "boom"));
     }
 
     #[test]
@@ -1823,29 +1340,14 @@ mod tests {
     fn an_old_conversation_coming_into_the_list_is_not_news() {
         let mut watcher = ready(vec![row("s", false, 2, 100.0, "")]);
         watcher.reconcile();
-        let steps = compared(
-            &mut watcher,
-            vec![],
-            vec![
-                row("s", false, 2, 100.0, ""),
-                row("old", false, 9, 5.0, "昔の返信"),
-            ],
-        );
-        assert!(
-            calls(&steps).is_empty() && alerts(&steps).is_empty(),
-            "{steps:?}"
-        );
+        let steps = compared(&mut watcher, vec![], vec![row("s", false, 2, 100.0, ""), row("old", false, 9, 5.0, "昔の返信")]);
+        assert!(calls(&steps).is_empty() && alerts(&steps).is_empty(), "{steps:?}");
     }
 
     #[test]
     fn a_turn_the_reader_stopped_says_nothing() {
         let (mut watcher, _) = following(json!([]));
-        let stopped = event(
-            4,
-            "message.complete",
-            "s",
-            json!({"status": "interrupted", "outcome": "interrupted", "admission_id": "a"}),
-        );
+        let stopped = event(4, "message.complete", "s", json!({"status": "interrupted", "outcome": "interrupted", "admission_id": "a"}));
         assert!(alerts(&watcher.event(&stopped)).is_empty());
     }
 
@@ -1853,53 +1355,28 @@ mod tests {
     fn a_new_conversation_is_news_and_lost_events_fall_back_to_the_list() {
         let mut watcher = ready(vec![]);
         watcher.reconcile();
-        let steps = compared(
-            &mut watcher,
-            vec![row("n", false, 2, 30.0, "# 見出し\n本文")],
-            vec![],
-        );
+        let steps = compared(&mut watcher, vec![row("n", false, 2, 30.0, "# 見出し\n本文")], vec![]);
         let (_, _, purpose) = calls(&steps)[0].clone();
-        let lost = || {
-            Ok(
-                json!({"replay_epoch": "e", "latest_seq": 500, "snapshot_required": true, "events": []}),
-            )
-        };
+        let lost = || Ok(json!({"replay_epoch": "e", "latest_seq": 500, "snapshot_required": true, "events": []}));
         let steps = watcher.reply(purpose, lost());
         let (_, _, purpose) = calls(&steps)[0].clone();
         let steps = watcher.reply(purpose, lost());
-        assert_eq!(
-            (alerts(&steps)[0].kind, alerts(&steps)[0].body.as_str()),
-            (Kind::Reply, "見出し\n本文")
-        );
+        assert_eq!((alerts(&steps)[0].kind, alerts(&steps)[0].body.as_str()), (Kind::Reply, "見出し\n本文"));
     }
 
     #[test]
     fn memory_survives_a_restart_and_changes_wait_to_settle() {
-        let (mut watcher, _) = following(
-            json!([{"kind": "clarify", "prompt_id": "q", "execution_generation": 1, "question": "？"}]),
-        );
+        let (mut watcher, _) = following(json!([{"kind": "clarify", "prompt_id": "q", "execution_generation": 1, "question": "？"}]));
         assert!(watcher.take_dirty());
         let memory = Memory::from_json(&watcher.memory().to_json());
         assert_eq!(&memory, watcher.memory());
         assert_eq!(Memory::from_json("{}"), Memory::default());
-        assert!(
-            watcher
-                .event(&event(0, "sessions.changed", "", json!({})))
-                .is_empty()
-        );
+        assert!(watcher.event(&event(0, "sessions.changed", "", json!({}))).is_empty());
         assert!(watcher.take_changed() && !watcher.take_changed());
         // One comparison at a time, and one more when asked meanwhile.
         assert_eq!(calls(&watcher.reconcile()).len(), 1);
         assert!(watcher.reconcile().is_empty());
-        assert_eq!(
-            calls(&compared(
-                &mut watcher,
-                vec![row("s", true, 3, 11.0, "")],
-                vec![]
-            ))[0]
-                .0,
-            "session.list"
-        );
+        assert_eq!(calls(&compared(&mut watcher, vec![row("s", true, 3, 11.0, "")], vec![]))[0].0, "session.list");
     }
 
     #[test]
@@ -1907,49 +1384,21 @@ mod tests {
         let mut watcher = ready(vec![row("s", false, 2, 10.0, "")]);
         watcher.for_account("https://a#u");
         watcher.connected();
-        let steps = compared(
-            &mut watcher,
-            vec![row("s", false, 2, 10.0, ""), row("t", false, 4, 20.0, "x")],
-            vec![],
-        );
-        assert!(
-            calls(&steps).is_empty() && alerts(&steps).is_empty(),
-            "what was there before is not news"
-        );
+        let steps = compared(&mut watcher, vec![row("s", false, 2, 10.0, ""), row("t", false, 4, 20.0, "x")], vec![]);
+        assert!(calls(&steps).is_empty() && alerts(&steps).is_empty(), "what was there before is not news");
         watcher.for_account("https://a#u");
-        assert_eq!(
-            Memory::from_json(&watcher.memory().to_json()).account,
-            "https://a#u"
-        );
-        assert!(
-            watcher.memory().ready,
-            "the same account keeps what was seen"
-        );
+        assert_eq!(Memory::from_json(&watcher.memory().to_json()).account, "https://a#u");
+        assert!(watcher.memory().ready, "the same account keeps what was seen");
     }
 
     #[test]
     fn notification_text_is_plain_and_short() {
-        assert_eq!(
-            plain("```sh\nls\n```\n| a | b |\n|---|---|\n\n\n~~old~~ `new`\nMEDIA:/x.png"),
-            "ls\na | b\n\nold new\n[画像]"
-        );
+        assert_eq!(plain("```sh\nls\n```\n| a | b |\n|---|---|\n\n\n~~old~~ `new`\nMEDIA:/x.png"), "ls\na | b\n\nold new\n[画像]");
         assert_eq!(plain("[未完"), "[未完");
-        assert_eq!(
-            plain("作りました。 MEDIA:C:\\Users\\a\\AppData\\Loc..."),
-            "作りました。 [画像]"
-        );
-        assert_eq!(
-            plain("できました。  MEDIA:C:\\h\\a b.PNG 次へ"),
-            "できました。  [画像] 次へ"
-        );
-        assert_eq!(
-            plain("MEDIA:/home/a.png/private/result.jpg 次へ"),
-            "[画像] 次へ"
-        );
+        assert_eq!(plain("作りました。 MEDIA:C:\\Users\\a\\AppData\\Loc..."), "作りました。 [画像]");
+        assert_eq!(plain("できました。  MEDIA:C:\\h\\a b.PNG 次へ"), "できました。  [画像] 次へ");
+        assert_eq!(plain("MEDIA:/home/a.png/private/result.jpg 次へ"), "[画像] 次へ");
         let long = plain(&"あ".repeat(500));
-        assert_eq!(
-            (long.chars().count(), long.ends_with('…')),
-            (BODY_CHARS, true)
-        );
+        assert_eq!((long.chars().count(), long.ends_with('…')), (BODY_CHARS, true));
     }
 }

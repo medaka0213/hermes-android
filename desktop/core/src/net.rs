@@ -28,8 +28,7 @@ const HTTP_BODY_LIMIT: u64 = 1 << 20;
 const MEDIA_BODY_LIMIT: u64 = 12 << 20;
 /// Transcript pages are at most 2 MiB of JSON; leave room, as the Android client does.
 const FRAME_LIMIT: usize = 16 << 20;
-pub const TOKEN_LOOPBACK_ONLY: &str =
-    "トークンでの接続は、この PC の Gateway（127.0.0.1 など）にだけ使えます";
+pub const TOKEN_LOOPBACK_ONLY: &str = "トークンでの接続は、この PC の Gateway（127.0.0.1 など）にだけ使えます";
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -58,38 +57,22 @@ impl Endpoint {
         if value.len() > 512 {
             return Err("URL が長すぎます".into());
         }
-        let full = if value.contains("://") {
-            value.to_string()
-        } else {
-            format!("https://{value}")
-        };
+        let full = if value.contains("://") { value.to_string() } else { format!("https://{value}") };
         let url = url::Url::parse(&full).map_err(|_| "URL を読み取れません".to_string())?;
         if !url.username().is_empty() || url.password().is_some() {
             return Err("URL にユーザー名やパスワードを含めないでください".into());
         }
         if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {
-            return Err(
-                "パスのないサーバーの URL（例: https://hermes.example.com）を入力してください"
-                    .into(),
-            );
+            return Err("パスのないサーバーの URL（例: https://hermes.example.com）を入力してください".into());
         }
-        let host = url
-            .host_str()
-            .ok_or_else(|| "ホスト名がありません".to_string())?
-            .to_ascii_lowercase();
-        let secure =
-            match url.scheme() {
-                "https" => true,
-                "http" if is_loopback(&host) => false,
-                "http" => return Err(
-                    "HTTP はこの PC 内（127.0.0.1）にだけ使えます。HTTPS の URL を入力してください"
-                        .into(),
-                ),
-                _ => return Err("https:// で始まる URL を入力してください".into()),
-            };
-        let port = url
-            .port_or_known_default()
-            .ok_or_else(|| "ポート番号を読み取れません".to_string())?;
+        let host = url.host_str().ok_or_else(|| "ホスト名がありません".to_string())?.to_ascii_lowercase();
+        let secure = match url.scheme() {
+            "https" => true,
+            "http" if is_loopback(&host) => false,
+            "http" => return Err("HTTP はこの PC 内（127.0.0.1）にだけ使えます。HTTPS の URL を入力してください".into()),
+            _ => return Err("https:// で始まる URL を入力してください".into()),
+        };
+        let port = url.port_or_known_default().ok_or_else(|| "ポート番号を読み取れません".to_string())?;
         Ok(Self { secure, host, port })
     }
 
@@ -98,11 +81,7 @@ impl Endpoint {
     }
 
     fn authority(&self) -> String {
-        if self.port == self.default_port() {
-            self.host.clone()
-        } else {
-            format!("{}:{}", self.host, self.port)
-        }
+        if self.port == self.default_port() { self.host.clone() } else { format!("{}:{}", self.host, self.port) }
     }
 
     pub fn is_loopback(&self) -> bool {
@@ -110,19 +89,11 @@ impl Endpoint {
     }
 
     pub fn origin(&self) -> String {
-        format!(
-            "{}://{}",
-            if self.secure { "https" } else { "http" },
-            self.authority()
-        )
+        format!("{}://{}", if self.secure { "https" } else { "http" }, self.authority())
     }
 
     fn socket_base(&self) -> String {
-        format!(
-            "{}://{}",
-            if self.secure { "wss" } else { "ws" },
-            self.authority()
-        )
+        format!("{}://{}", if self.secure { "wss" } else { "ws" }, self.authority())
     }
 
     fn dial_host(&self) -> &str {
@@ -132,10 +103,7 @@ impl Endpoint {
 
 pub enum Auth {
     Token(String),
-    Password {
-        user: String,
-        password: String,
-    },
+    Password { user: String, password: String },
     /// The cookies of an earlier password sign-in.
     Session(Cookies),
 }
@@ -177,24 +145,17 @@ impl Cookies {
     /// Applies one `Set-Cookie` header. `Max-Age=0` (or less) removes the cookie.
     fn apply(&mut self, header: &str) {
         let mut parts = header.split(';');
-        let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else {
-            return;
-        };
+        let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else { return };
         let expired = parts.any(|attr| {
             attr.split_once('=').is_some_and(|(k, v)| {
-                k.trim().eq_ignore_ascii_case("max-age")
-                    && v.trim().parse::<i64>().is_ok_and(|age| age <= 0)
+                k.trim().eq_ignore_ascii_case("max-age") && v.trim().parse::<i64>().is_ok_and(|age| age <= 0)
             })
         });
         self.set(name.trim(), if expired { "" } else { value.trim() });
     }
 
     fn header(&self) -> String {
-        self.0
-            .iter()
-            .map(|(n, v)| format!("{n}={v}"))
-            .collect::<Vec<_>>()
-            .join("; ")
+        self.0.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
     }
 }
 
@@ -239,24 +200,18 @@ fn tls() -> Arc<rustls::ClientConfig> {
 }
 
 async fn connect(ep: &Endpoint) -> io::Result<Conn> {
-    let tcp = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((ep.dial_host(), ep.port)),
-    )
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect"))??;
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((ep.dial_host(), ep.port)))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect"))??;
     tcp.set_nodelay(true)?;
     if !ep.secure {
         return Ok(Box::new(tcp));
     }
     let name = rustls::pki_types::ServerName::try_from(ep.dial_host().to_string())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "server name"))?;
-    let stream = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        tokio_rustls::TlsConnector::from(tls()).connect(name, tcp),
-    )
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tls"))??;
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, tokio_rustls::TlsConnector::from(tls()).connect(name, tcp))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tls"))??;
     Ok(Box::new(stream))
 }
 
@@ -269,10 +224,7 @@ pub struct Response {
 
 impl Response {
     fn header_values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.headers
-            .iter()
-            .filter(move |(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        self.headers.iter().filter(move |(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 }
 
@@ -318,49 +270,27 @@ pub fn parse_response(raw: &[u8], closed: bool) -> Option<Response> {
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect();
     let rest = &raw[split + 4..];
-    let value = |name: &str| {
-        headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+    let value = |name: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
+    let body = if value("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+        decode_chunked(rest)?
+    } else if let Some(length) = value("content-length") {
+        let length: usize = length.parse().ok()?;
+        rest.get(..length)?.to_vec()
+    } else if closed {
+        rest.to_vec()
+    } else {
+        return None;
     };
-    let body =
-        if value("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
-            decode_chunked(rest)?
-        } else if let Some(length) = value("content-length") {
-            let length: usize = length.parse().ok()?;
-            rest.get(..length)?.to_vec()
-        } else if closed {
-            rest.to_vec()
-        } else {
-            return None;
-        };
-    Some(Response {
-        status,
-        headers,
-        body,
-    })
+    Some(Response { status, headers, body })
 }
 
 /// One HTTP/1.1 exchange on its own connection. Redirects are never followed.
-async fn request(
-    ep: &Endpoint,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> io::Result<Response> {
+async fn request(ep: &Endpoint, path: &str, headers: &[(&str, &str)], body: &[u8]) -> io::Result<Response> {
     exchange(ep, "POST", path, headers, body, HTTP_BODY_LIMIT).await
 }
 
 /// [`request`] with its method and the most of a reply that is read.
-async fn exchange(
-    ep: &Endpoint,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-    limit: u64,
-) -> io::Result<Response> {
+async fn exchange(ep: &Endpoint, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], limit: u64) -> io::Result<Response> {
     let mut conn = connect(ep).await?;
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nAccept: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -385,8 +315,7 @@ async fn exchange(
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => false,
             Err(e) => return Err(e),
         };
-        parse_response(&raw, closed)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "http"))
+        parse_response(&raw, closed).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "http"))
     };
     tokio::time::timeout(HTTP_TIMEOUT, exchange)
         .await
@@ -410,22 +339,14 @@ fn refused(status: u16, signing_in: bool) -> Option<Refusal> {
         200 => None,
         429 => failed("試行が多すぎます。しばらく待ってからやり直してください"),
         401 | 403 if signing_in => Some(Refusal::SignIn("ユーザー名かパスワードが違います".into())),
-        401 | 403 => Some(Refusal::SignIn(
-            "サインインの有効期限が切れました。もう一度サインインしてください".into(),
-        )),
-        300..=399 => {
-            failed("サーバーが別の場所へ転送しようとしました。Webapp の URL を確かめてください")
-        }
+        401 | 403 => Some(Refusal::SignIn("サインインの有効期限が切れました。もう一度サインインしてください".into())),
+        300..=399 => failed("サーバーが別の場所へ転送しようとしました。Webapp の URL を確かめてください"),
         _ => failed("サーバーでエラーが起きました"),
     }
 }
 
 fn valid_ticket(ticket: &str) -> bool {
-    !ticket.is_empty()
-        && ticket.len() <= 4096
-        && ticket
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.~-".contains(&b))
+    !ticket.is_empty() && ticket.len() <= 4096 && ticket.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.~-".contains(&b))
 }
 
 fn percent_encode(value: &str) -> String {
@@ -441,35 +362,18 @@ pub async fn media(ep: &Endpoint, auth: &Auth, path: &str) -> Result<Vec<u8>, St
         _ => return Err(TOKEN_LOOPBACK_ONLY.into()),
     };
     let target = format!("/api/media?path={}", percent_encode(path));
-    let reply = exchange(
-        ep,
-        "GET",
-        &target,
-        &[(header.0, &header.1)],
-        b"",
-        MEDIA_BODY_LIMIT,
-    )
-    .await
-    .map_err(io_reason)?;
+    let reply = exchange(ep, "GET", &target, &[(header.0, &header.1)], b"", MEDIA_BODY_LIMIT).await.map_err(io_reason)?;
     match reply.status {
         200 => {}
-        401 => {
-            return Err("サインインの有効期限が切れました。もう一度サインインしてください".into());
-        }
+        401 => return Err("サインインの有効期限が切れました。もう一度サインインしてください".into()),
         403 => return Err("この画像は、サーバーが開くことを許した場所にありません".into()),
         404 => return Err("画像が見つかりません".into()),
         413 => return Err("画像が大きすぎます（8 MB まで）".into()),
         _ => return Err("画像を読み込めませんでした".into()),
     }
-    let value: serde_json::Value =
-        serde_json::from_slice(&reply.body).map_err(|_| "画像を読み込めませんでした")?;
-    let data = value
-        .get("data_url")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|url| url.split_once(";base64,"));
-    let bytes = data
-        .filter(|(kind, _)| kind.starts_with("data:image/"))
-        .and_then(|(_, encoded)| base64(encoded));
+    let value: serde_json::Value = serde_json::from_slice(&reply.body).map_err(|_| "画像を読み込めませんでした")?;
+    let data = value.get("data_url").and_then(serde_json::Value::as_str).and_then(|url| url.split_once(";base64,"));
+    let bytes = data.filter(|(kind, _)| kind.starts_with("data:image/")).and_then(|(_, encoded)| base64(encoded));
     bytes.ok_or_else(|| "画像を読み込めませんでした".to_string())
 }
 
@@ -505,18 +409,9 @@ pub async fn open(ep: &Endpoint, auth: Auth) -> Result<Opened, Refusal> {
                 return Err(Refusal::Failed(TOKEN_LOOPBACK_ONLY.into()));
             }
             // The loopback `?token=` path predates the subprotocols: it answers without choosing one.
-            let url = format!(
-                "{}/api/ws?token={}",
-                ep.socket_base(),
-                percent_encode(&token)
-            );
-            let socket = socket(ep, url, None)
-                .await
-                .map_err(|e| Refusal::Failed(e.reason))?;
-            Ok(Opened {
-                socket,
-                cookies: None,
-            })
+            let url = format!("{}/api/ws?token={}", ep.socket_base(), percent_encode(&token));
+            let socket = socket(ep, url, None).await.map_err(|e| Refusal::Failed(e.reason))?;
+            Ok(Opened { socket, cookies: None })
         }
         Auth::Password { user, password } => {
             let cookies = sign_in(ep, user, password).await?;
@@ -528,17 +423,11 @@ pub async fn open(ep: &Endpoint, auth: Auth) -> Result<Opened, Refusal> {
 
 /// Sends the password once and gives the session cookies the server set for it.
 async fn sign_in(ep: &Endpoint, user: String, password: String) -> Result<Cookies, Refusal> {
-    let body = serde_json::json!({"provider": "basic", "username": user, "password": password})
-        .to_string();
+    let body = serde_json::json!({"provider": "basic", "username": user, "password": password}).to_string();
     drop(password);
-    let login = request(
-        ep,
-        "/auth/password-login",
-        &[("Content-Type", "application/json")],
-        body.as_bytes(),
-    )
-    .await
-    .map_err(io_reason)?;
+    let login = request(ep, "/auth/password-login", &[("Content-Type", "application/json")], body.as_bytes())
+        .await
+        .map_err(io_reason)?;
     drop(body);
     if let Some(reason) = refused(login.status, true) {
         return Err(reason);
@@ -568,12 +457,7 @@ async fn open_session(ep: &Endpoint, mut cookies: Cookies) -> Result<Opened, Ref
         let ticket = socket_ticket(ep, &mut cookies).await?;
         let protocols = format!("{PROTOCOL}, {TICKET_PREFIX}{ticket}");
         match socket(ep, format!("{}/api/ws", ep.socket_base()), Some(protocols)).await {
-            Ok(socket) => {
-                return Ok(Opened {
-                    socket,
-                    cookies: Some(cookies),
-                });
-            }
+            Ok(socket) => return Ok(Opened { socket, cookies: Some(cookies) }),
             Err(e) if e.unauthorized && !retried => retried = true,
             Err(e) => return Err(Refusal::Failed(e.reason)),
         }
@@ -583,14 +467,9 @@ async fn open_session(ep: &Endpoint, mut cookies: Cookies) -> Result<Opened, Ref
 /// One ticket. The server renews a lapsed access token on the way, so the cookies it sends back
 /// are kept.
 async fn socket_ticket(ep: &Endpoint, cookies: &mut Cookies) -> Result<String, Refusal> {
-    let ticket = request(
-        ep,
-        "/api/webapp/socket-ticket?socket=gateway",
-        &[("Cookie", &cookies.header())],
-        b"",
-    )
-    .await
-    .map_err(io_reason)?;
+    let ticket = request(ep, "/api/webapp/socket-ticket?socket=gateway", &[("Cookie", &cookies.header())], b"")
+        .await
+        .map_err(io_reason)?;
     for header in ticket.header_values("set-cookie") {
         cookies.apply(header);
     }
@@ -599,11 +478,7 @@ async fn socket_ticket(ep: &Endpoint, cookies: &mut Cookies) -> Result<String, R
     }
     let ticket = serde_json::from_slice::<serde_json::Value>(&ticket.body)
         .ok()
-        .and_then(|v| {
-            v.get("ticket")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        })
+        .and_then(|v| v.get("ticket").and_then(serde_json::Value::as_str).map(str::to_string))
         .filter(|t| valid_ticket(t))
         .ok_or_else(|| "接続用のチケットを受け取れませんでした".to_string())?;
     Ok(ticket)
@@ -614,9 +489,7 @@ pub async fn sign_out(ep: &Endpoint, cookies: Cookies) -> Result<(), String> {
     if cookies.is_empty() {
         return Ok(());
     }
-    let reply = request(ep, "/auth/logout", &[("Cookie", &cookies.header())], b"")
-        .await
-        .map_err(io_reason)?;
+    let reply = request(ep, "/auth/logout", &[("Cookie", &cookies.header())], b"").await.map_err(io_reason)?;
     // The logout answers with a redirect to the login page.
     match reply.status {
         200..=399 => Ok(()),
@@ -633,10 +506,7 @@ struct SocketError {
 
 impl From<String> for SocketError {
     fn from(reason: String) -> Self {
-        Self {
-            reason,
-            unauthorized: false,
-        }
+        Self { reason, unauthorized: false }
     }
 }
 
@@ -644,17 +514,10 @@ fn handshake_error(error: tokio_tungstenite::tungstenite::Error) -> SocketError 
     use tokio_tungstenite::tungstenite::Error;
     let reason = match error {
         Error::Http(r) if matches!(r.status().as_u16(), 401 | 403) => {
-            let reason = "Gateway に接続を拒否されました。トークンかサインインを確かめてください"
-                .to_string();
-            return SocketError {
-                reason,
-                unauthorized: true,
-            };
+            let reason = "Gateway に接続を拒否されました。トークンかサインインを確かめてください".to_string();
+            return SocketError { reason, unauthorized: true };
         }
-        Error::Http(r) => format!(
-            "Gateway の接続を開けませんでした（HTTP {}）",
-            r.status().as_u16()
-        ),
+        Error::Http(r) => format!("Gateway の接続を開けませんでした（HTTP {}）", r.status().as_u16()),
         Error::Protocol(p) => format!("Gateway の接続を開けませんでした（{p}）"),
         _ => "Gateway の接続を開けませんでした".to_string(),
     };
@@ -662,40 +525,23 @@ fn handshake_error(error: tokio_tungstenite::tungstenite::Error) -> SocketError 
 }
 
 /// Opens `/api/ws`. With `protocols`, the server must choose `hermes-gateway-v1`.
-async fn socket(
-    ep: &Endpoint,
-    url: String,
-    protocols: Option<String>,
-) -> Result<Socket, SocketError> {
+async fn socket(ep: &Endpoint, url: String, protocols: Option<String>) -> Result<Socket, SocketError> {
     let bad = || "接続先を読み取れません".to_string();
     let mut req = url.into_client_request().map_err(|_| bad())?;
     if let Some(protocols) = &protocols {
-        req.headers_mut().insert(
-            "Sec-WebSocket-Protocol",
-            HeaderValue::from_str(protocols).map_err(|_| bad())?,
-        );
+        req.headers_mut().insert("Sec-WebSocket-Protocol", HeaderValue::from_str(protocols).map_err(|_| bad())?);
     }
-    req.headers_mut().insert(
-        "Origin",
-        HeaderValue::from_str(&ep.origin()).map_err(|_| bad())?,
-    );
+    req.headers_mut().insert("Origin", HeaderValue::from_str(&ep.origin()).map_err(|_| bad())?);
     let conn = connect(ep).await.map_err(io_reason)?;
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(FRAME_LIMIT))
-        .max_frame_size(Some(FRAME_LIMIT));
+    let config = WebSocketConfig::default().max_message_size(Some(FRAME_LIMIT)).max_frame_size(Some(FRAME_LIMIT));
     let handshake = tokio_tungstenite::client_async_with_config(req, conn, Some(config));
     let (socket, response) = tokio::time::timeout(CONNECT_TIMEOUT, handshake)
         .await
         .map_err(|_| "サーバーが時間内に応答しませんでした".to_string())?
         .map_err(handshake_error)?;
-    let chosen = response
-        .headers()
-        .get("Sec-WebSocket-Protocol")
-        .and_then(|v| v.to_str().ok());
+    let chosen = response.headers().get("Sec-WebSocket-Protocol").and_then(|v| v.to_str().ok());
     if protocols.is_some() && chosen != Some(PROTOCOL) {
-        return Err("この Gateway は hermes-gateway-v1 に対応していません"
-            .to_string()
-            .into());
+        return Err("この Gateway は hermes-gateway-v1 に対応していません".to_string().into());
     }
     Ok(socket)
 }
@@ -718,34 +564,21 @@ mod tests {
         let ep = Endpoint::parse("http://127.0.0.1:9321").unwrap();
         assert!(!ep.secure);
         assert_eq!(ep.socket_base(), "ws://127.0.0.1:9321");
-        assert_eq!(
-            Endpoint::parse("http://[::1]:9321").unwrap().dial_host(),
-            "::1"
-        );
+        assert_eq!(Endpoint::parse("http://[::1]:9321").unwrap().dial_host(), "::1");
         assert!(Endpoint::parse("http://192.168.1.5:9321").is_err());
         assert!(Endpoint::parse("http://hermes.example.com").is_err());
     }
 
     #[test]
     fn paths_queries_and_credentials_are_refused() {
-        for bad in [
-            "https://h.example.com/chat",
-            "https://h.example.com/?x=1",
-            "https://u:p@h.example.com",
-            "ftp://h",
-            "",
-        ] {
+        for bad in ["https://h.example.com/chat", "https://h.example.com/?x=1", "https://u:p@h.example.com", "ftp://h", ""] {
             assert!(Endpoint::parse(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn responses_are_parsed_with_and_without_chunking() {
-        let r = parse_response(
-            b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2\r\n\r\n{\"ok\":true}",
-            true,
-        )
-        .unwrap();
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2\r\n\r\n{\"ok\":true}", true).unwrap();
         assert_eq!(r.status, 200);
         assert_eq!(r.header_values("set-cookie").count(), 2);
         assert_eq!(r.body, b"{\"ok\":true}");
@@ -759,51 +592,23 @@ mod tests {
     #[test]
     fn cut_off_responses_are_refused() {
         // Shorter than Content-Length, even when the stream ended.
-        assert!(
-            parse_response(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"ok\":true}",
-                true
-            )
-            .is_none()
-        );
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"ok\":true}", true).is_none());
         // A whole Content-Length body needs no clean close (TLS without close_notify).
-        let r = parse_response(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}",
-            false,
-        )
-        .unwrap();
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}", false).unwrap();
         assert_eq!(r.body, b"{\"ok\":true}");
         // A body with no length ends only with a clean close.
         assert!(parse_response(b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}", false).is_none());
         // Chunked: no closing empty line, or a chunk not followed by CRLF.
-        assert!(
-            parse_response(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n",
-                true
-            )
-            .is_none()
-        );
-        assert!(
-            parse_response(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nokXX0\r\n\r\n",
-                true
-            )
-            .is_none()
-        );
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n", true).is_none());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nokXX0\r\n\r\n", true).is_none());
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n", true).is_none());
     }
 
     /// Answers each request on `127.0.0.1` with the next of `replies`, and gives the request
     /// lines seen.
-    async fn server(
-        replies: &'static [&'static str],
-    ) -> (Endpoint, tokio::task::JoinHandle<Vec<String>>) {
+    async fn server(replies: &'static [&'static str]) -> (Endpoint, tokio::task::JoinHandle<Vec<String>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let ep = Endpoint::parse(&format!(
-            "http://127.0.0.1:{}",
-            listener.local_addr().unwrap().port()
-        ))
-        .unwrap();
+        let ep = Endpoint::parse(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
         let seen = tokio::spawn(async move {
             let mut seen = Vec::new();
             for reply in replies {
@@ -815,13 +620,7 @@ mod tests {
                     assert!(n > 0);
                     head.extend_from_slice(&chunk[..n]);
                 }
-                seen.push(
-                    String::from_utf8_lossy(&head)
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .to_string(),
-                );
+                seen.push(String::from_utf8_lossy(&head).lines().next().unwrap_or_default().to_string());
                 conn.write_all(reply.as_bytes()).await.unwrap();
                 conn.shutdown().await.unwrap();
             }
@@ -842,17 +641,11 @@ mod tests {
     async fn a_refused_socket_asks_once_more_and_wants_a_sign_in_only_when_the_session_is_over() {
         // Refused twice with tickets still given: not the session's fault.
         let (ep, seen) = server(&[TICKET, REFUSED, TICKET, REFUSED]).await;
-        assert!(matches!(
-            open(&ep, session()).await,
-            Err(Refusal::Failed(_))
-        ));
+        assert!(matches!(open(&ep, session()).await, Err(Refusal::Failed(_))));
         assert_eq!(seen.await.unwrap().len(), 4);
         // The session ended between the ticket and the socket: the next ticket says so.
         let (ep, seen) = server(&[TICKET, REFUSED, EXPIRED]).await;
-        assert!(matches!(
-            open(&ep, session()).await,
-            Err(Refusal::SignIn(_))
-        ));
+        assert!(matches!(open(&ep, session()).await, Err(Refusal::SignIn(_))));
         assert_eq!(seen.await.unwrap().len(), 3);
     }
 
@@ -862,11 +655,7 @@ mod tests {
         assert!(!ep.is_loopback());
         let refused = open(&ep, Auth::Token("t".into())).await.err();
         assert_eq!(refused, Some(Refusal::Failed(TOKEN_LOOPBACK_ONLY.into())));
-        assert!(
-            Endpoint::parse("http://localhost:9120")
-                .unwrap()
-                .is_loopback()
-        );
+        assert!(Endpoint::parse("http://localhost:9120").unwrap().is_loopback());
     }
 
     #[tokio::test]
@@ -874,20 +663,9 @@ mod tests {
         const FOUND: &str = "HTTP/1.1 200 OK\r\nContent-Length: 49\r\n\r\n{\"data_url\":\"data:image/png;base64,iVBORw0KGgo=\"}";
         const OUTSIDE: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
         let (ep, seen) = server(&[FOUND, OUTSIDE]).await;
-        assert_eq!(
-            media(&ep, &session(), "C:\\h e\\a.png").await.unwrap(),
-            b"\x89PNG\r\n\x1a\n"
-        );
-        assert!(
-            media(&ep, &session(), "/etc/a.png")
-                .await
-                .unwrap_err()
-                .contains("許した場所")
-        );
-        assert_eq!(
-            seen.await.unwrap()[0],
-            "GET /api/media?path=C%3A%5Ch+e%5Ca.png HTTP/1.1"
-        );
+        assert_eq!(media(&ep, &session(), "C:\\h e\\a.png").await.unwrap(), b"\x89PNG\r\n\x1a\n");
+        assert!(media(&ep, &session(), "/etc/a.png").await.unwrap_err().contains("許した場所"));
+        assert_eq!(seen.await.unwrap()[0], "GET /api/media?path=C%3A%5Ch+e%5Ca.png HTTP/1.1");
         assert_eq!(base64("TWE="), Some(b"Ma".to_vec()));
         assert_eq!(base64("a b"), None);
     }
@@ -915,10 +693,7 @@ mod tests {
         jar.apply("hermes_session_at_1=abc; HttpOnly; Max-Age=43200; Path=/; SameSite=lax");
         jar.apply("hermes_session_rt_1=def; HttpOnly; Max-Age=2592000; Path=/");
         jar.apply("hermes_session_at_1=ghi; Path=/");
-        assert_eq!(
-            jar.header(),
-            "hermes_session_rt_1=def; hermes_session_at_1=ghi"
-        );
+        assert_eq!(jar.header(), "hermes_session_rt_1=def; hermes_session_at_1=ghi");
         jar.apply("hermes_session_rt_1=\"\"; Max-Age=0; Path=/");
         jar.apply("hermes_session_at_1=x; max-age=-1");
         assert!(jar.is_empty());
@@ -928,9 +703,6 @@ mod tests {
         // Nothing that would end the header early goes back out.
         jar.apply("a=b\r\nX-Injected: 1");
         assert!(jar.is_empty());
-        assert_eq!(
-            Cookies::from_pairs(vec![("a".into(), "1".into()), ("a".into(), "2".into())]).header(),
-            "a=2"
-        );
+        assert_eq!(Cookies::from_pairs(vec![("a".into(), "1".into()), ("a".into(), "2".into())]).header(), "a=2");
     }
 }

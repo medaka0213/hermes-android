@@ -96,23 +96,15 @@ impl Mutation {
             Self::Delete => ("delete", json!({})),
             Self::Branch(row) => ("branch", json!({"through_message_id": row})),
             Self::Compress => ("compress", json!({})),
-            Self::Project(membership) => {
-                ("sidebar", json!({"project_membership": membership.wire()}))
-            }
+            Self::Project(membership) => ("sidebar", json!({"project_membership": membership.wire()})),
         }
     }
 
     fn failed(&self, reason: &str) -> String {
         if reason == "session_busy" {
             return match self {
-                Self::Branch(_) => {
-                    "実行中の会話は分岐できません。返信が終わってから、もう一度試してください。"
-                        .into()
-                }
-                Self::Compress => {
-                    "実行中の会話は圧縮できません。返信が終わってから、もう一度試してください。"
-                        .into()
-                }
+                Self::Branch(_) => "実行中の会話は分岐できません。返信が終わってから、もう一度試してください。".into(),
+                Self::Compress => "実行中の会話は圧縮できません。返信が終わってから、もう一度試してください。".into(),
                 _ => "実行中の会話は削除できません。停止してから、もう一度試してください。".into(),
             };
         }
@@ -169,11 +161,7 @@ pub(super) struct List {
 impl List {
     /// Nothing of another server's conversations.
     pub fn forget_server(&mut self) {
-        *self = Self {
-            query: std::mem::take(&mut self.query),
-            filter: self.filter,
-            ..Self::default()
-        };
+        *self = Self { query: std::mem::take(&mut self.query), filter: self.filter, ..Self::default() };
     }
 
     pub fn disconnected(&mut self) {
@@ -181,16 +169,13 @@ impl List {
         self.stale = false;
         if let Some(acting) = self.acting.as_mut().filter(|a| a.busy) {
             acting.busy = false;
-            acting.notice =
-                Some("接続が切れました。変更されたかどうかは、一覧で確認してください。".into());
+            acting.notice = Some("接続が切れました。変更されたかどうかは、一覧で確認してください。".into());
         }
     }
 }
 
 fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// How long before `now` something happened, in words; nothing for an unknown time.
@@ -218,17 +203,9 @@ fn one_line(value: &str, max: usize) -> String {
 }
 
 fn name_of(row: &SessionRow) -> String {
-    let title = if row.title.is_empty() {
-        &row.preview
-    } else {
-        &row.title
-    };
+    let title = if row.title.is_empty() { &row.preview } else { &row.title };
     let title = one_line(title, TITLE_BYTES);
-    if title.is_empty() {
-        chat::UNTITLED.to_string()
-    } else {
-        title
-    }
+    if title.is_empty() { chat::UNTITLED.to_string() } else { title }
 }
 
 impl App {
@@ -255,11 +232,7 @@ impl App {
 
     /// The actions of a conversation that left the list go with it.
     pub(super) fn drop_actions_of_the_gone(&mut self) {
-        let gone = self
-            .list
-            .acting
-            .as_ref()
-            .is_some_and(|a| !a.busy && !self.sessions.iter().any(|s| s.id == a.session));
+        let gone = self.list.acting.as_ref().is_some_and(|a| !a.busy && !self.sessions.iter().any(|s| s.id == a.session));
         if gone {
             self.list.acting = None;
         }
@@ -276,12 +249,7 @@ impl App {
 
     pub(super) fn read_activities(&mut self) {
         if !self.calls.values().any(|c| matches!(c, Call::Activities)) {
-            self.call(
-                "session.active_list",
-                json!({}),
-                Decode::Value,
-                Call::Activities,
-            );
+            self.call("session.active_list", json!({}), Decode::Value, Call::Activities);
         }
     }
 
@@ -296,26 +264,13 @@ impl App {
 
     /// What a listed conversation is doing. One subscribed to says so itself, at once.
     fn activity(&self, row: &SessionRow) -> Activity {
-        let subscribed: Option<&Live> = self
-            .chat
-            .live
-            .as_ref()
-            .filter(|l| l.session_id == row.id)
-            .or_else(|| self.chat.parked(&row.id));
+        let subscribed: Option<&Live> =
+            self.chat.live.as_ref().filter(|l| l.session_id == row.id).or_else(|| self.chat.parked(&row.id));
         match subscribed {
             Some(live) if live.waiting() => Activity::Waiting,
             Some(live) if live.running => Activity::Working,
             Some(_) => Activity::Idle,
-            None => self
-                .list
-                .activities
-                .get(&row.id)
-                .copied()
-                .unwrap_or(if row.running {
-                    Activity::Working
-                } else {
-                    Activity::Idle
-                }),
+            None => self.list.activities.get(&row.id).copied().unwrap_or(if row.running { Activity::Working } else { Activity::Idle }),
         }
     }
 
@@ -349,13 +304,7 @@ impl App {
             ListMsg::Open(session) => {
                 if self.gateway.is_some() && self.sessions.iter().any(|s| s.id == session) {
                     self.fling = None;
-                    self.list.acting = Some(Acting {
-                        session,
-                        step: Step::Choose,
-                        busy: false,
-                        notice: None,
-                        done: None,
-                    });
+                    self.list.acting = Some(Acting { session, step: Step::Choose, busy: false, notice: None, done: None });
                 }
             }
             ListMsg::Close => {
@@ -364,20 +313,10 @@ impl App {
                 }
             }
             ListMsg::Rename => {
-                let Some(acting) = self.list.acting.as_mut() else {
-                    return Task::none();
-                };
+                let Some(acting) = self.list.acting.as_mut() else { return Task::none() };
                 // From the whole stored title: what a label shows may be cut short.
                 let row = self.sessions.iter().find(|s| s.id == acting.session);
-                let title = row
-                    .map(|s| {
-                        if s.title.is_empty() {
-                            name_of(s)
-                        } else {
-                            s.title.clone()
-                        }
-                    })
-                    .unwrap_or_default();
+                let title = row.map(|s| if s.title.is_empty() { name_of(s) } else { s.title.clone() }).unwrap_or_default();
                 acting.step = Step::Rename(title);
                 acting.notice = None;
                 // By touch the keyboard comes when the field is tapped.
@@ -386,20 +325,12 @@ impl App {
                 }
             }
             ListMsg::Title(title) => {
-                if let Some(Acting {
-                    step: Step::Rename(typed),
-                    ..
-                }) = self.list.acting.as_mut()
-                {
+                if let Some(Acting { step: Step::Rename(typed), .. }) = self.list.acting.as_mut() {
                     *typed = title;
                 }
             }
             ListMsg::SaveTitle => {
-                if let Some(Acting {
-                    step: Step::Rename(title),
-                    ..
-                }) = &self.list.acting
-                {
+                if let Some(Acting { step: Step::Rename(title), .. }) = &self.list.acting {
                     let title = title.trim().to_string();
                     if !title.is_empty() {
                         self.act(Mutation::Rename(title));
@@ -415,12 +346,7 @@ impl App {
                 }
             }
             ListMsg::ConfirmDelete => {
-                if self
-                    .list
-                    .acting
-                    .as_ref()
-                    .is_some_and(|a| a.step == Step::Delete)
-                {
+                if self.list.acting.as_ref().is_some_and(|a| a.step == Step::Delete) {
                     self.act(Mutation::Delete);
                 }
             }
@@ -436,12 +362,7 @@ impl App {
                 if let Some(acting) = self.list.acting.as_mut().filter(|a| !a.busy) {
                     let session = acting.session.clone();
                     (acting.step, acting.notice, acting.done) = (Step::Projects(None), None, None);
-                    self.call(
-                        "projects.list",
-                        json!({}),
-                        Decode::Value,
-                        Call::Projects { session },
-                    );
+                    self.call("projects.list", json!({}), Decode::Value, Call::Projects { session });
                 }
             }
             ListMsg::Project(membership) => self.act(Mutation::Project(membership)),
@@ -451,12 +372,8 @@ impl App {
 
     /// The projects asked for, for the conversation whose actions are shown.
     pub(super) fn on_projects(&mut self, session: &str, reply: Reply) {
-        let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) else {
-            return;
-        };
-        let Step::Projects(listed) = &mut acting.step else {
-            return;
-        };
+        let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) else { return };
+        let Step::Projects(listed) = &mut acting.step else { return };
         let projects = match &reply {
             Reply::Value(result) => result.get("projects").and_then(Value::as_array),
             _ => None,
@@ -466,23 +383,14 @@ impl App {
             *listed = Some(Vec::new());
             return;
         };
-        let open = projects
-            .iter()
-            .filter(|p| p.get("archived").and_then(Value::as_bool) != Some(true));
-        let named = open.filter_map(|p| {
-            Some((
-                p.get("id")?.as_str()?.to_string(),
-                p.get("name")?.as_str()?.to_string(),
-            ))
-        });
+        let open = projects.iter().filter(|p| p.get("archived").and_then(Value::as_bool) != Some(true));
+        let named = open.filter_map(|p| Some((p.get("id")?.as_str()?.to_string(), p.get("name")?.as_str()?.to_string())));
         *listed = Some(named.collect());
     }
 
     /// Makes the change to the conversation whose actions are shown.
     fn act(&mut self, change: Mutation) {
-        let Some(acting) = self.list.acting.as_ref().filter(|a| !a.busy) else {
-            return;
-        };
+        let Some(acting) = self.list.acting.as_ref().filter(|a| !a.busy) else { return };
         let session = acting.session.clone();
         // A listed row carries no revision: the first try learns it from the refusal. A delete is
         // fenced on the execution generation too.
@@ -496,14 +404,7 @@ impl App {
         }
     }
 
-    pub(super) fn mutate(
-        &mut self,
-        session: String,
-        change: Mutation,
-        revision: u64,
-        generation: Option<u64>,
-        again: bool,
-    ) -> bool {
+    pub(super) fn mutate(&mut self, session: String, change: Mutation, revision: u64, generation: Option<u64>, again: bool) -> bool {
         let (operation, payload) = change.request();
         let request_id = self.chat.new_id();
         let mut params = json!({"session_id": session, "request_id": request_id, "expected_revision": revision,
@@ -512,41 +413,15 @@ impl App {
             params["expected_generation"] = json!(generation);
         }
         let profile = self.profiles.chosen.clone();
-        self.call(
-            "session.mutate",
-            params,
-            Decode::Mutation,
-            Call::Mutate {
-                session,
-                change,
-                again,
-                profile,
-            },
-        )
+        self.call("session.mutate", params, Decode::Mutation, Call::Mutate { session, change, again, profile })
     }
 
-    pub(super) fn on_mutated(
-        &mut self,
-        session: String,
-        change: Mutation,
-        again: bool,
-        profile: Option<String>,
-        reply: Reply,
-    ) -> Task<Msg> {
+    pub(super) fn on_mutated(&mut self, session: String, change: Mutation, again: bool, profile: Option<String>, reply: Reply) -> Task<Msg> {
         let reason = match reply {
             // Sent for the profile left: not sent again to the one shown.
-            Reply::Stale { .. } if !again && profile != self.profiles.chosen => {
-                "プロフィールを切り替えたため、変更は送り直しませんでした".to_string()
-            }
-            Reply::Stale {
-                revision,
-                generation,
-            } if !again => {
-                let generation = matches!(
-                    change,
-                    Mutation::Delete | Mutation::Branch(_) | Mutation::Compress
-                )
-                .then_some(generation);
+            Reply::Stale { .. } if !again && profile != self.profiles.chosen => "プロフィールを切り替えたため、変更は送り直しませんでした".to_string(),
+            Reply::Stale { revision, generation } if !again => {
+                let generation = matches!(change, Mutation::Delete | Mutation::Branch(_) | Mutation::Compress).then_some(generation);
                 if self.mutate(session.clone(), change.clone(), revision, generation, true) {
                     return Task::none();
                 }
@@ -593,15 +468,10 @@ impl App {
             }
             Mutation::Branch(_) => {
                 self.read_list();
-                let branch = result
-                    .get("branched_session_id")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty());
+                let branch = result.get("branched_session_id").and_then(Value::as_str).filter(|id| !id.is_empty());
                 return match branch {
                     // Opened only for whoever is still on the conversation it came from.
-                    Some(branch) if self.selected.as_deref() == Some(session) => {
-                        self.select(branch.to_string())
-                    }
+                    Some(branch) if self.selected.as_deref() == Some(session) => self.select(branch.to_string()),
                     Some(_) => Task::none(),
                     None => {
                         self.note(session, change.failed("分岐した会話が分かりません"));
@@ -626,27 +496,18 @@ impl App {
             Mutation::Project(_) => {
                 // A row does not say its project: the actions stay, and say it was done.
                 if let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) {
-                    (acting.step, acting.busy, acting.done) =
-                        (Step::Choose, false, Some("プロジェクトを変更しました"));
+                    (acting.step, acting.busy, acting.done) = (Step::Choose, false, Some("プロジェクトを変更しました"));
                 }
                 self.read_list();
                 return Task::none();
             }
         }
-        let shown = self
-            .list
-            .acting
-            .as_ref()
-            .is_some_and(|a| a.session == session);
+        let shown = self.list.acting.as_ref().is_some_and(|a| a.session == session);
         if shown {
             self.list.acting = None;
         }
         self.read_list();
-        if shown {
-            self.restore(Some(Scroller::List))
-        } else {
-            Task::none()
-        }
+        if shown { self.restore(Some(Scroller::List)) } else { Task::none() }
     }
 
     /// Takes a conversation that is no more out of the list, and closes it if it is open.
@@ -671,19 +532,11 @@ impl App {
     }
 
     pub(super) fn sidebar(&self) -> Element<'_, Msg> {
-        let width = if self.narrow() {
-            Length::Fill
-        } else {
-            Length::Fixed(SIDEBAR_WIDTH)
-        };
+        let width = if self.narrow() { Length::Fill } else { Length::Fixed(SIDEBAR_WIDTH) };
         if self.settings.shown {
             return panel(self.settings_view(), width);
         }
-        let session = self
-            .list
-            .acting
-            .as_ref()
-            .and_then(|a| Some((a, self.sessions.iter().find(|s| s.id == a.session)?)));
+        let session = self.list.acting.as_ref().and_then(|a| Some((a, self.sessions.iter().find(|s| s.id == a.session)?)));
         if let Some((acting, row)) = session {
             // Not a scroller itself: the list's own one is made anew when it comes back.
             return panel(scrolled(self.actions(acting, row)), width);
@@ -701,27 +554,18 @@ impl App {
         };
         let head = self.list_head();
         let rows = self.list_rows();
-        let beside = Padding {
-            right: BAR,
-            ..Padding::ZERO
-        };
+        let beside = Padding { right: BAR, ..Padding::ZERO };
         let body: Element<'_, Msg> = if self.opts.touch {
             scroller(column![head, rows].spacing(8).padding(beside).into()).into()
         } else {
-            column![head, scroller(container(rows).padding(beside).into())]
-                .spacing(8)
-                .into()
+            column![head, scroller(container(rows).padding(beside).into())].spacing(8).into()
         };
         let footer: Element<'_, Msg> = match (&self.recorder.csv_error, &self.last_record) {
             (Some(error), _) => text(error.as_str()).size(11).style(text::danger).into(),
             (None, Some(r)) => text(format!(
                 "前回の表示: {:.0} ms（{}・取得 {:.0} ms）",
                 r.draw_ms,
-                if r.cached {
-                    "キャッシュ"
-                } else {
-                    "取得"
-                },
+                if r.cached { "キャッシュ" } else { "取得" },
                 r.fetch_ms
             ))
             .size(11)
@@ -736,40 +580,18 @@ impl App {
     fn list_head(&self) -> Element<'_, Msg> {
         // Every part keeps its place, so that the search field keeps its focus (see
         // `composer_view`).
-        let who = self
-            .account
-            .as_ref()
-            .map(|(endpoint, user)| format!("{user} @ {}", endpoint.host))
-            .unwrap_or_default();
+        let who = self.account.as_ref().map(|(endpoint, user)| format!("{user} @ {}", endpoint.host)).unwrap_or_default();
         let who = text(who).size(12).style(text::secondary).width(Fill);
         let show = Msg::Settings(settings::SettingsMsg::Show);
-        let show = self.tappable(
-            text("設定").size(12),
-            show,
-            true,
-            Length::Shrink,
-            self.target([4, 10], [10, 12]),
-        );
+        let show = self.tappable(text("設定").size(12), show, true, Length::Shrink, self.target([4, 10], [10, 12]));
         let mut account = row![who, show].spacing(8).align_y(iced::Alignment::Center);
         if self.account.is_some() {
-            let out = self.tappable(
-                text("ログアウト").size(12),
-                Msg::SignOut,
-                true,
-                Length::Shrink,
-                self.target([4, 10], [10, 12]),
-            );
+            let out = self.tappable(text("ログアウト").size(12), Msg::SignOut, true, Length::Shrink, self.target([4, 10], [10, 12]));
             account = account.push(out);
         }
         let status: Element<'_, Msg> = match &self.phase {
-            Phase::Online => text(format!("接続中 · {} 件", self.sessions.len()))
-                .size(12)
-                .style(text::secondary)
-                .into(),
-            Phase::Connecting => text("接続しています…")
-                .size(12)
-                .style(text::secondary)
-                .into(),
+            Phase::Online => text(format!("接続中 · {} 件", self.sessions.len())).size(12).style(text::secondary).into(),
+            Phase::Connecting => text("接続しています…").size(12).style(text::secondary).into(),
             _ => Column::new().into(),
         };
         let failed: Element<'_, Msg> = match &self.save_error {
@@ -789,32 +611,15 @@ impl App {
             Column::new().into()
         } else {
             let msg = Msg::List(ListMsg::Search(String::new()));
-            self.tappable(
-                text("×").size(16),
-                msg,
-                false,
-                Length::Shrink,
-                self.target([4, 8], [8, 12]),
-            )
+            self.tappable(text("×").size(16), msg, false, Length::Shrink, self.target([4, 8], [8, 12]))
         };
-        let active = self
-            .sessions
-            .iter()
-            .filter(|s| self.activity(s) != Activity::Idle)
-            .count();
-        let active = if active == 0 {
-            "実行中・要対応".to_string()
-        } else {
-            format!("実行中・要対応 {active}")
-        };
+        let active = self.sessions.iter().filter(|s| self.activity(s) != Activity::Idle).count();
+        let active = if active == 0 { "実行中・要対応".to_string() } else { format!("実行中・要対応 {active}") };
         let chip = |label: String, filter: Filter| {
             let msg = Msg::List(ListMsg::Filter(filter));
             let padding = self.target([4, 8], [9, 10]);
             let chosen = self.list.filter == filter;
-            crate::access::choice(
-                self.tappable(text(label).size(12), msg, chosen, Length::Shrink, padding),
-                chosen,
-            )
+            crate::access::choice(self.tappable(text(label).size(12), msg, chosen, Length::Shrink, padding), chosen)
         };
         let filters = row![
             chip("すべて".into(), Filter::All),
@@ -822,21 +627,10 @@ impl App {
             chip("ピン留め".into(), Filter::Pinned),
         ]
         .spacing(4);
-        let search = row![search, clear]
-            .spacing(4)
-            .align_y(iced::Alignment::Center);
-        column![
-            account,
-            status,
-            failed,
-            self.profile_chips(),
-            self.shared_banner(),
-            new,
-            search,
-            filters
-        ]
-        .spacing(6)
-        .into()
+        let search = row![search, clear].spacing(4).align_y(iced::Alignment::Center);
+        column![account, status, failed, self.profile_chips(), self.shared_banner(), new, search, filters]
+            .spacing(6)
+            .into()
     }
 
     fn list_rows(&self) -> Element<'_, Msg> {
@@ -845,11 +639,7 @@ impl App {
         let now = now();
         let rows = self.listed();
         if rows.is_empty() && !self.sessions.is_empty() {
-            list = list.push(
-                text("条件に一致する会話がありません")
-                    .size(12)
-                    .style(text::secondary),
-            );
+            list = list.push(text("条件に一致する会話がありません").size(12).style(text::secondary));
         }
         for session in rows {
             let selected = self.selected.as_deref() == Some(session.id.as_str());
@@ -862,62 +652,31 @@ impl App {
             };
             detail = match self.marks.badge(session) {
                 Some(marks::Badge::Unread) => detail.push(text("● 未読").size(11)),
-                Some(marks::Badge::Failed) => {
-                    detail.push(text("失敗").size(11).style(text::danger))
-                }
+                Some(marks::Badge::Failed) => detail.push(text("失敗").size(11).style(text::danger)),
                 None => detail,
             };
             let when = ago(session.last_active, now);
             let count = format!("{} 件", session.messages);
-            let about = if when.is_empty() {
-                count
-            } else {
-                format!("{when} · {count}")
-            };
+            let about = if when.is_empty() { count } else { format!("{when} · {count}") };
             detail = detail.push(text(about).size(11).style(text::secondary));
-            let mut label =
-                column![text(format!("{pin}{}", name_of(session))).size(14), detail].spacing(2);
+            let mut label = column![text(format!("{pin}{}", name_of(session))).size(14), detail].spacing(2);
             // Without the Markdown marks: it is read here, not rendered.
             let reply = one_line(&plain(&session.last_reply), REPLY_BYTES);
             if !reply.is_empty() {
                 label = label.push(text(reply).size(11).style(text::secondary));
             }
-            let open = self.tappable(
-                label,
-                Msg::Select(session.id.clone()),
-                selected,
-                Fill,
-                padding,
-            );
+            let open = self.tappable(label, Msg::Select(session.id.clone()), selected, Fill, padding);
             let open = crate::access::choice(open, selected);
             let entry: Element<'_, Msg> = if self.gateway.is_some() {
                 let msg = Msg::List(ListMsg::Open(session.id.clone()));
-                let more = self.tappable(
-                    text("…").size(16),
-                    msg,
-                    false,
-                    Length::Shrink,
-                    self.target([6, 8], [14, 12]),
-                );
-                let more = crate::access::pressable_as(
-                    more,
-                    crate::access::Button {
-                        name: Some("会話の操作"),
-                        ..Default::default()
-                    },
-                );
-                row![open, more]
-                    .spacing(2)
-                    .align_y(iced::Alignment::Center)
-                    .into()
+                let more = self.tappable(text("…").size(16), msg, false, Length::Shrink, self.target([6, 8], [14, 12]));
+                let more = crate::access::pressable_as(more, crate::access::Button { name: Some("会話の操作"), ..Default::default() });
+                row![open, more].spacing(2).align_y(iced::Alignment::Center).into()
             } else {
                 open
             };
             list = list.push(if self.opts.touch {
-                crate::touch::on_hold(
-                    entry,
-                    Msg::Hold(Box::new(Msg::List(ListMsg::Open(session.id.clone())))),
-                )
+                crate::touch::on_hold(entry, Msg::Hold(Box::new(Msg::List(ListMsg::Open(session.id.clone())))))
             } else {
                 entry
             });
@@ -926,11 +685,7 @@ impl App {
             list = list.push(text(error.as_str()).size(12).style(text::danger));
             // Connected, so the reconnect button is not there: ask for the list again here.
             if self.gateway.is_some() {
-                list = list.push(self.action(
-                    text("一覧を読み直す").size(12),
-                    Msg::ReloadList,
-                    [4, 10],
-                ));
+                list = list.push(self.action(text("一覧を読み直す").size(12), Msg::ReloadList, [4, 10]));
             }
         }
         list.width(Fill).into()
@@ -941,23 +696,11 @@ impl App {
         let free = self.gateway.is_some() && !acting.busy;
         let choose = |msg: ListMsg| free.then_some(Msg::List(msg));
         let back = text("‹ 一覧").size(14);
-        let back = self.tappable(
-            back,
-            Msg::List(ListMsg::Close),
-            false,
-            Length::Shrink,
-            self.target([4, 8], [12, 12]),
-        );
-        let mut panel = column![back, text(name_of(session)).size(15)]
-            .spacing(10)
-            .width(Fill);
+        let back = self.tappable(back, Msg::List(ListMsg::Close), false, Length::Shrink, self.target([4, 8], [12, 12]));
+        let mut panel = column![back, text(name_of(session)).size(15)].spacing(10).width(Fill);
         panel = match &acting.step {
             Step::Choose => {
-                let pin = if session.pinned {
-                    "ピン留めを解除"
-                } else {
-                    "先頭にピン留め"
-                };
+                let pin = if session.pinned { "ピン留めを解除" } else { "先頭にピン留め" };
                 panel
                     .push(self.command("名前を変更", choose(ListMsg::Rename), false))
                     .push(self.command(pin, choose(ListMsg::Pin(!session.pinned)), false))
@@ -973,40 +716,21 @@ impl App {
                     .size(14)
                     .padding(self.target([6, 8], [10, 10]));
                 let save = choose(ListMsg::SaveTitle).filter(|_| !title.trim().is_empty());
-                let buttons = row![
-                    self.command("保存", save, true),
-                    self.command("やめる", Some(Msg::List(ListMsg::Close)), false)
-                ];
+                let buttons = row![self.command("保存", save, true), self.command("やめる", Some(Msg::List(ListMsg::Close)), false)];
                 panel.push(field).push(buttons.spacing(12))
             }
-            Step::Projects(None) => panel.push(
-                text("プロジェクトを読み込み中…")
-                    .size(12)
-                    .style(text::secondary),
-            ),
+            Step::Projects(None) => panel.push(text("プロジェクトを読み込み中…").size(12).style(text::secondary)),
             Step::Projects(Some(projects)) => {
                 for (id, name) in projects {
                     let into = ListMsg::Project(Membership::Assigned(id.clone()));
                     panel = panel.push(self.command(name.as_str(), choose(into), false));
                 }
                 if projects.is_empty() {
-                    panel = panel.push(
-                        text("移せるプロジェクトがありません")
-                            .size(12)
-                            .style(text::secondary),
-                    );
+                    panel = panel.push(text("移せるプロジェクトがありません").size(12).style(text::secondary));
                 }
                 panel
-                    .push(self.command(
-                        "どのプロジェクトにも入れない",
-                        choose(ListMsg::Project(Membership::Detached)),
-                        false,
-                    ))
-                    .push(self.command(
-                        "作業フォルダーで自動的に決める",
-                        choose(ListMsg::Project(Membership::Auto)),
-                        false,
-                    ))
+                    .push(self.command("どのプロジェクトにも入れない", choose(ListMsg::Project(Membership::Detached)), false))
+                    .push(self.command("作業フォルダーで自動的に決める", choose(ListMsg::Project(Membership::Auto)), false))
             }
             Step::Delete => {
                 let warning = "この会話を完全に削除しますか？元に戻せません。";
@@ -1014,9 +738,7 @@ impl App {
                     self.command("削除する", choose(ListMsg::ConfirmDelete), true),
                     self.command("やめる", Some(Msg::List(ListMsg::Close)), false)
                 ];
-                panel
-                    .push(text(warning).size(13).style(text::danger))
-                    .push(buttons.spacing(12))
+                panel.push(text(warning).size(13).style(text::danger)).push(buttons.spacing(12))
             }
         };
         if acting.busy {
@@ -1034,38 +756,19 @@ impl App {
 
 /// The side of the window the list is in.
 fn panel(content: Element<'_, Msg>, width: Length) -> Element<'_, Msg> {
-    container(content)
-        .width(width)
-        .height(Fill)
-        .padding(10)
-        .style(container::rounded_box)
-        .into()
+    container(content).width(width).height(Fill).padding(10).style(container::rounded_box).into()
 }
 
 /// Content that scrolls in the list's place, clear of the scroll bar.
 pub(super) fn scrolled(content: Element<'_, Msg>) -> Element<'_, Msg> {
-    let beside = Padding {
-        right: BAR,
-        ..Padding::ZERO
-    };
-    scrollable(container(content).padding(beside))
-        .height(Fill)
-        .width(Fill)
-        .into()
+    let beside = Padding { right: BAR, ..Padding::ZERO };
+    scrollable(container(content).padding(beside)).height(Fill).width(Fill).into()
 }
 
 fn scroller(content: Element<'_, Msg>) -> scrollable::Scrollable<'_, Msg> {
-    scrollable(content)
-        .id(list_id())
-        .width(Fill)
-        .height(Fill)
-        .on_scroll(|v| {
-            Msg::ListScrolled(ListView {
-                offset: v.absolute_offset().y,
-                bounds: v.bounds().size(),
-                content: v.content_bounds().size(),
-            })
-        })
+    scrollable(content).id(list_id()).width(Fill).height(Fill).on_scroll(|v| {
+        Msg::ListScrolled(ListView { offset: v.absolute_offset().y, bounds: v.bounds().size(), content: v.content_bounds().size() })
+    })
 }
 
 fn rename_id() -> iced::widget::Id {
@@ -1090,19 +793,9 @@ mod tests {
         fn new() -> Self {
             let (mut app, _) = App::new(Options::default(), Instant::now());
             let (handle, sent) = Handle::detached();
-            let _ = app.on_gateway(Event::Connected {
-                handle,
-                cookies: None,
-            });
-            let mut bench = Self {
-                app,
-                sent,
-                waiting: Vec::new(),
-            };
-            bench.read(vec![
-                listed("a", "朝の相談", 200.0),
-                listed("b", "Build fix", 100.0),
-            ]);
+            let _ = app.on_gateway(Event::Connected { handle, cookies: None });
+            let mut bench = Self { app, sent, waiting: Vec::new() };
+            bench.read(vec![listed("a", "朝の相談", 200.0), listed("b", "Build fix", 100.0)]);
             bench
         }
 
@@ -1130,23 +823,14 @@ mod tests {
         /// The first call of this method not yet looked at; the others stay.
         fn call(&mut self, method: &str) -> (u64, Value) {
             self.collect();
-            let at = self
-                .waiting
-                .iter()
-                .position(|c| c.1 == method)
-                .unwrap_or_else(|| panic!("no {method} in {:?}", self.waiting));
+            let at = self.waiting.iter().position(|c| c.1 == method).unwrap_or_else(|| panic!("no {method} in {:?}", self.waiting));
             let found = self.waiting.remove(at);
             (found.0, found.2)
         }
 
         fn answer(&mut self, id: u64, reply: Reply) {
             let at = Instant::now();
-            let _ = self.app.on_gateway(Event::Reply {
-                id,
-                reply,
-                received: at,
-                decoded: at,
-            });
+            let _ = self.app.on_gateway(Event::Reply { id, reply, received: at, decoded: at });
         }
 
         fn send(&mut self, msg: ListMsg) {
@@ -1158,31 +842,15 @@ mod tests {
         }
 
         fn row(&self, id: &str) -> SessionRow {
-            self.app
-                .sessions
-                .iter()
-                .find(|s| s.id == id)
-                .unwrap()
-                .clone()
+            self.app.sessions.iter().find(|s| s.id == id).unwrap().clone()
         }
 
         fn notice(&self) -> Option<&str> {
-            self.app
-                .list
-                .acting
-                .as_ref()
-                .and_then(|a| a.notice.as_deref())
+            self.app.list.acting.as_ref().and_then(|a| a.notice.as_deref())
         }
 
         fn changed(&mut self) {
-            let event = GatewayEvent {
-                kind: "sessions.changed".into(),
-                session_id: String::new(),
-                payload: json!({}),
-                seq: None,
-                replay_epoch: String::new(),
-                execution_generation: None,
-            };
+            let event = GatewayEvent { kind: "sessions.changed".into(), session_id: String::new(), payload: json!({}), seq: None, replay_epoch: String::new(), execution_generation: None };
             let _ = self.app.on_gateway(Event::Notify(Box::new(event)));
         }
     }
@@ -1190,12 +858,7 @@ mod tests {
     use hermes_core::live::GatewayEvent;
 
     fn listed(id: &str, title: &str, last_active: f64) -> SessionRow {
-        SessionRow {
-            id: id.into(),
-            title: title.into(),
-            last_active,
-            ..SessionRow::default()
-        }
+        SessionRow { id: id.into(), title: title.into(), last_active, ..SessionRow::default() }
     }
 
     #[test]
@@ -1218,9 +881,7 @@ mod tests {
         t.app.sessions[0].title = long.clone();
         t.send(ListMsg::Open("a".into()));
         t.send(ListMsg::Rename);
-        assert!(
-            matches!(&t.app.list.acting, Some(Acting { step: Step::Rename(typed), .. }) if *typed == long)
-        );
+        assert!(matches!(&t.app.list.acting, Some(Acting { step: Step::Rename(typed), .. }) if *typed == long));
     }
 
     #[test]
@@ -1240,10 +901,7 @@ mod tests {
         assert_eq!(t.ids(), vec!["a"]);
         t.read(vec![listed("c", "new", 300.0)]);
         assert_eq!(t.ids(), vec!["c"]);
-        assert!(
-            t.drain().iter().all(|c| c.1 != "session.list"),
-            "and then it rests"
-        );
+        assert!(t.drain().iter().all(|c| c.1 != "session.list"), "and then it rests");
     }
 
     #[test]
@@ -1254,10 +912,7 @@ mod tests {
         let _ = t.app.select("a".into());
         t.drain();
         t.changed();
-        assert!(
-            t.drain().is_empty(),
-            "the conversation is in front of a narrow window"
-        );
+        assert!(t.drain().is_empty(), "the conversation is in front of a narrow window");
         let _ = t.app.update(Msg::Back);
         t.call("session.list");
     }
@@ -1266,24 +921,14 @@ mod tests {
     fn what_conversations_are_doing_is_asked_for_and_shown() {
         let mut t = Bench::new();
         let (id, _) = t.call("session.active_list");
-        t.answer(
-            id,
-            Reply::Value(json!({"sessions": [{"id": "b", "status": "waiting"}]})),
-        );
+        t.answer(id, Reply::Value(json!({"sessions": [{"id": "b", "status": "waiting"}]})));
         assert_eq!(t.app.activity(&t.row("b")), Activity::Waiting);
         assert_eq!(t.app.activity(&t.row("a")), Activity::Idle);
         t.send(ListMsg::Filter(Filter::Active));
         assert_eq!(t.ids(), vec!["b"]);
         t.send(ListMsg::Poll);
         t.send(ListMsg::Poll);
-        assert_eq!(
-            t.drain()
-                .iter()
-                .filter(|c| c.1 == "session.active_list")
-                .count(),
-            1,
-            "one question at a time"
-        );
+        assert_eq!(t.drain().iter().filter(|c| c.1 == "session.active_list").count(), 1, "one question at a time");
     }
 
     #[test]
@@ -1309,24 +954,12 @@ mod tests {
         t.send(ListMsg::Title("  直した名前  ".into()));
         t.send(ListMsg::SaveTitle);
         let (id, params) = t.call("session.mutate");
-        assert_eq!(
-            (
-                params["operation"].as_str(),
-                params["expected_revision"].as_u64()
-            ),
-            (Some("rename"), Some(0))
-        );
+        assert_eq!((params["operation"].as_str(), params["expected_revision"].as_u64()), (Some("rename"), Some(0)));
         assert_eq!(params["payload"]["title"], "直した名前");
         assert!(params.get("expected_generation").is_none());
         t.send(ListMsg::SaveTitle);
         assert!(t.drain().is_empty(), "one change at a time");
-        t.answer(
-            id,
-            Reply::Stale {
-                revision: 3,
-                generation: 1,
-            },
-        );
+        t.answer(id, Reply::Stale { revision: 3, generation: 1 });
         let (again, retried) = t.call("session.mutate");
         assert_eq!(retried["expected_revision"], 3);
         assert_ne!(retried["request_id"], params["request_id"]);
@@ -1347,28 +980,10 @@ mod tests {
         t.send(ListMsg::Delete);
         t.send(ListMsg::ConfirmDelete);
         let (id, params) = t.call("session.mutate");
-        assert_eq!(
-            (
-                params["operation"].as_str(),
-                params["expected_generation"].as_u64()
-            ),
-            (Some("delete"), Some(0))
-        );
-        t.answer(
-            id,
-            Reply::Stale {
-                revision: 1,
-                generation: 2,
-            },
-        );
+        assert_eq!((params["operation"].as_str(), params["expected_generation"].as_u64()), (Some("delete"), Some(0)));
+        t.answer(id, Reply::Stale { revision: 1, generation: 2 });
         let (again, params) = t.call("session.mutate");
-        assert_eq!(
-            (
-                params["expected_revision"].as_u64(),
-                params["expected_generation"].as_u64()
-            ),
-            (Some(1), Some(2))
-        );
+        assert_eq!((params["expected_revision"].as_u64(), params["expected_generation"].as_u64()), (Some(1), Some(2)));
         t.answer(again, Reply::Value(json!({"deleted_ids": ["b"]})));
         assert_eq!(t.ids(), vec!["a"]);
         assert!(t.app.selected.is_none() && t.app.thread.is_none() && t.app.pane == Pane::List);
@@ -1384,11 +999,7 @@ mod tests {
         let (id, _) = t.call("session.mutate");
         t.answer(id, Reply::Failed("session_busy".into()));
         assert_eq!(t.ids(), vec!["a", "b"]);
-        assert!(
-            t.notice().is_some_and(|n| n.contains("停止してから")),
-            "{:?}",
-            t.notice()
-        );
+        assert!(t.notice().is_some_and(|n| n.contains("停止してから")), "{:?}", t.notice());
         // Back closes the actions before anything else.
         let _ = t.app.update(Msg::Back);
         assert!(t.app.list.acting.is_none());
@@ -1400,10 +1011,7 @@ mod tests {
         t.drain();
         t.send(ListMsg::Open("a".into()));
         t.send(ListMsg::Archive);
-        let _ = t.app.on_gateway(Event::Disconnected {
-            reason: "r".into(),
-            sign_in: false,
-        });
+        let _ = t.app.on_gateway(Event::Disconnected { reason: "r".into(), sign_in: false });
         assert!(t.notice().is_some_and(|n| n.contains("接続が切れました")));
         assert_eq!(t.ids(), vec!["a", "b"]);
     }
@@ -1434,19 +1042,13 @@ mod tests {
         assert!(t.app.selected.is_none() && t.app.sessions.is_empty());
         let (live, params) = t.call("session.list");
         assert_eq!(params["profile"], "work");
-        t.answer(
-            live,
-            Reply::Sessions(vec![listed("w", "仕事の相談", 300.0)]),
-        );
+        t.answer(live, Reply::Sessions(vec![listed("w", "仕事の相談", 300.0)]));
         let (stored, params) = t.call("session.list");
         assert_eq!(params["profile"], "work");
         t.answer(stored, Reply::Sessions(Vec::new()));
         let _ = t.app.select("w".into());
         let (_, params) = t.call("session.resume");
-        assert_eq!(
-            (params["session_id"].as_str(), params["profile"].as_str()),
-            (Some("w"), Some("work"))
-        );
+        assert_eq!((params["session_id"].as_str(), params["profile"].as_str()), (Some("w"), Some("work")));
         // Nothing says when that profile's list changes, so the poll reads it.
         t.drain();
         t.app.calls.clear();
@@ -1466,13 +1068,7 @@ mod tests {
         let mut t = Bench::new();
         t.drain();
         // A conversation not listed yet, with something typed, and one still being subscribed to.
-        t.app.sessions.insert(
-            0,
-            SessionRow {
-                id: "new".into(),
-                ..SessionRow::default()
-            },
-        );
+        t.app.sessions.insert(0, SessionRow { id: "new".into(), ..SessionRow::default() });
         let _ = t.app.select("new".into());
         t.app.chat.composer = iced::widget::text_editor::Content::with_text("書きかけ");
         let (attach, _) = t.call("session.resume");
@@ -1482,11 +1078,7 @@ mod tests {
                               "execution_generation": 1, "running": false, "pending": [], "prompts": []});
         t.answer(attach, Reply::Value(snapshot));
         let (_, params) = t.call("session.detach");
-        assert_eq!(
-            (params["session_id"].as_str(), params.get("profile")),
-            (Some("new"), None),
-            "where it began"
-        );
+        assert_eq!((params["session_id"].as_str(), params.get("profile")), (Some("new"), None), "where it began");
         // Back: it is still there, with what was typed.
         t.send(ListMsg::Profile(None));
         assert!(t.app.sessions.iter().any(|s| s.id == "new"));
@@ -1504,23 +1096,14 @@ mod tests {
         let (id, _) = t.call("projects.list");
         let projects = json!([{"id": "p_1", "name": "確認用", "archived": false}, {"id": "p_2", "name": "昔の", "archived": true}]);
         t.answer(id, Reply::Value(json!({"projects": projects})));
-        assert_eq!(
-            t.app.list.acting.as_ref().unwrap().step,
-            Step::Projects(Some(vec![("p_1".into(), "確認用".into())]))
-        );
+        assert_eq!(t.app.list.acting.as_ref().unwrap().step, Step::Projects(Some(vec![("p_1".into(), "確認用".into())])));
         t.send(ListMsg::Project(Membership::Assigned("p_1".into())));
         let (id, params) = t.call("session.mutate");
         assert_eq!(params["operation"], "sidebar");
-        assert_eq!(
-            params["payload"],
-            json!({"project_membership": {"state": "assigned", "project_id": "p_1"}})
-        );
+        assert_eq!(params["payload"], json!({"project_membership": {"state": "assigned", "project_id": "p_1"}}));
         t.answer(id, Reply::Value(json!({"session_id": "a", "revision": 1})));
         let acting = t.app.list.acting.as_ref().unwrap();
-        assert_eq!(
-            (acting.busy, acting.done),
-            (false, Some("プロジェクトを変更しました"))
-        );
+        assert_eq!((acting.busy, acting.done), (false, Some("プロジェクトを変更しました")));
     }
 
     #[test]
@@ -1528,44 +1111,22 @@ mod tests {
         let mut t = Bench::new();
         t.drain();
         t.changed();
-        let grown = SessionRow {
-            messages: 2,
-            ..listed("a", "朝の相談", 300.0)
-        };
+        let grown = SessionRow { messages: 2, ..listed("a", "朝の相談", 300.0) };
         t.read(vec![grown.clone(), listed("b", "Build fix", 100.0)]);
         assert_eq!(t.app.marks.badge(&grown), Some(marks::Badge::Unread));
         let (id, params) = t.call("session.events.since");
         assert_eq!(params, json!({"session_id": "a"}));
         t.answer(id, Reply::Value(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": true, "events": []})));
         let (id, params) = t.call("session.events.since");
-        assert_eq!(
-            (
-                params["replay_epoch"].as_str(),
-                params["last_sequence"].as_i64()
-            ),
-            (Some("e"), Some(0))
-        );
+        assert_eq!((params["replay_epoch"].as_str(), params["last_sequence"].as_i64()), (Some("e"), Some(0)));
         let failed = json!({"type": "message.complete", "session_id": "a", "seq": 8, "replay_epoch": "e", "payload": {"status": "error"}});
         t.answer(id, Reply::Value(json!({"replay_epoch": "e", "latest_seq": 9, "snapshot_required": false, "events": [failed]})));
         assert_eq!(t.app.marks.badge(&grown), Some(marks::Badge::Failed));
         // Opened, it is read once its rows are in.
         let _ = t.app.update(Msg::Select("a".into()));
-        assert_eq!(
-            t.app.marks.badge(&grown),
-            Some(marks::Badge::Failed),
-            "not read before its rows are in"
-        );
+        assert_eq!(t.app.marks.badge(&grown), Some(marks::Badge::Failed), "not read before its rows are in");
         let (id, _) = t.call("session.transcript");
-        let page = Page {
-            session_id: "a".into(),
-            rows: 0,
-            entries: Vec::new(),
-            trailing: Work::default(),
-            next_cursor: None,
-            reset: false,
-            frame_bytes: 0,
-            markdown: Vec::new(),
-        };
+        let page = Page { session_id: "a".into(), rows: 0, entries: Vec::new(), trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
         t.answer(id, Reply::Transcript(Box::new(page)));
         // Any change of the screen is what marks it read.
         let _ = t.app.update(Msg::List(ListMsg::Search(String::new())));
@@ -1575,16 +1136,8 @@ mod tests {
     #[test]
     fn times_are_told_from_now() {
         let now = 40_000_000.0;
-        for (before, told) in [
-            (0.0, "たった今"),
-            (59.0, "たった今"),
-            (60.0, "1分前"),
-            (3_600.0, "1時間前"),
-            (86_400.0 * 2.0, "2日前"),
-            (86_400.0 * 15.0, "2週間前"),
-            (86_400.0 * 70.0, "2か月前"),
-            (86_400.0 * 400.0, "1年前"),
-        ] {
+        for (before, told) in [(0.0, "たった今"), (59.0, "たった今"), (60.0, "1分前"), (3_600.0, "1時間前"), (86_400.0 * 2.0, "2日前"),
+            (86_400.0 * 15.0, "2週間前"), (86_400.0 * 70.0, "2か月前"), (86_400.0 * 400.0, "1年前")] {
             assert_eq!(ago(now - before, now), told);
         }
         assert_eq!(ago(0.0, now), "");
