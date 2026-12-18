@@ -1,6 +1,11 @@
 package io.github.medaka0213.hermes.lite;
 
 import android.Manifest;
+import android.app.Dialog;
+import android.graphics.Bitmap;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.FrameLayout;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -144,6 +149,33 @@ public final class HermesActivity extends GameActivity {
             mSurfaceView.dispatchTouchEvent(event);
             event.recycle();
         }
+    }
+
+    /** An image of a reply, full screen: called by the native code once it is read. */
+    public void showImage(byte[] data, String name) {
+        Bitmap image = ZoomImageView.decode(data);
+        runOnUiThread(() -> {
+            if (image == null) {
+                Toast.makeText(this, "画像を開けませんでした", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Dialog full = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            ZoomImageView view = new ZoomImageView(this);
+            view.setImageBitmap(image);
+            view.setContentDescription(name);
+            Button close = new Button(this);
+            close.setText("閉じる");
+            close.setOnClickListener(v -> full.dismiss());
+            FrameLayout frame = new FrameLayout(this);
+            frame.addView(view);
+            int margin = (int) (16 * getResources().getDisplayMetrics().density);
+            FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+            corner.setMargins(margin, margin, margin, margin);
+            frame.addView(close, corner);
+            full.setContentView(frame);
+            full.show();
+        });
     }
 
     /** What is on screen, for a screen reader: called by the native code after it changes. */

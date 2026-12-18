@@ -112,6 +112,8 @@ pub struct Options {
     pub paste: Option<fn() -> Option<String>>,
     /// Shows a text with the platform's own selection, where it has one (Android).
     pub select: Option<fn(String)>,
+    /// Shows an image a reply names, given its bytes and file name.
+    pub show_image: Option<fn(Vec<u8>, String)>,
     /// Tells a screen reader what is on screen, and whether one is on (Android's TalkBack).
     pub reader: Option<fn(&[access::Node])>,
     pub reading: Option<fn() -> BoxStream<'static, bool>>,
@@ -391,6 +393,10 @@ pub struct App {
     marks: marks::Marks,
     /// A screen reader is on: the screen is read for it after what changes it.
     reading: bool,
+    /// Images being read from the Gateway, by path.
+    fetching: std::collections::HashSet<String>,
+    /// Counts what images are asked for: the conversations of one account and profile.
+    image_epoch: u64,
     /// A reading is on its way.
     reading_due: bool,
     /// What the reader was last told.
@@ -459,6 +465,9 @@ pub enum Msg {
     Clip(clipboard::ClipMsg),
     /// A screen reader was turned on or off.
     Reading(bool),
+    /// An image a reply names is wanted, and has been read from the Gateway.
+    OpenImage(String),
+    Image { path: String, result: Result<Vec<u8>, String>, epoch: u64 },
     /// Time to read the screen again, and what was read.
     Describe,
     Described(Vec<access::Node>),
@@ -606,6 +615,8 @@ impl App {
             profiles: profile::Profiles::new(opts.settings.as_ref().map(|p| p.with_file_name("profile.json"))),
             marks: marks::Marks::load(opts.settings.as_ref().map(|p| p.with_file_name("seen.json"))),
             reading: false,
+            fetching: Default::default(),
+            image_epoch: 0,
             reading_due: false,
             read: Vec::new(),
             reads: 0,
@@ -756,6 +767,8 @@ impl App {
     }
 
     fn forget_conversations(&mut self) {
+        self.image_epoch += 1;
+        self.fetching.clear();
         self.chat = chat::Chat::default();
         self.commands = command::Commands::default();
         self.clip = clipboard::Clip::default();
@@ -1131,6 +1144,43 @@ impl App {
         }
     }
 
+    /// A button for an image a reply names; dead while it is being read.
+    fn image_button(&self, path: &str) -> Element<'_, Msg> {
+        let name = transcript::file_name(path);
+        if self.fetching.contains(path) {
+            return self.command(format!("画像を読み込み中… {name}"), None, false);
+        }
+        self.command(format!("画像を開く: {name}"), Some(Msg::OpenImage(path.to_string())), false)
+    }
+
+    /// Reads an image from the Gateway, as the account shown.
+    fn open_image(&mut self, path: String) -> Task<Msg> {
+        let Some((endpoint, auth)) = self.media_source() else {
+            self.chat.notice = Some("Gateway に接続していません".into());
+            return Task::none();
+        };
+        if !self.fetching.insert(path.clone()) {
+            return Task::none();
+        }
+        let (asked, epoch) = (path.clone(), self.image_epoch);
+        let fetch = async move { net::media(&endpoint, &auth, &asked).await };
+        Task::perform(fetch, move |result| Msg::Image { path: path.clone(), result, epoch })
+    }
+
+    /// Where and as whom to read from the Gateway over HTTP.
+    fn media_source(&self) -> Option<(Endpoint, Auth)> {
+        let Some((endpoint, user)) = &self.account else {
+            let endpoint = self.connection.as_ref()?.endpoint.clone();
+            let token = std::fs::read_to_string(self.opts.token_file.as_ref()?).ok()?;
+            return Some((endpoint, Auth::Token(token.trim().to_string())));
+        };
+        // What receives notifications may have renewed the cookies meanwhile.
+        let kept = self.opts.vault.as_ref().and_then(|v| v.load()).and_then(|data| SavedLogin::from_bytes(&data));
+        let mine = |l: &SavedLogin| l.origin == endpoint.origin() && l.user == *user && !l.cookies.is_empty();
+        let login = kept.filter(mine).or_else(|| self.login.clone().filter(mine))?;
+        Some((endpoint.clone(), Auth::Session(login.cookies)))
+    }
+
     /// Records what the list says is new, and asks whether the unread ones ended in failure.
     fn check_unread(&mut self) {
         self.marks.listed(&self.sessions, self.list.requested);
@@ -1305,6 +1355,20 @@ impl App {
                 }
             }
             Msg::Clip(msg) => self.clip_update(msg),
+            Msg::OpenImage(path) => return self.open_image(path),
+            // One asked for by an account or profile since left is for nobody.
+            Msg::Image { epoch, .. } if epoch != self.image_epoch => {}
+            Msg::Image { path, result, .. } => {
+                self.fetching.remove(&path);
+                match result {
+                    Ok(bytes) => {
+                        if let Some(show) = self.opts.show_image {
+                            show(bytes, transcript::file_name(&path).to_string());
+                        }
+                    }
+                    Err(reason) => self.chat.notice = Some(reason),
+                }
+            }
             Msg::Reading(on) => {
                 self.reading = on;
                 self.reading_due = false;
@@ -1981,7 +2045,7 @@ impl App {
         let session = thread.session_id.clone();
         for (key, source) in wanted {
             if !self.md.touch(&session, key) {
-                let items = markdown::parse(&source).collect();
+                let items = markdown::parse(&transcript::without_media(&source)).collect();
                 self.md.insert(&session, key, items, source.len());
             }
         }
@@ -2185,6 +2249,9 @@ impl App {
                         None => text(entry.text.as_str()).size(15).into(),
                     };
                     parts = parts.push(content);
+                }
+                for path in transcript::media(&entry.text) {
+                    parts = parts.push(self.image_button(path));
                 }
                 parts.into()
             }
@@ -2790,6 +2857,17 @@ mod tests {
         assert!(!app.older_pending);
         let _ = app.update(Msg::LoadOlder);
         assert!(app.calls.values().any(|c| matches!(c, Call::Latest { fetch: Fetch::Reset, .. })));
+    }
+
+    #[test]
+    fn an_image_asked_for_by_an_account_since_left_is_dropped() {
+        let (mut app, _) = App::new(Options::default(), Instant::now());
+        let asked = app.image_epoch;
+        app.forget_conversations();
+        let _ = app.update(Msg::Image { path: "/a.png".into(), result: Err("x".into()), epoch: asked });
+        assert_eq!(app.chat.notice, None);
+        let _ = app.update(Msg::Image { path: "/a.png".into(), result: Err("x".into()), epoch: app.image_epoch });
+        assert_eq!(app.chat.notice.as_deref(), Some("x"));
     }
 
     #[test]

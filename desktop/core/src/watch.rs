@@ -793,16 +793,50 @@ fn cut(value: &str, max: usize) -> String {
 }
 
 /// Markdown as a notification shows it: without the marks, and shortened.
+/// Each `MEDIA:` path in a text as the word for an image, so that it is not read out.
+fn pictures(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("MEDIA:") {
+        let (before, named) = rest.split_at(at);
+        out.push_str(before);
+        let line = named.lines().next().unwrap_or_default();
+        let lower = line.to_ascii_lowercase();
+        // The path ends with an image's extension that stands at the end of the line or before a
+        // space: one earlier in a folder or file name is part of the path.
+        let end = [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+            .iter()
+            .flat_map(|kind| lower.match_indices(kind).map(move |(i, _)| i + kind.len()))
+            .filter(|&end| end == line.len() || line[end..].starts_with(char::is_whitespace))
+            .min();
+        // The server shortens what a list shows, which can cut a path before its ending.
+        let cut = line.ends_with("...") || line.ends_with('…');
+        let path = &line["MEDIA:".len()..];
+        let absolute = path.starts_with('/') || path.get(1..3).is_some_and(|s| s == ":\\" || s == ":/");
+        let used = match end.or_else(|| (cut && absolute).then_some(line.len())) {
+            Some(end) => {
+                out.push_str("[画像]");
+                end
+            }
+            None => {
+                out.push_str("MEDIA:");
+                "MEDIA:".len()
+            }
+        };
+        rest = &named[used..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn plain(markdown: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
-    for line in markdown.lines() {
+    // A list's preview puts the reply on one line, so paths are found anywhere in it.
+    let shown = pictures(markdown);
+    for line in shown.lines() {
         let line = line.trim_end();
         let bare = line.trim_start();
         if bare.starts_with("```") {
-            continue;
-        }
-        if bare.starts_with("MEDIA:") {
-            lines.push("[画像]".into());
             continue;
         }
         // A table's rule line says nothing.
@@ -1361,6 +1395,9 @@ mod tests {
     fn notification_text_is_plain_and_short() {
         assert_eq!(plain("```sh\nls\n```\n| a | b |\n|---|---|\n\n\n~~old~~ `new`\nMEDIA:/x.png"), "ls\na | b\n\nold new\n[画像]");
         assert_eq!(plain("[未完"), "[未完");
+        assert_eq!(plain("作りました。 MEDIA:C:\\Users\\a\\AppData\\Loc..."), "作りました。 [画像]");
+        assert_eq!(plain("できました。  MEDIA:C:\\h\\a b.PNG 次へ"), "できました。  [画像] 次へ");
+        assert_eq!(plain("MEDIA:/home/a.png/private/result.jpg 次へ"), "[画像] 次へ");
         let long = plain(&"あ".repeat(500));
         assert_eq!((long.chars().count(), long.ends_with('…')), (BODY_CHARS, true));
     }

@@ -66,6 +66,7 @@ fn main() -> iced::Result {
     };
     opts.vault = platform::vault();
     opts.open = Some(platform::open_url);
+    opts.show_image = Some(platform::show_image);
     opts.settings = platform::settings_path();
     #[cfg(target_os = "linux")]
     {

@@ -99,6 +99,7 @@ fn options(files: Option<&Path>) -> Options {
     opts.copy = Some(copy);
     opts.paste = Some(paste);
     opts.select = Some(select);
+    opts.show_image = Some(show_image);
     opts.reader = Some(describe);
     opts.reading = Some(reading_changes);
     opts.open = Some(open_link);
@@ -164,6 +165,17 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onReadin
     on: jni::sys::jboolean,
 ) {
     let _ = reading().0.unbounded_send(on);
+}
+
+/// Shows an image full screen, to zoom into (`HermesActivity.showImage`).
+fn show_image(bytes: Vec<u8>, name: String) {
+    with_activity(|env, activity| {
+        let bytes = env.byte_array_from_slice(&bytes)?;
+        let name = env.new_string(&name)?;
+        let arguments = [jni::JValue::Object(&bytes), jni::JValue::Object(&name)];
+        env.call_method(activity, jni::jni_str!("showImage"), jni::jni_sig!("([BLjava/lang/String;)V"), &arguments)?;
+        Ok(())
+    });
 }
 
 /// What is on screen, for `HermesActivity.describe`: the labels in one string, and for each its
