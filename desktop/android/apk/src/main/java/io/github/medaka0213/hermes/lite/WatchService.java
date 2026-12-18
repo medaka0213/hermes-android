@@ -52,9 +52,14 @@ public final class WatchService extends Service {
         // Also anew when reception was ended and wanted again while this service still stood, and
         // when another account has signed in: a connection that stays up never reads the sign-in again.
         String account = account();
-        if (receiver == null || receiver.since != Notices.ended(this) || !Objects.equals(receiver.account, account)) {
+        boolean switched = receiver != null && !Objects.equals(receiver.account, account);
+        if (receiver == null || receiver.since != Notices.ended(this) || switched) {
             if (receiver != null) {
                 nativeStop();
+            }
+            // The alerts of the account that was signed out of go, with what was seen of it.
+            if (switched) {
+                Notices.forget(this);
             }
             System.loadLibrary("hermes_android");
             receiver = new Receiver(Notices.ended(this), account);

@@ -493,7 +493,10 @@ pub enum Msg {
     /// An answer to the question with this id: an approval's choice, or a clarify's answer.
     Respond { prompt: String, value: String },
     /// Picks or drops one of the choices of a question that takes several.
-    Pick(String),
+    /// A choice of a question, and the question it was made for.
+    Pick(String, String),
+    /// The answer button of a question, pressed for it.
+    Answer(String),
     SendPicked,
     BenchNext,
     BenchTimeout(u64),
@@ -1362,7 +1365,8 @@ impl App {
             }
             Msg::Stop => self.stop_turn(),
             Msg::Respond { prompt, value } => self.respond(&prompt, value, None),
-            Msg::Pick(choice) => self.toggle_pick(choice),
+            Msg::Pick(prompt, choice) => self.toggle_pick(&prompt, choice),
+            Msg::Answer(prompt) => self.answer(&prompt),
             Msg::SendPicked => self.send_picked(),
             Msg::NewChat => return self.new_chat(),
             Msg::StreamMeasured(size) => return self.stream_measured(size.height),
