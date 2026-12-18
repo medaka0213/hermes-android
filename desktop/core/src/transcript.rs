@@ -16,6 +16,8 @@ pub const MANUAL_TOOL_SKIPS: u32 = 8;
 /// Tool output kept per call. The rest is never held: a 20 KB log costs 4 KB until it is opened.
 const OUTPUT_KEEP_BYTES: usize = 4096;
 const ARGS_KEEP_BYTES: usize = 512;
+/// The model's reasoning kept for one reply.
+pub const THINKING_KEEP_BYTES: usize = 16_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -35,22 +37,53 @@ pub struct ToolCall {
     pub output: String,
     /// Size of the whole output on the server, before it was cut to `output`.
     pub output_bytes: usize,
+    /// The file an editing tool was asked to change.
+    pub path: String,
+    pub failed: bool,
+    /// Its result has come.
+    pub done: bool,
 }
 
-/// Tool calls that ran before a reply, oldest first.
+/// What led to a reply: the model's reasoning, and the tool calls that ran, oldest first.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Work {
+    pub thinking: String,
     pub calls: Vec<ToolCall>,
 }
 
 impl Work {
     pub fn is_empty(&self) -> bool {
-        self.calls.is_empty()
+        self.calls.is_empty() && self.thinking.is_empty()
+    }
+
+    /// Adds to the reasoning, up to [`THINKING_KEEP_BYTES`].
+    pub fn think(&mut self, more: &str) {
+        let room = THINKING_KEEP_BYTES.saturating_sub(self.thinking.len());
+        self.thinking.push_str(truncate(more, room));
+    }
+
+    /// The files changed by the calls that finished without failing, each once, in the order
+    /// first changed.
+    pub fn changed_files(&self) -> Vec<&str> {
+        let mut files: Vec<&str> = Vec::new();
+        for call in self.calls.iter().filter(|c| c.done && !c.failed && !c.path.is_empty()) {
+            if !files.contains(&call.path.as_str()) {
+                files.push(&call.path);
+            }
+        }
+        files
     }
 
     /// Puts `earlier` (from an older page) in front of this work. A call whose invocation ended the
     /// older page and whose result began this one becomes one call.
     pub fn prepend(&mut self, earlier: Work) {
+        if !earlier.thinking.is_empty() {
+            let later = std::mem::replace(&mut self.thinking, earlier.thinking);
+            if !later.is_empty() {
+                self.think("\n\n");
+                self.think(&later);
+            }
+        }
         let mut calls = Vec::with_capacity(earlier.calls.len() + self.calls.len());
         for call in earlier.calls {
             match self.calls.iter_mut().find(|later| !call.id.is_empty() && later.id == call.id) {
@@ -74,7 +107,7 @@ impl Work {
     }
 
     fn bytes(&self) -> usize {
-        self.calls.iter().map(|c| c.name.len() + c.args.len() + c.output.len() + 32).sum()
+        self.thinking.len() + self.calls.iter().map(|c| c.name.len() + c.args.len() + c.output.len() + c.path.len() + 32).sum::<usize>()
     }
 }
 
@@ -215,7 +248,40 @@ impl ToolCall {
             self.output = other.output;
             self.output_bytes = other.output_bytes;
         }
+        if self.path.is_empty() {
+            self.path = other.path;
+        }
+        self.failed |= other.failed;
+        self.done |= other.done;
     }
+}
+
+/// Whether a tool's own result says it failed: an `error`, or `success: false`.
+pub fn failed_result(result: &Value) -> bool {
+    let error = result.get("error").is_some_and(|e| !e.is_null() && e.as_str() != Some(""));
+    error || result.get("success").and_then(Value::as_bool) == Some(false)
+}
+
+/// The file an editing tool changes: from its arguments, or else from the diff it showed.
+pub fn changed_path(name: &str, args: Option<&Value>, diff: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    let edits = ["write", "edit", "patch", "create_file", "delete_file", "replace"].iter().any(|w| name.contains(w));
+    let parsed = match args {
+        Some(Value::String(raw)) => serde_json::from_str(raw).ok(),
+        other => other.cloned(),
+    };
+    if let Some(args) = parsed.filter(|_| edits) {
+        for key in ["path", "file_path", "target_file", "filename"] {
+            let path = text(&args, key);
+            if !path.is_empty() {
+                return path;
+            }
+        }
+    }
+    diff.lines()
+        .find_map(|line| line.strip_prefix("+++ b/").or_else(|| line.strip_prefix("+++ ").filter(|p| !p.contains("/dev/null"))))
+        .map(|p| p.trim().to_string())
+        .unwrap_or_default()
 }
 
 /// Arguments as one line: an object as compact JSON, anything else as written.
@@ -239,12 +305,21 @@ fn tool_call(row: &Value) -> ToolCall {
     let args = [args_text(row.get("args")), args_text(row.get("arguments"))].into_iter().find(|a| !a.is_empty());
     // Stored rows name the tool in `name`; imported and older rows in `tool_name` (as Android reads them).
     let name = [text(row, "name"), text(row, "tool_name")].into_iter().find(|n| !n.is_empty());
+    let name = name.unwrap_or_else(|| "tool".into());
+    let result = serde_json::from_str::<Value>(&output).ok();
+    let failed = row.get("is_error").and_then(Value::as_bool) == Some(true)
+        || text(row, "status") == "error"
+        || result.as_ref().is_some_and(failed_result);
+    let path = changed_path(&name, row.get("args").or_else(|| row.get("arguments")), &text(row, "inline_diff"));
     ToolCall {
         id: text(row, "tool_call_id"),
-        name: name.unwrap_or_else(|| "tool".into()),
+        name,
         args: args.unwrap_or_default(),
         output_bytes: output.len(),
         output: truncate(&output, OUTPUT_KEEP_BYTES).to_string(),
+        path,
+        failed,
+        done: true,
     }
 }
 
@@ -257,12 +332,9 @@ fn invocations(row: &Value) -> Vec<ToolCall> {
         .filter_map(|call| {
             let function = call.get("function");
             let name = function.map_or_else(|| text(call, "name"), |f| text(f, "name"));
-            (!name.is_empty()).then(|| ToolCall {
-                id: text(call, "id"),
-                name,
-                args: args_text(function.and_then(|f| f.get("arguments")).or_else(|| call.get("arguments"))),
-                ..ToolCall::default()
-            })
+            let args = function.and_then(|f| f.get("arguments")).or_else(|| call.get("arguments"));
+            let path = changed_path(&name, args, "");
+            (!name.is_empty()).then(|| ToolCall { id: text(call, "id"), args: args_text(args), name, path, ..ToolCall::default() })
         })
         .collect()
 }
@@ -294,6 +366,17 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
         if role == "tool" {
             pending.add_result(tool_call(row));
             continue;
+        }
+        // Reasoning belongs to the reply in the same row, or, where that row only calls tools, to
+        // the next one.
+        if role == "assistant" {
+            let reasoning = ["reasoning", "reasoning_content", "thinking"].into_iter().map(|k| text(row, k)).find(|t| !t.trim().is_empty());
+            if let Some(reasoning) = reasoning {
+                if !pending.thinking.is_empty() {
+                    pending.think("\n\n");
+                }
+                pending.think(reasoning.trim());
+            }
         }
         // Calls run after the row that made them: their work belongs to the next reply.
         let made = invocations(row);
@@ -478,8 +561,8 @@ mod tests {
     #[test]
     fn earlier_work_goes_in_front() {
         let call = |n: &str| ToolCall { name: n.into(), ..ToolCall::default() };
-        let mut later = Work { calls: vec![call("b")] };
-        later.prepend(Work { calls: vec![call("a")] });
+        let mut later = Work { calls: vec![call("b")], ..Work::default() };
+        later.prepend(Work { calls: vec![call("a")], ..Work::default() });
         let names: Vec<_> = later.calls.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["a", "b"]);
     }
@@ -596,4 +679,26 @@ mod tests {
             assert!(key < 0 && !synthetic(key), "{key}");
         }
     }
+
+    #[test]
+    fn reasoning_and_changed_files_come_with_the_reply() {
+        let rows = [
+            json!({"role": "user", "row_id": 1, "text": "直して"}),
+            json!({"role": "assistant", "row_id": 2, "text": "", "reasoning": "まず読む",
+                   "tool_calls": [{"id": "w", "function": {"name": "write_file", "arguments": "{\"path\": \"a.rs\", \"content\": \"x\"}"}}]}),
+            json!({"role": "tool", "row_id": 3, "tool_call_id": "w", "name": "write_file", "content": "{\"success\": true}"}),
+            json!({"role": "assistant", "row_id": 4, "text": "", "tool_calls": [{"id": "p", "function": {"name": "patch", "arguments": "{\"path\": \"b.rs\"}"}}]}),
+            json!({"role": "tool", "row_id": 5, "tool_call_id": "p", "name": "patch", "content": "{\"error\": \"no match\"}"}),
+            json!({"role": "assistant", "row_id": 6, "text": "直しました", "thinking": "確かめた"}),
+        ];
+        let (out, trailing) = entries(&rows);
+        let work = out[1].work.as_ref().unwrap();
+        assert_eq!(work.thinking, "まず読む\n\n確かめた");
+        assert_eq!(work.changed_files(), vec!["a.rs"], "the failed patch changed nothing");
+        assert!(!work.calls[0].failed && work.calls[1].failed);
+        assert!(trailing.is_empty());
+        assert_eq!(changed_path("apply_patch", None, "--- a/x\n+++ b/src/x.rs\n"), "src/x.rs");
+        assert_eq!(changed_path("terminal", Some(&json!({"path": "y"})), ""), "");
+    }
+
 }

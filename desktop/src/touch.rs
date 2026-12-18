@@ -14,39 +14,10 @@
 
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
-use iced::widget::markdown;
 use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, touch};
 
 /// How far a finger goes before its direction is decided.
 pub const SLOP: f32 = 10.0;
-
-/// Markdown for touch: code blocks and tables behind [`lock_direction`].
-pub struct Viewer;
-
-impl<'a> markdown::Viewer<'a, markdown::Uri> for Viewer {
-    fn on_link_click(url: markdown::Uri) -> markdown::Uri {
-        url
-    }
-
-    fn code_block(
-        &self,
-        settings: markdown::Settings,
-        _language: Option<&'a str>,
-        _code: &'a str,
-        lines: &'a [markdown::Text],
-    ) -> Element<'a, markdown::Uri> {
-        lock_direction(markdown::code_block(settings, lines, Self::on_link_click))
-    }
-
-    fn table(
-        &self,
-        settings: markdown::Settings,
-        columns: &'a [markdown::Column],
-        rows: &'a [markdown::Row],
-    ) -> Element<'a, markdown::Uri> {
-        lock_direction(markdown::table(self, settings, columns, rows))
-    }
-}
 
 /// `content` gets a touch only once it has gone sideways (see the module's documentation).
 pub fn lock_direction<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Renderer + 'a>(

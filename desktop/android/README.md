@@ -71,7 +71,7 @@ adb shell am start -n io.github.medaka0213.hermes.lite/.HermesActivity
 | 項目 | 状態 | 対処の候補 |
 | --- | --- | --- |
 | ソフトウェアキーボードからの文字入力（日本語を含む） | GameActivity + GameTextInput で入力する。winit 0.30 がその文字を捨てるので、[`vendor/winit`](../vendor/winit/PATCH.md) にパッチを当てて iced の IME イベントにする。キーボードがバッファの途中（キャレットより前）を書き換える変換の直し方は、末尾を消して打ち直す形で届く | winit 側に取り込まれたら外す |
-| クリップボード | メッセージの長押しコピーだけ（JNI で `ClipboardManager`）。入力欄の Ctrl+C / Ctrl+V などは window_clipboard が Android 未対応のため使えない | 同じ JNI を iced の Clipboard につなぐ |
+| クリップボード | メッセージの長押しコピーとコードブロックの「コピー」（JNI で `ClipboardManager`）。入力欄の Ctrl+C / Ctrl+V などは window_clipboard が Android 未対応のため使えない | 同じ JNI を iced の Clipboard につなぐ |
 | アクセシビリティ（TalkBack） | ない（iced に支援技術向けの木がない） | iced の accesskit 対応を待つ |
 | システムフォント | fontdb が見つけないので、`/system/fonts` から CJK・等幅・記号・絵文字を名指しで読む | 端末ごとの差は要確認 |
 | 画面の余白（insets） | GameActivity はシステムバーとキーボードの下にも描くので、`HermesActivity` が `onApplyWindowInsets` の値を渡し、それを余白にする | 同左 |
