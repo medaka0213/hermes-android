@@ -10,7 +10,7 @@ use iced::widget::{Column, column, container, row, scrollable, space, text, text
 use serde_json::Value;
 
 use hermes_core::live::Live;
-use hermes_core::transcript::{self, Activity};
+use hermes_core::transcript::{self, Activity, CronJob};
 use hermes_core::watch::plain;
 
 use super::*;
@@ -32,8 +32,19 @@ pub enum Filter {
     Pinned,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Chats,
+    /// The runs of scheduled jobs, by job.
+    Cron,
+}
+
 #[derive(Debug, Clone)]
 pub enum ListMsg {
+    Tab(Tab),
+    /// Shows one cron job's runs; none for the list of jobs.
+    Job(Option<String>),
     Search(String),
     Filter(Filter),
     /// Shows what can be done with this conversation.
@@ -156,6 +167,12 @@ pub(super) struct List {
     /// Made here and not listed yet: the Gateway lists a conversation after its first prompt.
     pub fresh: Option<String>,
     acting: Option<Acting>,
+    tab: Tab,
+    /// The cron job whose runs are shown.
+    job: Option<String>,
+    /// The jobs as last read; none before the first read.
+    jobs: Option<Vec<CronJob>>,
+    jobs_error: Option<String>,
 }
 
 impl List {
@@ -240,10 +257,46 @@ impl App {
 
     /// The list is on screen: reads what changed while it was not, or asks what is going on.
     pub(super) fn catch_up_list(&mut self) {
+        if self.list.tab == Tab::Cron {
+            self.read_jobs();
+        }
         if self.list.stale {
             self.read_list();
         } else {
             self.read_activities();
+        }
+    }
+
+    /// The scheduled jobs, for the cron tab.
+    pub(super) fn read_jobs(&mut self) {
+        if self.calls.values().any(|c| matches!(c, Call::Jobs)) {
+            return;
+        }
+        self.call("cron.manage", json!({"action": "list", "include_disabled": true}), Decode::Value, Call::Jobs);
+    }
+
+    pub(super) fn on_jobs(&mut self, reply: Reply) {
+        const UNREADABLE: &str = "cron ジョブの一覧を読めませんでした。実行履歴だけを表示しています。";
+        match reply {
+            Reply::Value(result) => match transcript::cron_jobs(&result) {
+                Some(jobs) => (self.list.jobs, self.list.jobs_error) = (Some(jobs), None),
+                None => self.list.jobs_error = Some(UNREADABLE.into()),
+            },
+            Reply::Failed(_) => self.list.jobs_error = Some(UNREADABLE.into()),
+            _ => {}
+        }
+    }
+
+    /// A conversation is opened (here, or from a notification): the list behind it is the one it
+    /// belongs to, so that going back lands on its job, or on the conversations.
+    pub(super) fn reveal_in_list(&mut self, id: &str) {
+        match transcript::cron_job_of(id) {
+            Some(job) => (self.list.tab, self.list.job) = (Tab::Cron, Some(job.to_string())),
+            None if self.sessions.iter().any(|s| s.id == id) => self.list.tab = Tab::Chats,
+            None => {}
+        }
+        if self.list.tab == Tab::Cron && self.list.jobs.is_none() {
+            self.read_jobs();
         }
     }
 
@@ -280,6 +333,7 @@ impl App {
         let mut rows: Vec<&SessionRow> = self
             .sessions
             .iter()
+            .filter(|row| row.cron_job().is_none())
             .filter(|row| match self.list.filter {
                 Filter::All => true,
                 Filter::Active => self.activity(row) != Activity::Idle,
@@ -299,6 +353,19 @@ impl App {
 
     pub(super) fn list_update(&mut self, msg: ListMsg) -> Task<Msg> {
         match msg {
+            ListMsg::Tab(tab) => {
+                self.list.tab = tab;
+                if tab == Tab::Cron {
+                    self.read_jobs();
+                }
+                self.list.acting = None;
+                return self.restore(Some(Scroller::List));
+            }
+            ListMsg::Job(job) => {
+                self.list.job = job;
+                self.list.acting = None;
+                return self.restore(Some(Scroller::List));
+            }
             ListMsg::Search(query) => self.list.query = query,
             ListMsg::Filter(filter) => self.list.filter = filter,
             ListMsg::Open(session) => {
@@ -590,7 +657,10 @@ impl App {
             account = account.push(out);
         }
         let status: Element<'_, Msg> = match &self.phase {
-            Phase::Online => text(format!("接続中 · {} 件", self.sessions.len())).size(12).style(text::secondary).into(),
+            Phase::Online => {
+                let cron = self.sessions.iter().filter(|s| s.cron_job().is_some()).count();
+                text(format!("接続中 · 会話 {} 件 · cron {cron} 件", self.sessions.len() - cron)).size(12).style(text::secondary).into()
+            }
             Phase::Connecting => text("接続しています…").size(12).style(text::secondary).into(),
             _ => Column::new().into(),
         };
@@ -613,7 +683,7 @@ impl App {
             let msg = Msg::List(ListMsg::Search(String::new()));
             self.tappable(text("×").size(16), msg, false, Length::Shrink, self.target([4, 8], [8, 12]))
         };
-        let active = self.sessions.iter().filter(|s| self.activity(s) != Activity::Idle).count();
+        let active = self.sessions.iter().filter(|s| s.cron_job().is_none() && self.activity(s) != Activity::Idle).count();
         let active = if active == 0 { "実行中・要対応".to_string() } else { format!("実行中・要対応 {active}") };
         let chip = |label: String, filter: Filter| {
             let msg = Msg::List(ListMsg::Filter(filter));
@@ -627,13 +697,32 @@ impl App {
             chip("ピン留め".into(), Filter::Pinned),
         ]
         .spacing(4);
+        let tab = |label: String, tab: Tab| {
+            let msg = Msg::List(ListMsg::Tab(tab));
+            let padding = self.target([4, 10], [9, 12]);
+            let chosen = self.list.tab == tab;
+            crate::access::choice(self.tappable(text(label).size(13), msg, chosen, Length::Shrink, padding), chosen)
+        };
+        let cron = self.sessions.iter().filter(|s| s.cron_job().is_some());
+        let cron_count = cron.clone().count();
+        let cron_marked = cron.filter(|s| self.marks.badge(s).is_some()).count();
+        let cron_label = match (cron_count, cron_marked) {
+            (0, _) => "cron".to_string(),
+            (n, 0) => format!("cron {n}"),
+            (n, m) => format!("cron {n} （要確認 {m}）"),
+        };
+        let tabs = row![tab("会話".into(), Tab::Chats), tab(cron_label, Tab::Cron)].spacing(4);
+        let filters: Element<'_, Msg> = if self.list.tab == Tab::Chats { filters.into() } else { Column::new().into() };
         let search = row![search, clear].spacing(4).align_y(iced::Alignment::Center);
-        column![account, status, failed, self.profile_chips(), self.shared_banner(), new, search, filters]
+        column![account, status, failed, self.profile_chips(), self.shared_banner(), new, tabs, search, filters]
             .spacing(6)
             .into()
     }
 
     fn list_rows(&self) -> Element<'_, Msg> {
+        if self.list.tab == Tab::Cron {
+            return self.cron_rows();
+        }
         let mut list = Column::new().spacing(2);
         let padding = self.target([6, 10], [12, 12]);
         let now = now();
@@ -642,6 +731,21 @@ impl App {
             list = list.push(text("条件に一致する会話がありません").size(12).style(text::secondary));
         }
         for session in rows {
+            list = list.push(self.session_entry(session, padding, now));
+        }
+        if let Some(error) = &self.list_error {
+            list = list.push(text(error.as_str()).size(12).style(text::danger));
+            // Connected, so the reconnect button is not there: ask for the list again here.
+            if self.gateway.is_some() {
+                list = list.push(self.action(text("一覧を読み直す").size(12), Msg::ReloadList, [4, 10]));
+            }
+        }
+        list.width(Fill).into()
+    }
+
+    /// One conversation of the list: its name, what it is doing and the way to its actions.
+    fn session_entry<'a>(&'a self, session: &'a SessionRow, padding: Padding, now: f64) -> Element<'a, Msg> {
+        {
             let selected = self.selected.as_deref() == Some(session.id.as_str());
             let pin = if session.pinned { "★ " } else { "" };
             let mut detail = row![].spacing(6);
@@ -675,20 +779,118 @@ impl App {
             } else {
                 open
             };
-            list = list.push(if self.opts.touch {
+            if self.opts.touch {
                 crate::touch::on_hold(entry, Msg::Hold(Box::new(Msg::List(ListMsg::Open(session.id.clone())))))
             } else {
                 entry
-            });
+            }
+        }
+    }
+
+    /// The cron tab: the jobs, each with its runs; or the runs of the job chosen.
+    fn cron_rows(&self) -> Element<'_, Msg> {
+        let padding = self.target([6, 10], [12, 12]);
+        let now = now();
+        let query = self.list.query.trim().to_lowercase();
+        let mut list = Column::new().spacing(2);
+        if let Some(error) = &self.list.jobs_error {
+            list = list.push(text(error.as_str()).size(11).style(text::warning));
+        }
+        let jobs = self.cron_jobs();
+        if let Some(chosen) = &self.list.job {
+            let back = text("‹ cron ジョブ一覧").size(14);
+            let back = self.tappable(back, Msg::List(ListMsg::Job(None)), false, Length::Shrink, self.target([4, 8], [12, 12]));
+            let Some(job) = jobs.iter().find(|j| &j.id == chosen) else {
+                // A job nothing is known of (removed, or not read yet): the way back.
+                return column![back, text("このジョブの実行はありません").size(12).style(text::secondary)].spacing(8).into();
+            };
+            list = list.push(back).push(text(job.name.clone()).size(16));
+            let mut about = column![].spacing(2);
+            if let Some(info) = &job.info {
+                about = about.push(text(format!("説明: {}", one_line(&info.prompt, TITLE_BYTES))).size(12));
+                about = about.push(text(format!("スケジュール: {}", info.schedule)).size(12));
+                if !info.next_run.is_empty() {
+                    about = about.push(text(format!("次回: {}", info.next_run)).size(12).style(text::secondary));
+                }
+                about = about.push(text(format!("状態: {}", job.state_label())).size(12).style(if job.failed() { text::danger } else { text::secondary }));
+            } else {
+                about = about.push(text("ジョブの詳細は読めません（削除済みかもしれません）").size(12).style(text::secondary));
+            }
+            list = list.push(container(about).padding(self.target([4, 8], [8, 10])));
+            list = list.push(text(format!("実行履歴 {} 件", job.runs.len())).size(12).style(text::secondary));
+            let runs: Vec<&SessionRow> = job.runs.iter().copied().filter(|r| query.is_empty() || r.matches(&query)).collect();
+            if runs.is_empty() {
+                list = list.push(text("条件に一致する実行がありません").size(12).style(text::secondary));
+            }
+            for run in runs {
+                list = list.push(self.session_entry(run, padding, now));
+            }
+            return list.width(Fill).into();
+        }
+        let shown: Vec<&JobView> = jobs
+            .iter()
+            .filter(|j| query.is_empty() || j.info.is_some_and(|i| i.matches(&query)) || j.name.to_lowercase().contains(&query))
+            .collect();
+        if shown.is_empty() {
+            let none = if jobs.is_empty() { "cron の会話はまだありません" } else { "条件に一致するジョブがありません" };
+            list = list.push(text(none).size(12).style(text::secondary));
+        }
+        for job in shown {
+            let mut detail = row![].spacing(6);
+            let marked = job.runs.iter().filter(|r| self.marks.badge(r).is_some()).count();
+            if job.runs.iter().any(|r| self.activity(r) != Activity::Idle) {
+                detail = detail.push(text("実行中").size(11).style(text::success));
+            }
+            if job.failed() {
+                detail = detail.push(text("失敗").size(11).style(text::danger));
+            }
+            if marked > 0 {
+                detail = detail.push(text(format!("● 要確認 {marked}")).size(11));
+            }
+            let last = job.runs.first().map_or(0.0, |r| r.last_active);
+            let when = ago(last, now);
+            let runs = format!("実行 {} 回", job.runs.len());
+            let about = if when.is_empty() { runs } else { format!("最新 {when} · {runs}") };
+            detail = detail.push(text(about).size(11).style(text::secondary));
+            let mut label = column![text(job.name.clone()).size(14), detail].spacing(2);
+            if let Some(info) = job.info {
+                label = label.push(text(format!("{}{}", info.schedule, if info.enabled { "" } else { " · 一時停止中" })).size(11).style(text::secondary));
+            }
+            let msg = Msg::List(ListMsg::Job(Some(job.id.clone())));
+            list = list.push(crate::access::choice(self.tappable(label, msg, false, Fill, padding), false));
         }
         if let Some(error) = &self.list_error {
             list = list.push(text(error.as_str()).size(12).style(text::danger));
-            // Connected, so the reconnect button is not there: ask for the list again here.
-            if self.gateway.is_some() {
-                list = list.push(self.action(text("一覧を読み直す").size(12), Msg::ReloadList, [4, 10]));
-            }
         }
         list.width(Fill).into()
+    }
+
+    /// The jobs to list: those the Gateway knows, and those only the conversations tell of; the one
+    /// with the latest run first, runs newest first.
+    fn cron_jobs(&self) -> Vec<JobView<'_>> {
+        let mut views: Vec<JobView<'_>> = self
+            .list
+            .jobs
+            .iter()
+            .flatten()
+            .map(|info| JobView { id: info.id.clone(), name: job_name(info), info: Some(info), runs: Vec::new() })
+            .collect();
+        for run in self.sessions.iter().filter(|s| s.cron_job().is_some()) {
+            let id = run.cron_job().unwrap_or_default();
+            match views.iter_mut().find(|v| v.id == id) {
+                Some(view) => view.runs.push(run),
+                None => views.push(JobView { id: id.to_string(), name: format!("ジョブ {id}"), info: None, runs: vec![run] }),
+            }
+        }
+        for view in &mut views {
+            view.runs.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+        }
+        // A job that has run goes before one that has not; stable within each.
+        views.sort_by(|a, b| {
+            let last = |v: &JobView<'_>| v.runs.first().map_or(f64::MIN, |r| r.last_active);
+            last(b).total_cmp(&last(a))
+        });
+        views
     }
 
     /// What can be done with one conversation, in the list's place.
@@ -752,6 +954,35 @@ impl App {
         }
         panel.into()
     }
+}
+
+/// A cron job and its runs among the listed conversations.
+struct JobView<'a> {
+    id: String,
+    name: String,
+    info: Option<&'a CronJob>,
+    runs: Vec<&'a SessionRow>,
+}
+
+impl JobView<'_> {
+    /// Its last run failed.
+    fn failed(&self) -> bool {
+        self.info.is_some_and(CronJob::failed)
+    }
+
+    fn state_label(&self) -> String {
+        match self.info {
+            Some(info) if !info.enabled => "一時停止中".into(),
+            Some(info) if info.failed() => "直近の実行が失敗".into(),
+            Some(info) if info.last_status.is_empty() => "まだ実行されていません".into(),
+            Some(_) => "有効".into(),
+            None => String::new(),
+        }
+    }
+}
+
+fn job_name(info: &CronJob) -> String {
+    if info.name.is_empty() { format!("ジョブ {}", info.id) } else { info.name.clone() }
 }
 
 /// The side of the window the list is in.
@@ -929,6 +1160,41 @@ mod tests {
         t.send(ListMsg::Poll);
         t.send(ListMsg::Poll);
         assert_eq!(t.drain().iter().filter(|c| c.1 == "session.active_list").count(), 1, "one question at a time");
+    }
+
+    #[test]
+    fn cron_runs_are_kept_out_of_the_conversations_and_grouped_by_job() {
+        let mut t = Bench::new();
+        t.changed();
+        t.read(vec![
+            listed("a", "morning", 200.0),
+            listed("cron_j1_20261218_070000", "run 2", 150.0),
+            listed("cron_j1_20261217_070000", "run 1", 100.0),
+            listed("cron_j2_20261218_030000", "backup", 120.0),
+            listed("cron_?_unreadable", "odd", 90.0),
+        ]);
+        assert_eq!(t.ids(), ["a", "cron_?_unreadable"], "what cannot be told stays among the conversations");
+
+        t.send(ListMsg::Tab(Tab::Cron));
+        let jobs = t.app.cron_jobs();
+        let named: Vec<(&str, usize)> = jobs.iter().map(|j| (j.id.as_str(), j.runs.len())).collect();
+        assert_eq!(named, [("j1", 2), ("j2", 1)]);
+        assert_eq!(jobs[0].runs[0].id, "cron_j1_20261218_070000", "newest first");
+        drop(jobs);
+        let (id, params) = t.call("cron.manage");
+        assert_eq!(params["action"], "list");
+        t.answer(id, Reply::Value(json!({"success": true, "jobs": [{"job_id": "j2", "name": "backup job", "schedule": "weekly"}, {"job_id": "j3", "name": "idle"}]})));
+        let jobs = t.app.cron_jobs();
+        let named: Vec<(&str, usize)> = jobs.iter().map(|j| (j.name.as_str(), j.runs.len())).collect();
+        assert_eq!(named, [("ジョブ j1", 2), ("backup job", 1), ("idle", 0)]);
+        drop(jobs);
+
+        // Opened from elsewhere (a notification), a run shows its job; a conversation, the conversations.
+        t.send(ListMsg::Tab(Tab::Chats));
+        let _ = t.app.update(Msg::Select("cron_j2_20261218_030000".into()));
+        assert_eq!((t.app.list.tab, t.app.list.job.as_deref()), (Tab::Cron, Some("j2")));
+        let _ = t.app.update(Msg::Select("a".into()));
+        assert_eq!(t.app.list.tab, Tab::Chats);
     }
 
     #[test]

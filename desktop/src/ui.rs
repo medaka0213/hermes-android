@@ -270,6 +270,8 @@ enum Call {
     Respond { session: String, prompt: String, typed: Option<String> },
     /// What the listed conversations are doing.
     Activities,
+    /// The scheduled jobs, for the cron tab.
+    Jobs,
     Profiles,
     /// A subscription still on its way for the profile left: it ends where it began.
     Leaving { profile: Option<String> },
@@ -1628,6 +1630,7 @@ impl App {
                 self.list_error = Some(reason);
             }
             (Call::Activities, reply) => self.on_activities(reply),
+            (Call::Jobs, reply) => self.on_jobs(reply),
             (Call::Profiles, reply) => return self.on_profiles(reply),
             (Call::Leaving { profile }, reply) => self.on_left(profile, reply),
             (Call::Check { session, count, again }, reply) => self.on_checked(session, count, again, reply),
@@ -1739,6 +1742,7 @@ impl App {
     }
 
     fn select(&mut self, id: String) -> Task<Msg> {
+        self.reveal_in_list(&id);
         let returning = self.narrow() && self.pane == Pane::List;
         self.pane = Pane::Thread;
         // Shown, or on its way: nothing to do. A first read that failed is tried again.

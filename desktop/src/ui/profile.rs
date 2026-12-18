@@ -129,7 +129,7 @@ impl App {
         self.calls.retain(|_, call| {
             !matches!(
                 call,
-                Call::LiveSessions | Call::Sessions(_) | Call::Activities | Call::Profiles | Call::Check { .. } | Call::Latest { .. } | Call::Older { .. } | Call::Command(_)
+                Call::LiveSessions | Call::Sessions(_) | Call::Activities | Call::Jobs | Call::Profiles | Call::Check { .. } | Call::Latest { .. } | Call::Older { .. } | Call::Command(_)
             )
         });
         self.forget_conversations();
