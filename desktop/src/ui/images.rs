@@ -140,8 +140,11 @@ impl App {
                     return Task::none();
                 };
                 if self.can_attach() {
+                    self.image_seq = self.image_seq.wrapping_add(1);
+                    let id = self.image_seq;
+                    self.chat.pick_id = Some(id);
                     self.chat.pick_scope = self.image_scope();
-                    pick();
+                    pick(id);
                 }
             }
             ImageMsg::Encoded { id, session, name, result } => {
@@ -190,14 +193,17 @@ impl App {
     }
 
     pub(super) fn on_picked(&mut self, picked: Picked) -> Task<Msg> {
+        let id = match &picked {
+            Picked::File { id, .. } | Picked::Failed { id } => *id,
+        };
         let wanted = self.chat.pick_scope.clone();
-        let same = wanted.is_some() && self.image_scope() == wanted;
+        let same = self.chat.pick_id == Some(id) && wanted.is_some() && self.image_scope() == wanted;
         if !same {
             return Task::none();
         }
         match picked {
-            Picked::Failed => self.chat.notice = Some("画像を添付できませんでした".into()),
-            Picked::File { name, bytes } => {
+            Picked::Failed { .. } => self.chat.notice = Some("画像を添付できませんでした".into()),
+            Picked::File { name, bytes, .. } => {
                 let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else { return Task::none() };
                 if self.chat.attach_queue.len() >= ATTACH_QUEUE {
                     self.chat.notice = Some("一度に添付できる画像は 4 枚までです".into());
@@ -257,8 +263,8 @@ impl App {
         if self.selected.as_deref() != Some(session.as_str()) || self.gateway.is_none() {
             return self.pump_images();
         }
-        self.chat.image_seq = self.chat.image_seq.wrapping_add(1);
-        let id = self.chat.image_seq;
+        self.image_seq = self.image_seq.wrapping_add(1);
+        let id = self.image_seq;
         self.chat.encoding = Some(id);
         self.chat.notice = Some("画像を添付中…".into());
         Task::perform(encode_image(session, name, bytes), move |(session, name, result)| {
@@ -267,8 +273,8 @@ impl App {
     }
 
     fn begin_attach(&mut self, session: String, name: String, encoded: images::Encoded) -> Task<Msg> {
-        self.chat.image_seq = self.chat.image_seq.wrapping_add(1);
-        let id = self.chat.image_seq;
+        self.image_seq = self.image_seq.wrapping_add(1);
+        let id = self.image_seq;
         let profile = self.profiles.chosen.clone();
         let account = self.context.clone();
         let params = json!({"session_id": session, "content_base64": encoded.base64, "filename": name});

@@ -195,18 +195,20 @@ fn taken_picked() -> BoxStream<'static, hermes_desktop::ui::Picked> {
 extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onImagePicked<'caller>(
     mut env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
+    id: jni::sys::jlong,
     name: JString<'caller>,
     data: JByteArray<'caller>,
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
         let name = name.try_to_string(env).unwrap_or_else(|_| "photo.jpg".into());
+        let id = id as u64;
         // `as_ref` is implemented for both the array and `JObject`; the null check wants the object.
         let picked = if AsRef::<JObject>::as_ref(&data).as_raw().is_null() {
-            hermes_desktop::ui::Picked::Failed
+            hermes_desktop::ui::Picked::Failed { id }
         } else {
             match env.convert_byte_array(&data) {
-                Ok(bytes) if !bytes.is_empty() => hermes_desktop::ui::Picked::File { name, bytes },
-                _ => hermes_desktop::ui::Picked::Failed,
+                Ok(bytes) if !bytes.is_empty() => hermes_desktop::ui::Picked::File { id, name, bytes },
+                _ => hermes_desktop::ui::Picked::Failed { id },
             }
         };
         let _ = picked_channel().0.unbounded_send(picked);
@@ -215,9 +217,9 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onImageP
     .resolve::<jni::errors::LogErrorAndDefault>();
 }
 
-fn pick_image() {
+fn pick_image(id: u64) {
     with_activity(|env, activity| {
-        env.call_method(activity, jni::jni_str!("pickImage"), jni::jni_sig!("()V"), &[])?;
+        env.call_method(activity, jni::jni_str!("pickImage"), jni::jni_sig!("(J)V"), &[jni::JValue::Long(id as jni::sys::jlong)])?;
         Ok(())
     });
 }

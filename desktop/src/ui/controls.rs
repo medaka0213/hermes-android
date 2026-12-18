@@ -191,7 +191,7 @@ impl App {
         };
         let effort = if level == "default" { String::new() } else if value.is_empty() { level.to_string() } else { value };
         if let Some(live) = &mut self.chat.live {
-            live.effort = effort.clone();
+            live.set_effort(effort.clone());
         }
         self.chat.notice = Some(format!("推論強度：{}", controls::effort_name(&effort)));
     }

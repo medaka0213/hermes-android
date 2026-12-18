@@ -29,6 +29,7 @@ import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
 
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -159,12 +160,15 @@ public final class HermesActivity extends GameActivity {
 
     /** `ACTION_OPEN_DOCUMENT` for a picture to attach. The bytes come back through {@link #onImagePicked}. */
     private static final int PICK_IMAGE = 0x7101;
+    /** Launch ids still waiting on the document picker, oldest first. A cancel drops one and tells nobody. */
+    private final ArrayDeque<Long> imagePicks = new ArrayDeque<>();
     /** The most that is read from a document. Larger pictures are refused before they are decoded. */
     private static final int MAX_IMAGE_BYTES = 12_000_000;
 
     /** Opens the document picker for one or more pictures: called by the native code. */
-    public void pickImage() {
+    public void pickImage(long id) {
         runOnUiThread(() -> {
+            imagePicks.addLast(id);
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("image/*");
@@ -172,7 +176,8 @@ public final class HermesActivity extends GameActivity {
             try {
                 startActivityForResult(intent, PICK_IMAGE);
             } catch (ActivityNotFoundException e) {
-                onImagePicked("photo.jpg", null);
+                imagePicks.removeLast();
+                onImagePicked(id, "photo.jpg", null);
             }
         });
     }
@@ -180,7 +185,11 @@ public final class HermesActivity extends GameActivity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK_IMAGE || result != RESULT_OK || data == null || isFinishing()) {
+        if (request != PICK_IMAGE || imagePicks.isEmpty()) {
+            return;
+        }
+        long id = imagePicks.removeFirst();
+        if (result != RESULT_OK || data == null || isFinishing()) {
             return;
         }
         ClipData clip = data.getClipData();
@@ -188,18 +197,18 @@ public final class HermesActivity extends GameActivity {
             for (int i = 0; i < clip.getItemCount(); i++) {
                 Uri uri = clip.getItemAt(i).getUri();
                 if (uri != null) {
-                    takeImage(uri);
+                    takeImage(id, uri);
                 }
             }
             return;
         }
         if (data.getData() != null) {
-            takeImage(data.getData());
+            takeImage(id, data.getData());
         }
     }
 
     /** Reads one document off the UI thread and hands the bytes to native code. Nothing about the URI is logged. */
-    private void takeImage(Uri uri) {
+    private void takeImage(long id, Uri uri) {
         new Thread(() -> {
             String name = displayName(uri);
             byte[] data = readCapped(uri);
@@ -207,7 +216,7 @@ public final class HermesActivity extends GameActivity {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
-                onImagePicked(name, data);
+                onImagePicked(id, name, data);
             });
         }, "hermes-image").start();
     }
@@ -415,7 +424,7 @@ public final class HermesActivity extends GameActivity {
     }
 
     /** A picture the document picker returned. `data` is null when it could not be read. Implemented in desktop/android/src/lib.rs. */
-    private static native void onImagePicked(String name, byte[] data);
+    private static native void onImagePicked(long id, String name, byte[] data);
 
     /** Implemented in desktop/android/src/lib.rs. */
     private static native void onOpen(String session);

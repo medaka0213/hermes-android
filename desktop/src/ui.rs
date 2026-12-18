@@ -133,8 +133,9 @@ pub struct Options {
     pub night: Option<fn() -> bool>,
     /// Has the system's bars drawn for a dark or a light background (Android).
     pub bars: Option<fn(bool)>,
-    /// Opens the platform's picture picker. What was chosen arrives on [`Options::picked`].
-    pub pick_images: Option<fn()>,
+    /// Opens the platform's picture picker for this launch. What was chosen arrives on
+    /// [`Options::picked`], carrying the same id. Cancelling sends nothing.
+    pub pick_images: Option<fn(u64)>,
     /// Pictures the picker produced, once.
     pub picked: Option<fn() -> BoxStream<'static, Picked>>,
 }
@@ -142,15 +143,15 @@ pub struct Options {
 /// A picture the platform's picker returned. The bytes are not logged.
 #[derive(Clone)]
 pub enum Picked {
-    File { name: String, bytes: Vec<u8> },
-    Failed,
+    File { id: u64, name: String, bytes: Vec<u8> },
+    Failed { id: u64 },
 }
 
 impl std::fmt::Debug for Picked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Picked::Failed => f.write_str("Failed"),
-            Picked::File { name, bytes } => f.debug_struct("File").field("name", name).field("len", &bytes.len()).finish(),
+            Picked::Failed { id } => f.debug_struct("Failed").field("id", id).finish(),
+            Picked::File { id, name, bytes } => f.debug_struct("File").field("id", id).field("name", name).field("len", &bytes.len()).finish(),
         }
     }
 }
@@ -437,6 +438,9 @@ pub struct App {
     previews: images::Previews,
     /// Counts what images are asked for: the conversations of one account and profile.
     image_epoch: u64,
+    /// Counts image encodes, attaches and picker launches for the life of the window, so a
+    /// recreated conversation cannot reuse an id an older result still carries.
+    image_seq: u64,
     /// A reading is on its way.
     reading_due: bool,
     /// What the reader was last told.
@@ -664,6 +668,7 @@ impl App {
             fetching: Default::default(),
             previews: images::Previews::default(),
             image_epoch: 0,
+            image_seq: 0,
             reading_due: false,
             read: Vec::new(),
             reads: 0,

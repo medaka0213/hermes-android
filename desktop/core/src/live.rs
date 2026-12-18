@@ -251,6 +251,12 @@ impl Live {
         if self.prompts.len() == before { Change::Ignored } else { Change::Updated }
     }
 
+    /// Records a reasoning effort the user chose. It stays known when a later snapshot omits the key.
+    pub fn set_effort(&mut self, effort: String) {
+        self.effort = effort;
+        self.effort_known = true;
+    }
+
     /// Takes the turn in progress over from an earlier attach of the same conversation, which may
     /// have streamed text a new snapshot does not carry. When the server went on in between, what
     /// was missed is marked: it comes with the stored reply.
@@ -798,5 +804,16 @@ mod tests {
         moved.keep_turn(earlier);
         assert_eq!(moved.cwd, "/work/beta");
         assert!(moved.branch.is_empty() && moved.project.is_empty());
+    }
+
+    #[test]
+    fn a_chosen_effort_survives_a_snapshot_that_omits_it() {
+        let mut earlier = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e", "info": {}})).unwrap();
+        assert!(!earlier.effort_known);
+        earlier.set_effort("high".into());
+        let mut again = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e", "info": {"cwd": "/work"}})).unwrap();
+        again.keep_turn(earlier);
+        assert_eq!(again.effort, "high");
+        assert!(again.effort_known);
     }
 }

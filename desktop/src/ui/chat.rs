@@ -87,14 +87,14 @@ pub(super) struct Chat {
     pub(super) attachments: Vec<super::images::Attachment>,
     /// Pictures chosen and not encoded yet: session, file name, bytes.
     pub(super) attach_queue: VecDeque<(String, String, Vec<u8>)>,
-    /// Counts image encodes and attaches, so a late result cannot clear a newer one.
-    pub(super) image_seq: u64,
     /// The encode whose result is still wanted.
     pub(super) encoding: Option<u64>,
     /// The `image.attach_bytes` whose result is still wanted.
     pub(super) attaching: Option<u64>,
     /// The conversation, profile and account that opened the image picker.
     pub(super) pick_scope: Option<super::images::ImageScope>,
+    /// The picker launch whose results are still wanted. An older dialog carries another id.
+    pub(super) pick_id: Option<u64>,
     pub(super) picker: super::controls::Picker,
     pub(super) control_busy: Option<super::controls::Busy>,
     /// Folders from the list that is open, so a tap can name one.
@@ -256,10 +256,10 @@ impl Chat {
         self.pending_folders.clear();
         self.attachments.clear();
         self.attach_queue.clear();
-        self.image_seq = self.image_seq.wrapping_add(1);
         self.attaching = None;
         self.encoding = None;
         self.pick_scope = None;
+        self.pick_id = None;
         self.todos_open = false;
     }
 }
@@ -2273,11 +2273,44 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.app.opening = false;
+        t.app.chat.pick_id = Some(1);
         t.app.chat.pick_scope = Some(images::ImageScope { session: "s".into(), profile: None, account: t.app.context.clone() });
         t.app.selected = Some("other".into());
-        let _ = t.app.update(Msg::Picked(Picked::File { name: "a.png".into(), bytes: vec![1, 2, 3] }));
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 1, name: "a.png".into(), bytes: vec![1, 2, 3] }));
         assert!(t.drain().is_empty());
         assert!(t.app.chat.attach_queue.is_empty());
+    }
+
+    #[test]
+    fn a_picture_from_an_earlier_picker_is_not_attached() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.app.chat.pick_id = Some(2);
+        t.app.chat.pick_scope = Some(images::ImageScope { session: "s".into(), profile: t.app.profiles.chosen.clone(), account: t.app.context.clone() });
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 1, name: "old.png".into(), bytes: vec![1, 2, 3] }));
+        assert!(t.app.chat.encoding.is_none());
+        assert!(t.app.chat.attach_queue.is_empty());
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 2, name: "new.png".into(), bytes: vec![4, 5, 6] }));
+        assert!(t.app.chat.encoding.is_some(), "the launch still open is encoded");
+    }
+
+    #[test]
+    fn an_encode_from_before_sign_out_does_not_replace_the_new_one() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.image_seq = 4;
+        t.app.chat.encoding = Some(4);
+        t.app.forget_conversations();
+        assert_eq!(t.app.image_seq, 4);
+        assert!(t.app.chat.encoding.is_none());
+        t.app.image_seq += 1;
+        t.app.chat.encoding = Some(t.app.image_seq);
+        t.app.selected = Some("s".into());
+        let encoded = picture();
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded { id: 4, session: "s".into(), name: "old.png".into(), result: Ok(encoded) }));
+        assert_eq!(t.app.chat.encoding, Some(5));
+        assert!(t.drain().iter().all(|call| call.1 != "image.attach_bytes"));
     }
 
     #[test]

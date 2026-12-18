@@ -237,22 +237,22 @@ pub fn picked_images() -> BoxStream<'static, Picked> {
 
 /// Opens the system's file dialog and sends each chosen picture. A dialog that cannot be opened,
 /// or a file that cannot be read, is reported as [`Picked::Failed`]. Cancelling sends nothing.
-pub fn pick_images() {
-    std::thread::spawn(|| {
+pub fn pick_images(id: u64) {
+    std::thread::spawn(move || {
         let paths = match dialog_paths() {
             Ok(paths) => paths,
             Err(()) => {
-                let _ = picked_channel().0.unbounded_send(Picked::Failed);
+                let _ = picked_channel().0.unbounded_send(Picked::Failed { id });
                 return;
             }
         };
         for path in paths {
             let Some(bytes) = read_capped(&path) else {
-                let _ = picked_channel().0.unbounded_send(Picked::Failed);
+                let _ = picked_channel().0.unbounded_send(Picked::Failed { id });
                 continue;
             };
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg").to_string();
-            let _ = picked_channel().0.unbounded_send(Picked::File { name, bytes });
+            let _ = picked_channel().0.unbounded_send(Picked::File { id, name, bytes });
         }
     });
 }
@@ -314,7 +314,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     // Zenity and KDialog use exit code 1 for cancel. A missing program, or any other exit, falls
     // through to the next dialog and then to a reported failure.
     match command_output("zenity", &["--file-selection", "--multiple", "--separator", "\u{1e}", "--title", title, "--file-filter", filter], true) {
-        Dialog::Failed => command_output("kdialog", &["--getopenfilename", "--multiple", "--title", title, ".", filter], true),
+        Dialog::Failed => command_output("kdialog", &["--getopenfilename", "--multiple", "--separate-output", "--title", title, ".", filter], true),
         done => done,
     }
 }
