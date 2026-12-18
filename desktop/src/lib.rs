@@ -24,10 +24,14 @@ use std::time::Instant;
 /// Runs the client until its window closes. `size` is the window to open on desktop; on Android
 /// the window is the whole screen whatever it says.
 pub fn run(opts: ui::Options, started: Instant, size: (f32, f32)) -> iced::Result {
-    iced::application(move || ui::App::new(opts.clone(), started), ui::App::update, ui::App::view)
-        .title(ui::App::title)
-        .subscription(ui::App::subscription)
-        .theme(ui::App::theme)
-        .window_size(size)
-        .run()
+    iced::application(
+        move || ui::App::new(opts.clone(), started),
+        ui::App::update,
+        ui::App::view,
+    )
+    .title(ui::App::title)
+    .subscription(ui::App::subscription)
+    .theme(ui::App::theme)
+    .window_size(size)
+    .run()
 }

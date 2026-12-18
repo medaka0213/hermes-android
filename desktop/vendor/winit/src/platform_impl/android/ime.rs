@@ -38,7 +38,12 @@ pub(crate) struct Bridge {
 
 impl Bridge {
     pub(crate) const fn new() -> Self {
-        Self { text: String::new(), committed: String::new(), preedit: (String::new(), None), stale: None }
+        Self {
+            text: String::new(),
+            committed: String::new(),
+            preedit: (String::new(), None),
+            stale: None,
+        }
     }
 
     /// Nothing typed since the buffer was last emptied.
@@ -164,34 +169,70 @@ mod tests {
         assert_eq!(ime.update("h", (1, 1), None), [Edit::Delete(2)]);
         // A change in the middle: back to where it differs, then the rest again.
         assert_eq!(ime.update("hat", (3, 3), None), [commit("at")]);
-        assert_eq!(ime.update("hut", (2, 2), None), [Edit::Delete(2), commit("ut")]);
+        assert_eq!(
+            ime.update("hut", (2, 2), None),
+            [Edit::Delete(2), commit("ut")]
+        );
     }
 
     #[test]
     fn composed_text_is_shown_until_it_is_typed() {
         let mut ime = Bridge::new();
         // Japanese: kana being composed, then converted, then committed.
-        assert_eq!(ime.update("や", (1, 1), Some((0, 1))), [preedit("や", Some((3, 3)))]);
-        assert_eq!(ime.update("やま", (2, 2), Some((0, 2))), [preedit("やま", Some((6, 6)))]);
-        assert_eq!(ime.update("山", (1, 1), Some((0, 1))), [preedit("山", Some((3, 3)))]);
-        assert_eq!(ime.update("山", (1, 1), None), [preedit("", None), commit("山")]);
+        assert_eq!(
+            ime.update("や", (1, 1), Some((0, 1))),
+            [preedit("や", Some((3, 3)))]
+        );
+        assert_eq!(
+            ime.update("やま", (2, 2), Some((0, 2))),
+            [preedit("やま", Some((6, 6)))]
+        );
+        assert_eq!(
+            ime.update("山", (1, 1), Some((0, 1))),
+            [preedit("山", Some((3, 3)))]
+        );
+        assert_eq!(
+            ime.update("山", (1, 1), None),
+            [preedit("", None), commit("山")]
+        );
         // The next word composes after it.
-        assert_eq!(ime.update("山だ", (2, 2), Some((1, 2))), [preedit("だ", Some((3, 3)))]);
+        assert_eq!(
+            ime.update("山だ", (2, 2), Some((1, 2))),
+            [preedit("だ", Some((3, 3)))]
+        );
         // The keyboard's cursor moved inside the composed part.
-        assert_eq!(ime.update("山だ", (1, 1), Some((1, 2))), [preedit("だ", Some((0, 0)))]);
-        assert_eq!(ime.update("山田", (2, 2), None), [preedit("", None), commit("田")]);
+        assert_eq!(
+            ime.update("山だ", (1, 1), Some((1, 2))),
+            [preedit("だ", Some((0, 0)))]
+        );
+        assert_eq!(
+            ime.update("山田", (2, 2), None),
+            [preedit("", None), commit("田")]
+        );
         // Typed and composing again in one read (two reads were merged).
-        assert_eq!(ime.update("山田さ", (3, 3), Some((2, 3))), [preedit("さ", Some((3, 3)))]);
-        assert_eq!(ime.update("山田さん", (4, 4), Some((3, 4))), [preedit("", None), commit("さ"), preedit("ん", Some((3, 3)))]);
+        assert_eq!(
+            ime.update("山田さ", (3, 3), Some((2, 3))),
+            [preedit("さ", Some((3, 3)))]
+        );
+        assert_eq!(
+            ime.update("山田さん", (4, 4), Some((3, 4))),
+            [preedit("", None), commit("さ"), preedit("ん", Some((3, 3)))]
+        );
     }
 
     #[test]
     fn offsets_count_utf16_units() {
         let mut ime = Bridge::new();
         // An emoji is two UTF-16 units and four bytes.
-        assert_eq!(ime.update("😀a", (3, 3), Some((2, 3))), [commit("😀"), preedit("a", Some((1, 1)))]);
+        assert_eq!(
+            ime.update("😀a", (3, 3), Some((2, 3))),
+            [commit("😀"), preedit("a", Some((1, 1)))]
+        );
         // Out of range: clamped to the text.
-        assert_eq!(ime.update("😀ab", (9, 9), Some((2, 9))), [preedit("ab", Some((2, 2)))]);
+        assert_eq!(
+            ime.update("😀ab", (9, 9), Some((2, 9))),
+            [preedit("ab", Some((2, 2)))]
+        );
     }
 
     #[test]
@@ -199,14 +240,23 @@ mod tests {
         let mut ime = Bridge::new();
         assert_eq!(ime.update("hello", (5, 5), None), [commit("hello")]);
         // The keyboard takes the last word back to correct it.
-        assert_eq!(ime.update("hello", (5, 5), Some((0, 5))), [Edit::Delete(5), preedit("hello", Some((5, 5)))]);
-        assert_eq!(ime.update("help", (4, 4), None), [preedit("", None), commit("help")]);
+        assert_eq!(
+            ime.update("hello", (5, 5), Some((0, 5))),
+            [Edit::Delete(5), preedit("hello", Some((5, 5)))]
+        );
+        assert_eq!(
+            ime.update("help", (4, 4), None),
+            [preedit("", None), commit("help")]
+        );
     }
 
     #[test]
     fn finishing_types_the_composed_part_and_ignores_reads_from_before() {
         let mut ime = Bridge::new();
-        assert_eq!(ime.update("ab", (2, 2), Some((1, 2))), [commit("a"), preedit("b", Some((1, 1)))]);
+        assert_eq!(
+            ime.update("ab", (2, 2), Some((1, 2))),
+            [commit("a"), preedit("b", Some((1, 1)))]
+        );
         assert_eq!(ime.finish(), [preedit("", None), commit("b")]);
         assert!(ime.is_empty());
         // A read made before the buffer was emptied: ignored for this pass and the next.

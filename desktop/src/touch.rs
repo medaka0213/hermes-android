@@ -23,7 +23,9 @@ pub const SLOP: f32 = 10.0;
 pub fn lock_direction<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Renderer + 'a>(
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
 ) -> Element<'a, Message, Theme, Renderer> {
-    Element::new(DirectionLock { content: content.into() })
+    Element::new(DirectionLock {
+        content: content.into(),
+    })
 }
 
 struct DirectionLock<'a, Message, Theme, Renderer> {
@@ -54,8 +56,15 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         self.content.as_widget().size_hint()
     }
 
-    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
-        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
     }
 
     fn draw(
@@ -68,7 +77,15 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
     }
 
     fn tag(&self) -> tree::Tag {
@@ -87,8 +104,16 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
-    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
     }
 
     fn update(
@@ -103,25 +128,45 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         viewport: &Rectangle,
     ) {
         let Event::Touch(touch_event) = event else {
-            self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
             return;
         };
         let lock = *tree.state.downcast_ref::<Lock>();
-        let (next, pass) = decide(lock, touch_event, cursor.position_over(layout.bounds()), cursor.position());
+        let (next, pass) = decide(
+            lock,
+            touch_event,
+            cursor.position_over(layout.bounds()),
+            cursor.position(),
+        );
         *tree.state.downcast_mut::<Lock>() = next;
         let content = &mut tree.children[0];
         match pass {
             Pass::Nothing => {}
             Pass::Event => {
-                self.content.as_widget_mut().update(content, event, layout, cursor, renderer, clipboard, shell, viewport);
+                self.content.as_widget_mut().update(
+                    content, event, layout, cursor, renderer, clipboard, shell, viewport,
+                );
                 shell.capture_event();
             }
             // The press it was held back from, where the finger is now, then the move.
             Pass::PressThenEvent(id, position) => {
                 let press = Event::Touch(touch::Event::FingerPressed { id, position });
                 let widget = self.content.as_widget_mut();
-                widget.update(content, &press, layout, cursor, renderer, clipboard, shell, viewport);
-                widget.update(content, event, layout, cursor, renderer, clipboard, shell, viewport);
+                widget.update(
+                    content, &press, layout, cursor, renderer, clipboard, shell, viewport,
+                );
+                widget.update(
+                    content, event, layout, cursor, renderer, clipboard, shell, viewport,
+                );
                 shell.capture_event();
             }
         }
@@ -135,7 +180,13 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
     }
 
     fn overlay<'b>(
@@ -146,7 +197,13 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 
@@ -157,7 +214,9 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
 pub fn tap_as_click<'a, Message: 'a, Theme: 'a, Renderer: iced::advanced::Renderer + 'a>(
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
 ) -> Element<'a, Message, Theme, Renderer> {
-    Element::new(TapAsClick { content: content.into() })
+    Element::new(TapAsClick {
+        content: content.into(),
+    })
 }
 
 struct TapAsClick<'a, Message, Theme, Renderer> {
@@ -169,10 +228,15 @@ struct TapAsClick<'a, Message, Theme, Renderer> {
 /// a tap allows still pressed inside. (The touch's own position would not do: unlike the cursor,
 /// it is not moved by the scrolling around the widget.)
 fn pressed_at(bounds: Rectangle, at: Point) -> Option<Point> {
-    let near = at.x >= bounds.x - SLOP && at.x <= bounds.x + bounds.width + SLOP && at.y >= bounds.y - SLOP && at.y <= bounds.y + bounds.height + SLOP;
+    let near = at.x >= bounds.x - SLOP
+        && at.x <= bounds.x + bounds.width + SLOP
+        && at.y >= bounds.y - SLOP
+        && at.y <= bounds.y + bounds.height + SLOP;
     near.then(|| {
-        let x = at.x.clamp(bounds.x, bounds.x + (bounds.width - 1.0).max(0.0));
-        let y = at.y.clamp(bounds.y, bounds.y + (bounds.height - 1.0).max(0.0));
+        let x =
+            at.x.clamp(bounds.x, bounds.x + (bounds.width - 1.0).max(0.0));
+        let y =
+            at.y.clamp(bounds.y, bounds.y + (bounds.height - 1.0).max(0.0));
         Point::new(x, y)
     })
 }
@@ -181,8 +245,12 @@ fn pressed_at(bounds: Rectangle, at: Point) -> Option<Point> {
 fn click_of(event: &Event) -> Option<Event> {
     let button = mouse::Button::Left;
     match event {
-        Event::Touch(touch::Event::FingerPressed { .. }) => Some(Event::Mouse(mouse::Event::ButtonPressed(button))),
-        Event::Touch(touch::Event::FingerLifted { .. }) => Some(Event::Mouse(mouse::Event::ButtonReleased(button))),
+        Event::Touch(touch::Event::FingerPressed { .. }) => {
+            Some(Event::Mouse(mouse::Event::ButtonPressed(button)))
+        }
+        Event::Touch(touch::Event::FingerLifted { .. }) => {
+            Some(Event::Mouse(mouse::Event::ButtonReleased(button)))
+        }
         _ => None,
     }
 }
@@ -198,8 +266,15 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         self.content.as_widget().size_hint()
     }
 
-    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
-        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
     }
 
     fn draw(
@@ -212,7 +287,15 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -223,8 +306,16 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
-    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
     }
 
     fn update(
@@ -238,7 +329,16 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
         if matches!(event, Event::Touch(touch::Event::FingerLost { .. })) {
             // A cancelled touch ends the press it began without a click: the release goes with
             // the cursor nowhere, and what it says is dropped.
@@ -246,7 +346,16 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
             let mut dropped = Vec::new();
             let mut local = Shell::new(&mut dropped);
             let nowhere = mouse::Cursor::Unavailable;
-            self.content.as_widget_mut().update(&mut tree.children[0], &release, layout, nowhere, renderer, clipboard, &mut local, viewport);
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                &release,
+                layout,
+                nowhere,
+                renderer,
+                clipboard,
+                &mut local,
+                viewport,
+            );
             return;
         }
         let Some(click) = click_of(event) else { return };
@@ -254,12 +363,26 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         // a release is passed wherever it is, to end what a press began.
         let mut cursor = cursor;
         if matches!(click, Event::Mouse(mouse::Event::ButtonPressed(_))) {
-            let Some(at) = cursor.position().and_then(|at| pressed_at(layout.bounds(), at)) else { return };
+            let Some(at) = cursor
+                .position()
+                .and_then(|at| pressed_at(layout.bounds(), at))
+            else {
+                return;
+            };
             cursor = mouse::Cursor::Available(at);
         }
         let mut messages = Vec::new();
         let mut local = Shell::new(&mut messages);
-        self.content.as_widget_mut().update(&mut tree.children[0], &click, layout, cursor, renderer, clipboard, &mut local, viewport);
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            &click,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            &mut local,
+            viewport,
+        );
         for message in messages {
             shell.publish(message);
         }
@@ -273,7 +396,13 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
     }
 
     fn overlay<'b>(
@@ -284,7 +413,13 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 
@@ -294,7 +429,10 @@ pub fn on_hold<'a, Message: Clone + 'a, Theme: 'a, Renderer: iced::advanced::Ren
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
     message: Message,
 ) -> Element<'a, Message, Theme, Renderer> {
-    Element::new(Hold { content: content.into(), message })
+    Element::new(Hold {
+        content: content.into(),
+        message,
+    })
 }
 
 struct Hold<'a, Message, Theme, Renderer> {
@@ -313,8 +451,15 @@ impl<Message: Clone, Theme, Renderer: iced::advanced::Renderer> Widget<Message, 
         self.content.as_widget().size_hint()
     }
 
-    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
-        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
     }
 
     fn draw(
@@ -327,7 +472,15 @@ impl<Message: Clone, Theme, Renderer: iced::advanced::Renderer> Widget<Message, 
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -338,8 +491,16 @@ impl<Message: Clone, Theme, Renderer: iced::advanced::Renderer> Widget<Message, 
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
-    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
     }
 
     fn update(
@@ -353,9 +514,20 @@ impl<Message: Clone, Theme, Renderer: iced::advanced::Renderer> Widget<Message, 
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
         // Not captured: a drag that starts here still scrolls.
-        if matches!(event, Event::Touch(touch::Event::FingerPressed { .. })) && cursor.is_over(layout.bounds()) {
+        if matches!(event, Event::Touch(touch::Event::FingerPressed { .. }))
+            && cursor.is_over(layout.bounds())
+        {
             shell.publish(self.message.clone());
         }
     }
@@ -368,7 +540,13 @@ impl<Message: Clone, Theme, Renderer: iced::advanced::Renderer> Widget<Message, 
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
     }
 
     fn overlay<'b>(
@@ -379,7 +557,13 @@ impl<Message: Clone, Theme, Renderer: iced::advanced::Renderer> Widget<Message, 
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 
@@ -393,11 +577,20 @@ enum Pass {
 
 /// The next state, and what of `event` to pass on. `over` is the finger if it is on the widget,
 /// `at` wherever it is.
-fn decide(lock: Lock, event: &touch::Event, over: Option<Point>, at: Option<Point>) -> (Lock, Pass) {
+fn decide(
+    lock: Lock,
+    event: &touch::Event,
+    over: Option<Point>,
+    at: Option<Point>,
+) -> (Lock, Pass) {
     match (lock, event) {
-        (_, touch::Event::FingerPressed { .. }) => (over.map_or(Lock::Idle, Lock::Undecided), Pass::Nothing),
+        (_, touch::Event::FingerPressed { .. }) => {
+            (over.map_or(Lock::Idle, Lock::Undecided), Pass::Nothing)
+        }
         (Lock::Undecided(start), touch::Event::FingerMoved { id, .. }) => {
-            let Some(at) = at else { return (lock, Pass::Nothing) };
+            let Some(at) = at else {
+                return (lock, Pass::Nothing);
+            };
             let moved = at - start;
             if moved.x.abs().max(moved.y.abs()) < SLOP {
                 (lock, Pass::Nothing)
@@ -408,8 +601,12 @@ fn decide(lock: Lock, event: &touch::Event, over: Option<Point>, at: Option<Poin
             }
         }
         (Lock::Sideways, touch::Event::FingerMoved { .. }) => (lock, Pass::Event),
-        (Lock::Sideways, touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => (Lock::Idle, Pass::Event),
-        (_, touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => (Lock::Idle, Pass::Nothing),
+        (Lock::Sideways, touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
+            (Lock::Idle, Pass::Event)
+        }
+        (_, touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
+            (Lock::Idle, Pass::Nothing)
+        }
         (_, touch::Event::FingerMoved { .. }) => (lock, Pass::Nothing),
     }
 }
@@ -421,7 +618,10 @@ mod tests {
     const F: touch::Finger = touch::Finger(0);
 
     fn moved(x: f32, y: f32) -> touch::Event {
-        touch::Event::FingerMoved { id: F, position: Point::new(x, y) }
+        touch::Event::FingerMoved {
+            id: F,
+            position: Point::new(x, y),
+        }
     }
 
     fn step(lock: Lock, event: touch::Event, at: Point) -> (Lock, Pass) {
@@ -431,7 +631,14 @@ mod tests {
     #[test]
     fn a_press_is_held_back_until_the_finger_shows_a_direction() {
         let start = Point::new(100.0, 100.0);
-        let (lock, pass) = step(Lock::Idle, touch::Event::FingerPressed { id: F, position: start }, start);
+        let (lock, pass) = step(
+            Lock::Idle,
+            touch::Event::FingerPressed {
+                id: F,
+                position: start,
+            },
+            start,
+        );
         assert_eq!((lock, pass), (Lock::Undecided(start), Pass::Nothing));
         // Within the slop: still undecided, nothing passed.
         let (lock, pass) = step(lock, moved(104.0, 103.0), Point::new(104.0, 103.0));
@@ -439,31 +646,76 @@ mod tests {
 
         // Sideways: the press, then everything until the lift.
         let (side, pass) = step(lock, moved(120.0, 104.0), Point::new(120.0, 104.0));
-        assert_eq!((side, pass), (Lock::Sideways, Pass::PressThenEvent(F, Point::new(120.0, 104.0))));
-        assert_eq!(step(side, moved(140.0, 150.0), Point::new(140.0, 150.0)), (Lock::Sideways, Pass::Event));
-        let lift = touch::Event::FingerLifted { id: F, position: Point::new(140.0, 150.0) };
-        assert_eq!(step(side, lift, Point::new(140.0, 150.0)), (Lock::Idle, Pass::Event));
+        assert_eq!(
+            (side, pass),
+            (
+                Lock::Sideways,
+                Pass::PressThenEvent(F, Point::new(120.0, 104.0))
+            )
+        );
+        assert_eq!(
+            step(side, moved(140.0, 150.0), Point::new(140.0, 150.0)),
+            (Lock::Sideways, Pass::Event)
+        );
+        let lift = touch::Event::FingerLifted {
+            id: F,
+            position: Point::new(140.0, 150.0),
+        };
+        assert_eq!(
+            step(side, lift, Point::new(140.0, 150.0)),
+            (Lock::Idle, Pass::Event)
+        );
 
         // Up or down: nothing at all, even when it later goes sideways.
         let (along, pass) = step(lock, moved(103.0, 130.0), Point::new(103.0, 130.0));
         assert_eq!((along, pass), (Lock::Along, Pass::Nothing));
-        assert_eq!(step(along, moved(200.0, 130.0), Point::new(200.0, 130.0)), (Lock::Along, Pass::Nothing));
-        assert_eq!(step(along, lift, Point::new(200.0, 130.0)), (Lock::Idle, Pass::Nothing));
+        assert_eq!(
+            step(along, moved(200.0, 130.0), Point::new(200.0, 130.0)),
+            (Lock::Along, Pass::Nothing)
+        );
+        assert_eq!(
+            step(along, lift, Point::new(200.0, 130.0)),
+            (Lock::Idle, Pass::Nothing)
+        );
     }
 
     #[test]
     fn a_press_elsewhere_is_not_followed() {
-        let press = touch::Event::FingerPressed { id: F, position: Point::ORIGIN };
-        assert_eq!(decide(Lock::Idle, &press, None, Some(Point::ORIGIN)), (Lock::Idle, Pass::Nothing));
-        assert_eq!(decide(Lock::Idle, &moved(50.0, 0.0), None, Some(Point::new(50.0, 0.0))), (Lock::Idle, Pass::Nothing));
+        let press = touch::Event::FingerPressed {
+            id: F,
+            position: Point::ORIGIN,
+        };
+        assert_eq!(
+            decide(Lock::Idle, &press, None, Some(Point::ORIGIN)),
+            (Lock::Idle, Pass::Nothing)
+        );
+        assert_eq!(
+            decide(
+                Lock::Idle,
+                &moved(50.0, 0.0),
+                None,
+                Some(Point::new(50.0, 0.0))
+            ),
+            (Lock::Idle, Pass::Nothing)
+        );
     }
 
     #[test]
     fn a_press_just_past_the_edge_by_the_batch_s_end_is_still_a_press_inside() {
-        let field = Rectangle { x: 10.0, y: 10.0, width: 100.0, height: 40.0 };
-        assert_eq!(pressed_at(field, Point::new(50.0, 30.0)), Some(Point::new(50.0, 30.0)));
-        assert_eq!(pressed_at(field, Point::new(50.0, 52.0)), Some(Point::new(50.0, 49.0)));
+        let field = Rectangle {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 40.0,
+        };
+        assert_eq!(
+            pressed_at(field, Point::new(50.0, 30.0)),
+            Some(Point::new(50.0, 30.0))
+        );
+        assert_eq!(
+            pressed_at(field, Point::new(50.0, 52.0)),
+            Some(Point::new(50.0, 49.0))
+        );
         assert_eq!(pressed_at(field, Point::new(50.0, 80.0)), None);
     }
-
 }

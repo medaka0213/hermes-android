@@ -5,7 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const CSV_HEADER: &str = "session,cache,ok,fetch_ms,decode_ms,apply_ms,first_draw_ms,pages,rows,bytes";
+const CSV_HEADER: &str =
+    "session,cache,ok,fetch_ms,decode_ms,apply_ms,first_draw_ms,pages,rows,bytes";
 
 /// One conversation switch in progress.
 #[derive(Debug, Clone)]
@@ -132,7 +133,11 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn new(path: Option<PathBuf>) -> Self {
-        Self { path, records: Vec::new(), csv_error: None }
+        Self {
+            path,
+            records: Vec::new(),
+            csv_error: None,
+        }
     }
 
     pub fn push(&mut self, record: Record) {
@@ -166,7 +171,11 @@ impl Recorder {
         }
         let mut out = String::new();
         for (session, cached) in groups {
-            let group: Vec<&Record> = self.records.iter().filter(|r| r.session == session && r.cached == cached).collect();
+            let group: Vec<&Record> = self
+                .records
+                .iter()
+                .filter(|r| r.session == session && r.cached == cached)
+                .collect();
             let mut times: Vec<f64> = group.iter().filter(|r| r.ok).map(|r| r.draw_ms).collect();
             times.sort_by(f64::total_cmp);
             let failures = group.len() - times.len();
@@ -221,7 +230,8 @@ mod tests {
 
     #[test]
     fn an_empty_metrics_file_gets_the_header_once() {
-        let path = std::env::temp_dir().join(format!("hermes-desktop-metrics-{}.csv", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("hermes-desktop-metrics-{}.csv", std::process::id()));
         std::fs::write(&path, b"").unwrap();
         let mut rec = Recorder::new(Some(path.clone()));
         rec.push(record());
@@ -237,7 +247,9 @@ mod tests {
 
     #[test]
     fn a_metrics_file_that_cannot_be_written_is_reported_and_timing_goes_on() {
-        let path = std::env::temp_dir().join("hermes-desktop-no-such-dir").join("m.csv");
+        let path = std::env::temp_dir()
+            .join("hermes-desktop-no-such-dir")
+            .join("m.csv");
         let mut rec = Recorder::new(Some(path));
         rec.push(record());
         assert!(rec.csv_error.is_some());

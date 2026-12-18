@@ -45,12 +45,20 @@ pub fn short_model(model: &str) -> String {
 }
 
 pub fn model_label(model: &str) -> String {
-    if model.is_empty() { "モデル".into() } else { short_model(model) }
+    if model.is_empty() {
+        "モデル".into()
+    } else {
+        short_model(model)
+    }
 }
 
 /// `標準` for the unset effort, otherwise the level as the Gateway names it.
 pub fn effort_name(level: &str) -> &str {
-    if level.is_empty() || level == "default" { "標準" } else { level }
+    if level.is_empty() || level == "default" {
+        "標準"
+    } else {
+        level
+    }
 }
 
 pub fn effort_label(level: &str) -> String {
@@ -63,16 +71,28 @@ pub fn short_path(path: &str) -> String {
     if clean.len() > 1 && (clean.ends_with('/') || clean.ends_with('\\')) {
         clean = &clean[..clean.len() - 1];
     }
-    clean.rsplit(['/', '\\']).next().unwrap_or(clean).to_string()
+    clean
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(clean)
+        .to_string()
 }
 
 /// The working-directory chip: the project name, else the folder, with the branch.
 pub fn cwd_label(project: &str, cwd: &str, branch: &str) -> String {
-    let dir = if !project.is_empty() { project.to_string() } else { short_path(cwd) };
+    let dir = if !project.is_empty() {
+        project.to_string()
+    } else {
+        short_path(cwd)
+    };
     if dir.is_empty() {
         return "作業フォルダー".into();
     }
-    if branch.is_empty() { dir } else { format!("{dir}@{branch}") }
+    if branch.is_empty() {
+        dir
+    } else {
+        format!("{dir}@{branch}")
+    }
 }
 
 /// Models from a `model.options` result, and the model it says is in use.
@@ -84,10 +104,18 @@ pub fn model_choices(result: &Value) -> Option<(String, Vec<Choice>)> {
     let active = text(result, "model").to_string();
     let mut choices = Vec::new();
     let mut seen = Vec::new();
-    for provider in result.get("providers").and_then(Value::as_array).into_iter().flatten() {
+    for provider in result
+        .get("providers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let listed = provider.get("authenticated");
         let authed = listed.and_then(Value::as_bool).unwrap_or(true);
-        let current = provider.get("is_current").and_then(Value::as_bool).unwrap_or(false);
+        let current = provider
+            .get("is_current")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if listed.is_some() && !authed && !current {
             continue;
         }
@@ -95,16 +123,27 @@ pub fn model_choices(result: &Value) -> Option<(String, Vec<Choice>)> {
         if provider_name.is_empty() {
             provider_name = text(provider, "slug").to_string();
         }
-        let Some(models) = provider.get("models").and_then(Value::as_array) else { continue };
+        let Some(models) = provider.get("models").and_then(Value::as_array) else {
+            continue;
+        };
         for model in models {
-            let Some(model) = model.as_str().filter(|m| !m.is_empty()) else { continue };
+            let Some(model) = model.as_str().filter(|m| !m.is_empty()) else {
+                continue;
+            };
             if seen.iter().any(|kept: &String| kept == model) {
                 continue;
             }
             seen.push(model.to_string());
             let mark = if model == active { "● " } else { "   " };
-            let suffix = if provider_name.is_empty() { String::new() } else { format!(" [{provider_name}]") };
-            choices.push(Choice { value: model.to_string(), label: format!("{mark}{model}{suffix}") });
+            let suffix = if provider_name.is_empty() {
+                String::new()
+            } else {
+                format!(" [{provider_name}]")
+            };
+            choices.push(Choice {
+                value: model.to_string(),
+                label: format!("{mark}{model}{suffix}"),
+            });
         }
     }
     Some((active, choices))
@@ -116,7 +155,10 @@ pub fn config_applied(result: &Value) -> Option<Applied> {
         return None;
     }
     Some(Applied {
-        confirm_required: result.get("confirm_required").and_then(Value::as_bool).unwrap_or(false),
+        confirm_required: result
+            .get("confirm_required")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         confirm_message: text(result, "confirm_message").to_string(),
         value: text(result, "value").to_string(),
     })
@@ -138,7 +180,10 @@ pub fn project_folders(result: &Value) -> Option<Vec<Folder>> {
                 continue;
             }
             seen.push(path.clone());
-            out.push(Folder { path, name: name.clone() });
+            out.push(Folder {
+                path,
+                name: name.clone(),
+            });
         }
     }
     Some(out)
@@ -150,7 +195,12 @@ fn folders_of(project: &Value) -> Vec<String> {
     if !primary.is_empty() {
         dirs.push(primary.to_string());
     }
-    for folder in project.get("folders").and_then(Value::as_array).into_iter().flatten() {
+    for folder in project
+        .get("folders")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let path = text(folder, "path");
         if !path.is_empty() && !dirs.iter().any(|kept| kept == path) {
             dirs.push(path.to_string());
@@ -161,7 +211,11 @@ fn folders_of(project: &Value) -> Vec<String> {
 
 /// The label of a folder in the list, marked when it is the directory in use.
 pub fn folder_label(folder: &Folder, current: &str) -> String {
-    let mark = if folder.path == current { "● " } else { "   " };
+    let mark = if folder.path == current {
+        "● "
+    } else {
+        "   "
+    };
     format!("{mark}{} ({})", folder.name, folder.path)
 }
 
@@ -184,7 +238,10 @@ mod tests {
         let (active, choices) = model_choices(&result).unwrap();
         assert_eq!(active, "anthropic/claude-sonnet-4-6");
         let values: Vec<_> = choices.iter().map(|c| c.value.as_str()).collect();
-        assert_eq!(values, vec!["claude-opus-4-6", "anthropic/claude-sonnet-4-6", "still"]);
+        assert_eq!(
+            values,
+            vec!["claude-opus-4-6", "anthropic/claude-sonnet-4-6", "still"]
+        );
         assert!(choices[1].label.starts_with("● "));
         assert!(choices[0].label.contains("[Anthropic]"));
         assert!(choices[0].label.starts_with("   "));
@@ -194,7 +251,9 @@ mod tests {
 
     #[test]
     fn config_set_reports_a_confirmation_and_the_value_applied() {
-        let ask = config_applied(&json!({"confirm_required": true, "confirm_message": "高いモデルです"})).unwrap();
+        let ask =
+            config_applied(&json!({"confirm_required": true, "confirm_message": "高いモデルです"}))
+                .unwrap();
         assert!(ask.confirm_required);
         assert_eq!(ask.confirm_message, "高いモデルです");
         let done = config_applied(&json!({"key": "model", "value": "claude-opus-4-6"})).unwrap();
@@ -212,7 +271,13 @@ mod tests {
         ]});
         let folders = project_folders(&result).unwrap();
         assert_eq!(folders.len(), 2);
-        assert_eq!(folders[0], Folder { path: "/work/beta".into(), name: "beta".into() });
+        assert_eq!(
+            folders[0],
+            Folder {
+                path: "/work/beta".into(),
+                name: "beta".into()
+            }
+        );
         assert_eq!(folders[1].path, "/work/other");
         assert_eq!(folders[1].name, "beta");
         assert!(folder_label(&folders[0], "/work/beta").starts_with("● "));
@@ -221,8 +286,14 @@ mod tests {
 
     #[test]
     fn chips_shorten_the_model_and_the_directory() {
-        assert_eq!(model_label("anthropic/claude-sonnet-4-6"), "claude-sonnet-4-6");
-        assert_eq!(short_model(&format!("org/{}", "m".repeat(30))), format!("{}…", "m".repeat(23)));
+        assert_eq!(
+            model_label("anthropic/claude-sonnet-4-6"),
+            "claude-sonnet-4-6"
+        );
+        assert_eq!(
+            short_model(&format!("org/{}", "m".repeat(30))),
+            format!("{}…", "m".repeat(23))
+        );
         assert_eq!(model_label(""), "モデル");
         assert_eq!(effort_label(""), "労力:標準");
         assert_eq!(effort_label("high"), "労力:high");

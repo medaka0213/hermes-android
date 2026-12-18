@@ -89,7 +89,11 @@ impl Work {
     /// first changed.
     pub fn changed_files(&self) -> Vec<&str> {
         let mut files: Vec<&str> = Vec::new();
-        for call in self.calls.iter().filter(|c| c.done && !c.failed && !c.path.is_empty()) {
+        for call in self
+            .calls
+            .iter()
+            .filter(|c| c.done && !c.failed && !c.path.is_empty())
+        {
             if !files.contains(&call.path.as_str()) {
                 files.push(&call.path);
             }
@@ -109,7 +113,11 @@ impl Work {
         }
         let mut calls = Vec::with_capacity(earlier.calls.len() + self.calls.len());
         for call in earlier.calls {
-            match self.calls.iter_mut().find(|later| !call.id.is_empty() && later.id == call.id) {
+            match self
+                .calls
+                .iter_mut()
+                .find(|later| !call.id.is_empty() && later.id == call.id)
+            {
                 Some(later) => later.complete(call),
                 None => calls.push(call),
             }
@@ -123,7 +131,11 @@ impl Work {
 
     /// Adds a tool row's result to the call it answers, or as a call of its own.
     fn add_result(&mut self, result: ToolCall) {
-        match self.calls.iter_mut().find(|call| !result.id.is_empty() && call.id == result.id) {
+        match self
+            .calls
+            .iter_mut()
+            .find(|call| !result.id.is_empty() && call.id == result.id)
+        {
             Some(call) => {
                 let invocation = std::mem::replace(call, result);
                 call.complete(invocation);
@@ -133,8 +145,18 @@ impl Work {
     }
 
     fn bytes(&self) -> usize {
-        let calls = self.calls.iter().map(|c| c.name.len() + c.args.len() + c.output.len() + c.path.len() + c.progress.len() + 32).sum::<usize>();
-        let agents = self.subagents.iter().map(|s| s.id.len() + s.label.len() + s.detail.len() + s.call_id.len() + 16).sum::<usize>();
+        let calls = self
+            .calls
+            .iter()
+            .map(|c| {
+                c.name.len() + c.args.len() + c.output.len() + c.path.len() + c.progress.len() + 32
+            })
+            .sum::<usize>();
+        let agents = self
+            .subagents
+            .iter()
+            .map(|s| s.id.len() + s.label.len() + s.detail.len() + s.call_id.len() + 16)
+            .sum::<usize>();
         self.thinking.len() + calls + agents
     }
 }
@@ -199,9 +221,16 @@ pub struct SessionRow {
 impl SessionRow {
     /// Whether what is listed about the conversation holds `query`, which is in lower case.
     pub fn matches(&self, query: &str) -> bool {
-        [&self.title, &self.preview, &self.last_reply, &self.cwd, &self.model, &self.source]
-            .iter()
-            .any(|field| field.to_lowercase().contains(query))
+        [
+            &self.title,
+            &self.preview,
+            &self.last_reply,
+            &self.cwd,
+            &self.model,
+            &self.source,
+        ]
+        .iter()
+        .any(|field| field.to_lowercase().contains(query))
     }
 }
 
@@ -233,7 +262,11 @@ pub fn activities(result: &Value) -> Option<HashMap<String, Activity>> {
 }
 
 fn text(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Cuts at a character boundary at most `max` bytes in.
@@ -241,12 +274,18 @@ fn text(value: &Value, key: &str) -> String {
 /// Gateway's machine to a picture. Links and other files are not ones.
 fn media_line(line: &str) -> Option<&str> {
     let path = line.trim_end_matches('\r').strip_prefix("MEDIA:")?;
-    let drive = path.as_bytes().get(1) == Some(&b':') && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
-    let absolute = path.starts_with('/') || (drive && matches!(path.as_bytes().get(2), Some(b'\\' | b'/')));
-    let picture = [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|kind| {
-        path.len() > kind.len() && path.as_bytes()[path.len() - kind.len()..].eq_ignore_ascii_case(kind.as_bytes())
-    });
-    (absolute && picture && path.len() <= 1024 && !path.chars().any(char::is_control)).then_some(path)
+    let drive = path.as_bytes().get(1) == Some(&b':')
+        && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+    let absolute =
+        path.starts_with('/') || (drive && matches!(path.as_bytes().get(2), Some(b'\\' | b'/')));
+    let picture = [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+        .iter()
+        .any(|kind| {
+            path.len() > kind.len()
+                && path.as_bytes()[path.len() - kind.len()..].eq_ignore_ascii_case(kind.as_bytes())
+        });
+    (absolute && picture && path.len() <= 1024 && !path.chars().any(char::is_control))
+        .then_some(path)
 }
 
 /// The images a reply names, in order.
@@ -323,14 +362,25 @@ impl ToolCall {
 
 /// Whether a tool's own result says it failed: an `error`, or `success: false`.
 pub fn failed_result(result: &Value) -> bool {
-    let error = result.get("error").is_some_and(|e| !e.is_null() && e.as_str() != Some(""));
+    let error = result
+        .get("error")
+        .is_some_and(|e| !e.is_null() && e.as_str() != Some(""));
     error || result.get("success").and_then(Value::as_bool) == Some(false)
 }
 
 /// The file an editing tool changes: from its arguments, or else from the diff it showed.
 pub fn changed_path(name: &str, args: Option<&Value>, diff: &str) -> String {
     let name = name.to_ascii_lowercase();
-    let edits = ["write", "edit", "patch", "create_file", "delete_file", "replace"].iter().any(|w| name.contains(w));
+    let edits = [
+        "write",
+        "edit",
+        "patch",
+        "create_file",
+        "delete_file",
+        "replace",
+    ]
+    .iter()
+    .any(|w| name.contains(w));
     let parsed = match args {
         Some(Value::String(raw)) => serde_json::from_str(raw).ok(),
         other => other.cloned(),
@@ -344,7 +394,12 @@ pub fn changed_path(name: &str, args: Option<&Value>, diff: &str) -> String {
         }
     }
     diff.lines()
-        .find_map(|line| line.strip_prefix("+++ b/").or_else(|| line.strip_prefix("+++ ").filter(|p| !p.contains("/dev/null"))))
+        .find_map(|line| {
+            line.strip_prefix("+++ b/").or_else(|| {
+                line.strip_prefix("+++ ")
+                    .filter(|p| !p.contains("/dev/null"))
+            })
+        })
         .map(|p| p.trim().to_string())
         .unwrap_or_default()
 }
@@ -356,12 +411,23 @@ fn clip(value: &str, max: usize) -> String {
     if clean.chars().count() <= max {
         return clean.to_string();
     }
-    let end = clean.char_indices().nth(max.saturating_sub(1)).map(|(i, _)| i).unwrap_or(0);
+    let end = clean
+        .char_indices()
+        .nth(max.saturating_sub(1))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
     format!("{}…", &clean[..end])
 }
 
 fn field<'a>(value: &'a Value, keys: &[&str]) -> &'a str {
-    keys.iter().find_map(|key| value.get(*key).and_then(Value::as_str).filter(|s| !s.is_empty())).unwrap_or_default()
+    keys.iter()
+        .find_map(|key| {
+            value
+                .get(*key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default()
 }
 
 /// Records a `tool.progress` event on the call it names, adding the call when its start was missed.
@@ -377,13 +443,19 @@ pub fn note_progress(work: &mut Work, payload: &Value) {
     let found = if !id.is_empty() {
         work.calls.iter().position(|call| call.id == id)
     } else {
-        work.calls.iter().rposition(|call| !call.done && call.name == name)
+        work.calls
+            .iter()
+            .rposition(|call| !call.done && call.name == name)
     };
     let at = match found {
         Some(at) => at,
         None => {
             let name = if name.is_empty() { "tool".into() } else { name };
-            work.calls.push(ToolCall { id, name, ..ToolCall::default() });
+            work.calls.push(ToolCall {
+                id,
+                name,
+                ..ToolCall::default()
+            });
             work.calls.len() - 1
         }
     };
@@ -391,7 +463,14 @@ pub fn note_progress(work: &mut Work, payload: &Value) {
     let progress = if !message.is_empty() {
         clip(&message, 120)
     } else if payload.get("percent").is_some_and(|p| !p.is_null()) {
-        format!("{}%", payload.get("percent").and_then(Value::as_f64).unwrap_or(0.0).round())
+        format!(
+            "{}%",
+            payload
+                .get("percent")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .round()
+        )
     } else {
         String::new()
     };
@@ -430,7 +509,10 @@ pub fn on_subagent(work: &mut Work, kind: &str, payload: &Value) {
         }
     }
     let label = field(payload, &["goal", "name", "role"]);
-    let at = work.subagents.iter().position(|agent| !id.is_empty() && agent.id == id);
+    let at = work
+        .subagents
+        .iter()
+        .position(|agent| !id.is_empty() && agent.id == id);
     let at = match at {
         Some(at) => {
             if !label.is_empty() {
@@ -439,9 +521,20 @@ pub fn on_subagent(work: &mut Work, kind: &str, payload: &Value) {
             at
         }
         None => {
-            let label = if label.is_empty() { "Subagent".into() } else { clip(label, 60) };
+            let label = if label.is_empty() {
+                "Subagent".into()
+            } else {
+                clip(label, 60)
+            };
             let call_id = spawning_call(work);
-            work.subagents.push(Subagent { id, label, detail: String::new(), call_id, failed: false, done: false });
+            work.subagents.push(Subagent {
+                id,
+                label,
+                detail: String::new(),
+                call_id,
+                failed: false,
+                done: false,
+            });
             work.subagents.len() - 1
         }
     };
@@ -450,7 +543,10 @@ pub fn on_subagent(work: &mut Work, kind: &str, payload: &Value) {
         "subagent.complete" => {
             let status = text(payload, "status");
             step.failed = payload.get("failed").and_then(Value::as_bool) == Some(true)
-                || matches!(status.as_str(), "failed" | "error" | "timeout" | "interrupted");
+                || matches!(
+                    status.as_str(),
+                    "failed" | "error" | "timeout" | "interrupted"
+                );
             step.done = true;
             let summary = text(payload, "summary");
             if !summary.is_empty() {
@@ -482,7 +578,13 @@ pub fn file_subagents(work: &Work) -> Vec<(String, Subagent)> {
     for agent in &work.subagents {
         let mut call = agent.call_id.clone();
         if call.is_empty() {
-            call = work.calls.iter().rev().find(|call| !call.id.is_empty()).map(|call| call.id.clone()).unwrap_or_default();
+            call = work
+                .calls
+                .iter()
+                .rev()
+                .find(|call| !call.id.is_empty())
+                .map(|call| call.id.clone())
+                .unwrap_or_default();
         }
         if !call.is_empty() {
             out.push((call, agent.clone()));
@@ -493,9 +595,16 @@ pub fn file_subagents(work: &Work) -> Vec<(String, Subagent)> {
 
 /// Puts subagents seen live onto the calls of a stored reply.
 pub fn restore_subagents(work: &mut Work, filed: &HashMap<String, Vec<Subagent>>) {
-    let ids: Vec<String> = work.calls.iter().filter(|call| !call.id.is_empty()).map(|call| call.id.clone()).collect();
+    let ids: Vec<String> = work
+        .calls
+        .iter()
+        .filter(|call| !call.id.is_empty())
+        .map(|call| call.id.clone())
+        .collect();
     for id in ids {
-        let Some(agents) = filed.get(&id) else { continue };
+        let Some(agents) = filed.get(&id) else {
+            continue;
+        };
         for agent in agents {
             if !work.subagents.contains(agent) {
                 work.subagents.push(agent.clone());
@@ -506,7 +615,9 @@ pub fn restore_subagents(work: &mut Work, filed: &HashMap<String, Vec<Subagent>>
 
 /// Todos from a `todo.updated` payload, a tool result, or a snapshot's `todo_state`.
 pub fn parse_todos(value: Option<&Value>) -> Vec<TodoItem> {
-    let Some(items) = value.and_then(Value::as_array) else { return Vec::new() };
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for item in items {
         let label = field(item, &["content", "title", "text"]);
@@ -514,9 +625,15 @@ pub fn parse_todos(value: Option<&Value>) -> Vec<TodoItem> {
             continue;
         }
         let status = text(item, "status").to_ascii_lowercase();
-        let done = status == "completed" || status == "done" || item.get("done").and_then(Value::as_bool) == Some(true);
+        let done = status == "completed"
+            || status == "done"
+            || item.get("done").and_then(Value::as_bool) == Some(true);
         let in_progress = status == "in_progress" || status == "running";
-        out.push(TodoItem { text: label.to_string(), done, in_progress });
+        out.push(TodoItem {
+            text: label.to_string(),
+            done,
+            in_progress,
+        });
     }
     out
 }
@@ -524,12 +641,22 @@ pub fn parse_todos(value: Option<&Value>) -> Vec<TodoItem> {
 /// The todo card's heading, open or closed.
 pub fn todo_title(items: &[TodoItem], open: bool) -> String {
     let done = items.iter().filter(|item| item.done).count();
-    format!("TODO // {done}/{} 完了 {}", items.len(), if open { "▴" } else { "▾" })
+    format!(
+        "TODO // {done}/{} 完了 {}",
+        items.len(),
+        if open { "▴" } else { "▾" }
+    )
 }
 
 /// One todo row: done, in progress, or waiting.
 pub fn todo_line(item: &TodoItem) -> String {
-    let mark = if item.done { "☑" } else if item.in_progress { "▸" } else { "☐" };
+    let mark = if item.done {
+        "☑"
+    } else if item.in_progress {
+        "▸"
+    } else {
+        "☐"
+    };
     format!("{mark} {}", item.text)
 }
 
@@ -551,15 +678,23 @@ fn args_text(value: Option<&Value>) -> String {
 /// A tool row: the result of one call.
 fn tool_call(row: &Value) -> ToolCall {
     let output = body(row);
-    let args = [args_text(row.get("args")), args_text(row.get("arguments"))].into_iter().find(|a| !a.is_empty());
+    let args = [args_text(row.get("args")), args_text(row.get("arguments"))]
+        .into_iter()
+        .find(|a| !a.is_empty());
     // Stored rows name the tool in `name`; imported and older rows in `tool_name` (as Android reads them).
-    let name = [text(row, "name"), text(row, "tool_name")].into_iter().find(|n| !n.is_empty());
+    let name = [text(row, "name"), text(row, "tool_name")]
+        .into_iter()
+        .find(|n| !n.is_empty());
     let name = name.unwrap_or_else(|| "tool".into());
     let result = serde_json::from_str::<Value>(&output).ok();
     let failed = row.get("is_error").and_then(Value::as_bool) == Some(true)
         || text(row, "status") == "error"
         || result.as_ref().is_some_and(failed_result);
-    let path = changed_path(&name, row.get("args").or_else(|| row.get("arguments")), &text(row, "inline_diff"));
+    let path = changed_path(
+        &name,
+        row.get("args").or_else(|| row.get("arguments")),
+        &text(row, "inline_diff"),
+    );
     ToolCall {
         id: text(row, "tool_call_id"),
         name,
@@ -576,15 +711,25 @@ fn tool_call(row: &Value) -> ToolCall {
 /// The calls a row made (`tool_calls`, as Android's `TurnWork.addToolCalls` reads them): names and
 /// arguments, whose results come in the tool rows after it.
 fn invocations(row: &Value) -> Vec<ToolCall> {
-    let Some(calls) = row.get("tool_calls").and_then(Value::as_array) else { return Vec::new() };
+    let Some(calls) = row.get("tool_calls").and_then(Value::as_array) else {
+        return Vec::new();
+    };
     calls
         .iter()
         .filter_map(|call| {
             let function = call.get("function");
             let name = function.map_or_else(|| text(call, "name"), |f| text(f, "name"));
-            let args = function.and_then(|f| f.get("arguments")).or_else(|| call.get("arguments"));
+            let args = function
+                .and_then(|f| f.get("arguments"))
+                .or_else(|| call.get("arguments"));
             let path = changed_path(&name, args, "");
-            (!name.is_empty()).then(|| ToolCall { id: text(call, "id"), args: args_text(args), name, path, ..ToolCall::default() })
+            (!name.is_empty()).then(|| ToolCall {
+                id: text(call, "id"),
+                args: args_text(args),
+                name,
+                path,
+                ..ToolCall::default()
+            })
         })
         .collect()
 }
@@ -620,7 +765,10 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
         // Reasoning belongs to the reply in the same row, or, where that row only calls tools, to
         // the next one.
         if role == "assistant" {
-            let reasoning = ["reasoning", "reasoning_content", "thinking"].into_iter().map(|k| text(row, k)).find(|t| !t.trim().is_empty());
+            let reasoning = ["reasoning", "reasoning_content", "thinking"]
+                .into_iter()
+                .map(|k| text(row, k))
+                .find(|t| !t.trim().is_empty());
             if let Some(reasoning) = reasoning {
                 if !pending.thinking.is_empty() {
                     pending.think("\n\n");
@@ -638,7 +786,13 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
                 Some(n) => format!("ここより前の {n} 件は要約されています"),
                 None => "ここより前の会話は要約されています".to_string(),
             };
-            out.push(Entry { key: key.unwrap_or_else(|| fallback_key("compaction", &note, index)), role: Role::Notice, text: note, work: None, at });
+            out.push(Entry {
+                key: key.unwrap_or_else(|| fallback_key("compaction", &note, index)),
+                role: Role::Notice,
+                text: note,
+                work: None,
+                at,
+            });
             continue;
         }
         if role != "user" && role != "assistant" && role != "error" {
@@ -652,7 +806,9 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
         let alert = if role == "error" || kind == "error" {
             Some(Role::Error)
         } else if role != "user"
-            && (kind == "interrupted" || kind == "recovery" || body.trim_start().starts_with("This turn did not complete."))
+            && (kind == "interrupted"
+                || kind == "recovery"
+                || body.trim_start().starts_with("This turn did not complete."))
         {
             Some(Role::Notice)
         } else {
@@ -672,7 +828,13 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
             None
         };
         let key = key.unwrap_or_else(|| fallback_key(&role, &body, index));
-        out.push(Entry { key, role: role_kind, text: body, work, at });
+        out.push(Entry {
+            key,
+            role: role_kind,
+            text: body,
+            work,
+            at,
+        });
         pending.calls.extend(made);
     }
     (out, pending)
@@ -687,14 +849,25 @@ pub fn page<M>(result: &Value, frame_bytes: usize, parse: impl Fn(&str) -> M) ->
         return None;
     }
     let (entries, trailing) = entries(rows);
-    let markdown = entries.iter().filter(|e| e.is_markdown()).map(|e| (e.key, parse(&e.text))).collect();
-    let next_cursor = result.get("next_cursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+    let markdown = entries
+        .iter()
+        .filter(|e| e.is_markdown())
+        .map(|e| (e.key, parse(&e.text)))
+        .collect();
+    let next_cursor = result
+        .get("next_cursor")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string);
     Some(Page {
         session_id,
         entries,
         trailing,
         next_cursor,
-        reset: result.get("reset").and_then(Value::as_bool).unwrap_or(false),
+        reset: result
+            .get("reset")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         rows: rows.len(),
         frame_bytes,
         markdown,
@@ -709,13 +882,22 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
     let rows = rows
         .iter()
         .filter_map(|row| {
-            let id = [text(row, "session_id"), text(row, "id")].into_iter().find(|id| !id.is_empty()).unwrap_or_default();
+            let id = [text(row, "session_id"), text(row, "id")]
+                .into_iter()
+                .find(|id| !id.is_empty())
+                .unwrap_or_default();
             (!id.is_empty()).then(|| SessionRow {
                 title: text(row, "title"),
                 preview: text(row, "preview"),
-                messages: row.get("message_count").and_then(Value::as_u64).unwrap_or(0),
+                messages: row
+                    .get("message_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 running: row.get("running").and_then(Value::as_bool).unwrap_or(false),
-                last_active: ["last_active_at", "started_at"].iter().find_map(|k| row.get(k).and_then(Value::as_f64)).unwrap_or(0.0),
+                last_active: ["last_active_at", "started_at"]
+                    .iter()
+                    .find_map(|k| row.get(k).and_then(Value::as_f64))
+                    .unwrap_or(0.0),
                 pinned: row.get("pinned").and_then(Value::as_bool).unwrap_or(false),
                 cwd: text(row, "cwd"),
                 model: text(row, "model"),
@@ -737,7 +919,10 @@ mod tests {
     fn media_lines_name_pictures_by_absolute_path() {
         let text = "できました。\nMEDIA:/home/a/cache/図.PNG\r\nMEDIA:C:\\x\\y_1.jpg\nMEDIA:cache/a.png\nMEDIA:/etc/passwd\n  MEDIA:/a.png";
         assert_eq!(media(text), ["/home/a/cache/図.PNG", "C:\\x\\y_1.jpg"]);
-        assert!(without_media(text).contains("［画像: `図.PNG`］\n［画像: `y_1.jpg`］\nMEDIA:cache/a.png"));
+        assert!(
+            without_media(text)
+                .contains("［画像: `図.PNG`］\n［画像: `y_1.jpg`］\nMEDIA:cache/a.png")
+        );
         assert_eq!(media("ふつうの文"), Vec::<&str>::new());
     }
 
@@ -752,7 +937,11 @@ mod tests {
         let (entries, trailing) = entries(&rows);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].role, Role::User);
-        assert_eq!((entries[0].at, entries[1].at), (0.0, 0.0), "rows without a time");
+        assert_eq!(
+            (entries[0].at, entries[1].at),
+            (0.0, 0.0),
+            "rows without a time"
+        );
         let work = entries[1].work.as_ref().expect("work");
         assert_eq!(work.calls.len(), 1);
         assert_eq!(work.calls[0].name, "terminal");
@@ -813,24 +1002,45 @@ mod tests {
         let page = page(&result, 100, str::len).expect("page");
         assert_eq!(page.next_cursor.as_deref(), Some("c1"));
         assert_eq!(page.markdown, vec![(7, "# h\n\nbody".len())]);
-        let done = super::page(&json!({"session_id": "s", "rows": [], "next_cursor": null, "reset": false}), 1, |_| ()).unwrap();
+        let done = super::page(
+            &json!({"session_id": "s", "rows": [], "next_cursor": null, "reset": false}),
+            1,
+            |_| (),
+        )
+        .unwrap();
         assert_eq!(done.next_cursor, None);
         assert!(super::page(&json!({"rows": []}), 1, |_| ()).is_none());
     }
 
     #[test]
     fn earlier_work_goes_in_front() {
-        let call = |n: &str| ToolCall { name: n.into(), ..ToolCall::default() };
-        let mut later = Work { calls: vec![call("b")], ..Work::default() };
-        later.prepend(Work { calls: vec![call("a")], ..Work::default() });
+        let call = |n: &str| ToolCall {
+            name: n.into(),
+            ..ToolCall::default()
+        };
+        let mut later = Work {
+            calls: vec![call("b")],
+            ..Work::default()
+        };
+        later.prepend(Work {
+            calls: vec![call("a")],
+            ..Work::default()
+        });
         let names: Vec<_> = later.calls.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["a", "b"]);
     }
 
     #[test]
     fn sessions_without_an_id_are_dropped() {
-        let rows = sessions(&json!({"sessions": [{"id": "a", "title": "t", "message_count": 3}, {"title": "no id"}]}));
-        let expected = SessionRow { id: "a".into(), title: "t".into(), messages: 3, ..SessionRow::default() };
+        let rows = sessions(
+            &json!({"sessions": [{"id": "a", "title": "t", "message_count": 3}, {"title": "no id"}]}),
+        );
+        let expected = SessionRow {
+            id: "a".into(),
+            title: "t".into(),
+            messages: 3,
+            ..SessionRow::default()
+        };
         assert_eq!(rows, Some(vec![expected]));
     }
 
@@ -854,8 +1064,22 @@ mod tests {
         assert!(trailing.is_empty());
         let calls = &entries[1].work.as_ref().unwrap().calls;
         assert_eq!(calls.len(), 2, "one call per invocation, not one per row");
-        assert_eq!((calls[0].name.as_str(), calls[0].args.as_str(), calls[0].output.as_str()), ("terminal", r#"{"command":"cargo test"}"#, "ok"));
-        assert_eq!((calls[1].name.as_str(), calls[1].args.as_str(), calls[1].output.as_str()), ("read_file", r#"{"path":"src/a.rs"}"#, "fn a() {}"));
+        assert_eq!(
+            (
+                calls[0].name.as_str(),
+                calls[0].args.as_str(),
+                calls[0].output.as_str()
+            ),
+            ("terminal", r#"{"command":"cargo test"}"#, "ok")
+        );
+        assert_eq!(
+            (
+                calls[1].name.as_str(),
+                calls[1].args.as_str(),
+                calls[1].output.as_str()
+            ),
+            ("read_file", r#"{"path":"src/a.rs"}"#, "fn a() {}")
+        );
     }
 
     #[test]
@@ -872,7 +1096,14 @@ mod tests {
         let mut work = newer[0].work.clone().unwrap();
         work.prepend(older_trailing);
         assert_eq!(work.calls.len(), 1);
-        assert_eq!((work.calls[0].name.as_str(), work.calls[0].args.as_str(), work.calls[0].output.as_str()), ("patch", "not json", "applied"));
+        assert_eq!(
+            (
+                work.calls[0].name.as_str(),
+                work.calls[0].args.as_str(),
+                work.calls[0].output.as_str()
+            ),
+            ("patch", "not json", "applied")
+        );
     }
 
     #[test]
@@ -885,7 +1116,13 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].work, None);
         assert_eq!(trailing.calls.len(), 1);
-        assert_eq!((trailing.calls[0].name.as_str(), trailing.calls[0].args.as_str()), ("terminal", ""));
+        assert_eq!(
+            (
+                trailing.calls[0].name.as_str(),
+                trailing.calls[0].args.as_str()
+            ),
+            ("terminal", "")
+        );
     }
 
     #[test]
@@ -910,7 +1147,16 @@ mod tests {
         }
         assert!(!listed[0].matches("pinned"));
         let now = activities(&json!({"sessions": [{"id": "a", "status": "waiting"}, {"id": "b", "status": "working"}, {"id": "c", "status": "starting"}, {"id": "d", "status": "idle"}, {"status": "working"}]})).unwrap();
-        assert_eq!((now["a"], now["b"], now["c"], now["d"], now.len()), (Activity::Waiting, Activity::Working, Activity::Working, Activity::Idle, 4));
+        assert_eq!(
+            (now["a"], now["b"], now["c"], now["d"], now.len()),
+            (
+                Activity::Waiting,
+                Activity::Working,
+                Activity::Working,
+                Activity::Idle,
+                4
+            )
+        );
         assert_eq!(activities(&json!({})), None);
         assert_eq!(sessions(&json!(null)), None);
         assert_eq!(sessions(&json!({"sessions": null})), None);
@@ -954,21 +1200,51 @@ mod tests {
         let (out, trailing) = entries(&rows);
         let work = out[1].work.as_ref().unwrap();
         assert_eq!(work.thinking, "まず読む\n\n確かめた");
-        assert_eq!(work.changed_files(), vec!["a.rs"], "the failed patch changed nothing");
+        assert_eq!(
+            work.changed_files(),
+            vec!["a.rs"],
+            "the failed patch changed nothing"
+        );
         assert!(!work.calls[0].failed && work.calls[1].failed);
         assert!(trailing.is_empty());
-        assert_eq!(changed_path("apply_patch", None, "--- a/x\n+++ b/src/x.rs\n"), "src/x.rs");
-        assert_eq!(changed_path("terminal", Some(&json!({"path": "y"})), ""), "");
+        assert_eq!(
+            changed_path("apply_patch", None, "--- a/x\n+++ b/src/x.rs\n"),
+            "src/x.rs"
+        );
+        assert_eq!(
+            changed_path("terminal", Some(&json!({"path": "y"})), ""),
+            ""
+        );
     }
 
     #[test]
     fn subagents_follow_the_call_that_spawned_them_and_todos_parse() {
         let mut work = Work::default();
-        work.calls.push(ToolCall { id: "d1".into(), name: "delegate_task".into(), ..ToolCall::default() });
-        on_subagent(&mut work, "subagent.start", &json!({"subagent_id": "s", "goal": "Run tests"}));
-        on_subagent(&mut work, "subagent.tool", &json!({"subagent_id": "s", "tool_name": "terminal"}));
-        on_subagent(&mut work, "subagent.progress", &json!({"task_index": 2, "message": "halfway"}));
-        on_subagent(&mut work, "subagent.complete", &json!({"subagent_id": "s", "status": "failed", "summary": "no"}));
+        work.calls.push(ToolCall {
+            id: "d1".into(),
+            name: "delegate_task".into(),
+            ..ToolCall::default()
+        });
+        on_subagent(
+            &mut work,
+            "subagent.start",
+            &json!({"subagent_id": "s", "goal": "Run tests"}),
+        );
+        on_subagent(
+            &mut work,
+            "subagent.tool",
+            &json!({"subagent_id": "s", "tool_name": "terminal"}),
+        );
+        on_subagent(
+            &mut work,
+            "subagent.progress",
+            &json!({"task_index": 2, "message": "halfway"}),
+        );
+        on_subagent(
+            &mut work,
+            "subagent.complete",
+            &json!({"subagent_id": "s", "status": "failed", "summary": "no"}),
+        );
         assert_eq!(work.subagents.len(), 2);
         assert_eq!(work.subagents[0].call_id, "d1");
         assert!(work.subagents[0].failed && work.subagents[0].done);
@@ -978,11 +1254,20 @@ mod tests {
         note_progress(&mut work, &json!({"tool_id": "d1", "percent": 40}));
         assert_eq!(work.calls[0].progress, "40%");
         let filed = file_subagents(&work);
-        let mut kept: std::collections::HashMap<String, Vec<Subagent>> = std::collections::HashMap::new();
+        let mut kept: std::collections::HashMap<String, Vec<Subagent>> =
+            std::collections::HashMap::new();
         for (call, agent) in filed {
             kept.entry(call).or_default().push(agent);
         }
-        let mut stored = Work { calls: vec![ToolCall { id: "d1".into(), name: "delegate_task".into(), done: true, ..ToolCall::default() }], ..Work::default() };
+        let mut stored = Work {
+            calls: vec![ToolCall {
+                id: "d1".into(),
+                name: "delegate_task".into(),
+                done: true,
+                ..ToolCall::default()
+            }],
+            ..Work::default()
+        };
         restore_subagents(&mut stored, &kept);
         assert_eq!(stored.subagents.len(), 2);
         restore_subagents(&mut stored, &kept);
@@ -999,5 +1284,4 @@ mod tests {
         assert_eq!(todo_title(&todos, false), "TODO // 2/3 完了 ▾");
         assert_eq!(todo_line(&todos[1]), "▸ Write tests");
     }
-
 }

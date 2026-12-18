@@ -33,7 +33,10 @@ pub(super) struct Previews {
 
 impl Default for Previews {
     fn default() -> Self {
-        Self { cache: MediaCache::new(PREVIEW_CAP), handles: HashMap::new() }
+        Self {
+            cache: MediaCache::new(PREVIEW_CAP),
+            handles: HashMap::new(),
+        }
     }
 }
 
@@ -44,25 +47,71 @@ impl Previews {
     }
 }
 
+/// One `image.attach_bytes` that has been answered.
+pub(super) struct ImageAttach {
+    pub id: u64,
+    pub session: String,
+    pub name: String,
+    pub thumb: Raster,
+    pub profile: Option<String>,
+    pub account: Option<String>,
+}
+
+/// Where an image was chosen: another conversation, profile or account must not receive it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ImageScope {
+    pub session: String,
+    pub profile: Option<String>,
+    pub account: Option<String>,
+}
+
 #[derive(Clone)]
 pub enum ImageMsg {
     Pick,
-    Encoded { session: String, name: String, result: Result<images::Encoded, String> },
+    Encoded {
+        id: u64,
+        session: String,
+        name: String,
+        result: Result<images::Encoded, String>,
+    },
     Remove(String),
     Retry(String),
-    Preview { path: String, result: Result<Vec<u8>, String>, epoch: u64 },
+    Preview {
+        path: String,
+        result: Result<Vec<u8>, String>,
+        epoch: u64,
+    },
 }
 
 impl std::fmt::Debug for ImageMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ImageMsg::Pick => f.write_str("Pick"),
-            ImageMsg::Encoded { session, name, result } => f.debug_struct("Encoded").field("session", session).field("name", name).field("ok", &result.is_ok()).finish(),
+            ImageMsg::Encoded {
+                id,
+                session,
+                name,
+                result,
+            } => f
+                .debug_struct("Encoded")
+                .field("id", id)
+                .field("session", session)
+                .field("name", name)
+                .field("ok", &result.is_ok())
+                .finish(),
             ImageMsg::Remove(path) => f.debug_tuple("Remove").field(path).finish(),
             ImageMsg::Retry(path) => f.debug_tuple("Retry").field(path).finish(),
-            ImageMsg::Preview { path, result, epoch } => {
+            ImageMsg::Preview {
+                path,
+                result,
+                epoch,
+            } => {
                 let bytes = result.as_ref().map(|b| b.len()).map_err(|e| e.as_str());
-                f.debug_struct("Preview").field("path", path).field("bytes", &bytes).field("epoch", epoch).finish()
+                f.debug_struct("Preview")
+                    .field("path", path)
+                    .field("bytes", &bytes)
+                    .field("epoch", epoch)
+                    .finish()
             }
         }
     }
@@ -87,15 +136,9 @@ impl App {
         if self.media_source().is_none() {
             return Task::none();
         }
-        let mut paths = Vec::new();
-        if let Some(thread) = &self.thread {
-            for entry in thread.entries.iter().filter(|e| e.role == Role::Assistant) {
-                paths.extend(transcript::media(&entry.text).into_iter().map(str::to_string));
-            }
-        }
-        if let Some(live) = &self.chat.live {
-            paths.extend(transcript::media(&live.stream).into_iter().map(str::to_string));
-        }
+        // Newest first, and no more than the cache holds. Asking for every picture would evict
+        // one and immediately ask for it again.
+        let paths = self.preview_candidates();
         let mut tasks = Vec::new();
         for path in paths {
             if self.previews.cache.loading() >= PREVIEW_IN_FLIGHT {
@@ -115,7 +158,13 @@ impl App {
         let epoch = self.image_epoch;
         let asked = path.clone();
         let fetch = async move { net::media(&endpoint, &auth, &asked).await };
-        Task::perform(fetch, move |result| Msg::ImageOp(ImageMsg::Preview { path, result, epoch }))
+        Task::perform(fetch, move |result| {
+            Msg::ImageOp(ImageMsg::Preview {
+                path,
+                result,
+                epoch,
+            })
+        })
     }
 
     pub(super) fn on_image(&mut self, msg: ImageMsg) -> Task<Msg> {
@@ -126,13 +175,28 @@ impl App {
                     return Task::none();
                 };
                 if self.can_attach() {
+                    self.chat.pick_scope = self.image_scope();
                     pick();
                 }
             }
-            ImageMsg::Encoded { session, name, result } => {
-                self.chat.encoding = false;
+            ImageMsg::Encoded {
+                id,
+                session,
+                name,
+                result,
+            } => {
+                // A newer encode, or one cancelled by leaving, still owns the flag.
+                if self.chat.encoding != Some(id) {
+                    return Task::none();
+                }
+                self.chat.encoding = None;
                 let next = match result {
-                    Ok(encoded) if self.selected.as_deref() == Some(session.as_str()) && self.gateway.is_some() => {
+                    Ok(encoded)
+                        if self
+                            .image_scope()
+                            .is_some_and(|scope| scope.session == session)
+                            && self.gateway.is_some() =>
+                    {
                         self.begin_attach(session, name, encoded)
                     }
                     Ok(_) => Task::none(),
@@ -145,6 +209,9 @@ impl App {
             }
             ImageMsg::Remove(path) => return self.detach_image(path),
             ImageMsg::Retry(path) => {
+                if self.media_source().is_none() {
+                    return Task::none();
+                }
                 if self.previews.cache.retry(&path) {
                     return self.fetch_preview(path);
                 }
@@ -168,19 +235,64 @@ impl App {
     }
 
     pub(super) fn on_picked(&mut self, picked: Picked) -> Task<Msg> {
+        let wanted = self.chat.pick_scope.clone();
+        let same = wanted.is_some() && self.image_scope() == wanted;
+        if !same {
+            return Task::none();
+        }
         match picked {
             Picked::Failed => self.chat.notice = Some("画像を添付できませんでした".into()),
             Picked::File { name, bytes } => {
-                let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else { return Task::none() };
+                let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else {
+                    return Task::none();
+                };
                 if self.chat.attach_queue.len() >= ATTACH_QUEUE {
                     self.chat.notice = Some("一度に添付できる画像は 4 枚までです".into());
                     return Task::none();
                 }
-                self.chat.attach_queue.push_back((session, images::attachment_name(&name), bytes));
+                self.chat
+                    .attach_queue
+                    .push_back((session, images::attachment_name(&name), bytes));
                 return self.pump_images();
             }
         }
         Task::none()
+    }
+
+    fn image_scope(&self) -> Option<ImageScope> {
+        Some(ImageScope {
+            session: self.selected.clone()?,
+            profile: self.profiles.chosen.clone(),
+            account: self.context.clone(),
+        })
+    }
+
+    /// The newest pictures, and no more than the preview cache can hold.
+    pub(super) fn preview_candidates(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        let mut push = |path: &str| {
+            if paths.len() < PREVIEW_CAP && !paths.iter().any(|kept: &String| kept == path) {
+                paths.push(path.to_string());
+            }
+        };
+        if let Some(live) = &self.chat.live {
+            for path in transcript::media(&live.stream) {
+                push(path);
+            }
+        }
+        if let Some(thread) = &self.thread {
+            for entry in thread
+                .entries
+                .iter()
+                .rev()
+                .filter(|entry| entry.role == Role::Assistant)
+            {
+                for path in transcript::media(&entry.text) {
+                    push(path);
+                }
+            }
+        }
+        paths
     }
 
     fn can_attach(&self) -> bool {
@@ -190,67 +302,154 @@ impl App {
             && live.is_some()
             && !waiting
             && !self.chat.answering()
-            && !self.chat.attaching
-            && !self.chat.encoding
+            && !self.chat.image_busy()
             && self.chat.sending.is_none()
-            && self.selected.as_ref().is_none_or(|id| !self.chat.is_steering(id))
+            && self
+                .selected
+                .as_ref()
+                .is_none_or(|id| !self.chat.is_steering(id))
     }
 
     fn pump_images(&mut self) -> Task<Msg> {
-        if self.chat.encoding || self.chat.attaching {
+        if self.chat.image_busy() {
             return Task::none();
         }
-        let Some((session, name, bytes)) = self.chat.attach_queue.pop_front() else { return Task::none() };
+        let Some((session, name, bytes)) = self.chat.attach_queue.pop_front() else {
+            return Task::none();
+        };
         if self.selected.as_deref() != Some(session.as_str()) || self.gateway.is_none() {
             return self.pump_images();
         }
-        self.chat.encoding = true;
+        self.chat.image_seq = self.chat.image_seq.wrapping_add(1);
+        let id = self.chat.image_seq;
+        self.chat.encoding = Some(id);
         self.chat.notice = Some("画像を添付中…".into());
-        Task::perform(encode_image(session, name, bytes), |(session, name, result)| Msg::ImageOp(ImageMsg::Encoded { session, name, result }))
+        Task::perform(
+            encode_image(session, name, bytes),
+            move |(session, name, result)| {
+                Msg::ImageOp(ImageMsg::Encoded {
+                    id,
+                    session,
+                    name,
+                    result,
+                })
+            },
+        )
     }
 
-    fn begin_attach(&mut self, session: String, name: String, encoded: images::Encoded) -> Task<Msg> {
-        let params = json!({"session_id": session, "content_base64": encoded.base64, "filename": name});
-        let purpose = Call::AttachImage { session, name, thumb: encoded.thumb };
+    fn begin_attach(
+        &mut self,
+        session: String,
+        name: String,
+        encoded: images::Encoded,
+    ) -> Task<Msg> {
+        self.chat.image_seq = self.chat.image_seq.wrapping_add(1);
+        let id = self.chat.image_seq;
+        let profile = self.profiles.chosen.clone();
+        let account = self.context.clone();
+        let params =
+            json!({"session_id": session, "content_base64": encoded.base64, "filename": name});
+        let purpose = Call::AttachImage {
+            id,
+            session,
+            name,
+            thumb: encoded.thumb,
+            profile,
+            account,
+        };
         if self.call("image.attach_bytes", params, Decode::Value, purpose) {
-            self.chat.attaching = true;
+            self.chat.attaching = Some(id);
         } else {
             self.chat.notice = Some("画像を添付できませんでした".into());
         }
         Task::none()
     }
 
-    pub(super) fn on_image_attached(&mut self, session: String, fallback: String, thumb: Raster, reply: Reply) -> Task<Msg> {
-        self.chat.attaching = false;
+    pub(super) fn on_image_attached(&mut self, done: ImageAttach, reply: Reply) -> Task<Msg> {
+        let ImageAttach {
+            id,
+            session,
+            name: fallback,
+            thumb,
+            profile,
+            account,
+        } = done;
+        let current = self.chat.attaching == Some(id) && self.context == account;
+        if current {
+            self.chat.attaching = None;
+        }
+        let here = current
+            && self.selected.as_deref() == Some(session.as_str())
+            && self.profiles.chosen == profile;
         let notice = match reply {
-            Reply::Value(result) if result.get("attached").and_then(serde_json::Value::as_bool) == Some(true) => {
+            Reply::Value(result)
+                if result.get("attached").and_then(serde_json::Value::as_bool) == Some(true) =>
+            {
                 let path = text_of(&result, "path");
-                if path.is_empty() || self.selected.as_deref() != Some(session.as_str()) {
+                if path.is_empty() {
                     Some("画像を添付できませんでした".into())
-                } else {
+                } else if here {
                     let given = text_of(&result, "name");
                     let name = if given.is_empty() { fallback } else { given };
                     self.chat.attachments.push(Attachment { path, name, thumb });
                     None
+                } else {
+                    // The conversation or profile changed while this was on its way.
+                    self.detach_image_as(&session, &path, profile);
+                    None
                 }
             }
-            Reply::Failed(reason) => Some(format!("画像を添付できませんでした（{reason}）")),
-            _ => Some("画像を添付できませんでした".into()),
+            Reply::Failed(reason) if here => {
+                Some(format!("画像を添付できませんでした（{reason}）"))
+            }
+            _ if here => Some("画像を添付できませんでした".into()),
+            _ => None,
         };
-        if self.selected.as_deref() == Some(session.as_str()) {
+        if here {
             self.chat.notice = notice;
         }
-        self.pump_images()
+        if current {
+            self.pump_images()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Drops pictures the server is still holding for the conversation being left.
+    pub(super) fn detach_staged_images(&mut self) {
+        let Some(session) = self.selected.clone() else {
+            return;
+        };
+        let profile = self.profiles.chosen.clone();
+        let paths: Vec<String> = self
+            .chat
+            .attachments
+            .iter()
+            .map(|item| item.path.clone())
+            .collect();
+        for path in paths {
+            self.detach_image_as(&session, &path, profile.clone());
+        }
     }
 
     fn detach_image(&mut self, path: String) -> Task<Msg> {
-        let Some(session) = self.selected.clone() else { return Task::none() };
-        if self.chat.attaching || self.gateway.is_none() {
+        let Some(session) = self.selected.clone() else {
+            return Task::none();
+        };
+        if self.chat.attaching.is_some() || self.gateway.is_none() {
             return Task::none();
         }
-        let params = json!({"session_id": session, "path": path});
-        self.call("image.detach", params, Decode::Value, Call::DetachImage { session, path });
+        self.detach_image_as(&session, &path, self.profiles.chosen.clone());
         Task::none()
+    }
+
+    fn detach_image_as(&mut self, session: &str, path: &str, profile: Option<String>) {
+        let params = json!({"session_id": session, "path": path});
+        let purpose = Call::DetachImage {
+            session: session.to_string(),
+            path: path.to_string(),
+        };
+        self.send_call("image.detach", params, Decode::Value, purpose, profile);
     }
 
     pub(super) fn on_image_detached(&mut self, session: &str, path: &str, reply: Reply) {
@@ -258,7 +457,9 @@ impl App {
             return;
         }
         let gone = match &reply {
-            Reply::Value(result) => result.get("detached").and_then(serde_json::Value::as_bool) != Some(false),
+            Reply::Value(result) => {
+                result.get("detached").and_then(serde_json::Value::as_bool) != Some(false)
+            }
             _ => false,
         };
         if gone {
@@ -287,7 +488,10 @@ impl App {
             // Cover fills the square; the frame clips the rest, so a wide picture cannot
             // draw past the chip's rounded border.
             let preview = container(
-                image(handle).content_fit(iced::ContentFit::Cover).width(Length::Fill).height(Length::Fill),
+                image(handle)
+                    .content_fit(iced::ContentFit::Cover)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
             )
             .width(Length::Fixed(side))
             .height(Length::Fixed(side))
@@ -295,10 +499,22 @@ impl App {
             .align_y(iced::alignment::Vertical::Center)
             .clip(true);
             let label = text(format!("{}  ×", item.name)).size(12);
-            let face = row![preview, label].spacing(6).align_y(iced::Alignment::Center);
+            let face = row![preview, label]
+                .spacing(6)
+                .align_y(iced::Alignment::Center);
             let remove = Msg::ImageOp(ImageMsg::Remove(item.path.clone()));
-            let remove = if self.opts.touch { Msg::Tap(Box::new(remove)) } else { remove };
-            let chip = mouse_area(container(face).padding([4, 8]).style(container::rounded_box).clip(true)).on_release(remove);
+            let remove = if self.opts.touch {
+                Msg::Tap(Box::new(remove))
+            } else {
+                remove
+            };
+            let chip = mouse_area(
+                container(face)
+                    .padding([4, 8])
+                    .style(container::rounded_box)
+                    .clip(true),
+            )
+            .on_release(remove);
             let chip = access::said(chip, format!("{} を外す", item.name));
             chips = chips.push(access::pressable(chip));
         }
@@ -308,8 +524,18 @@ impl App {
     /// A picture a reply names: its preview once read, and a button until then or if that failed.
     pub(super) fn preview_view<'a>(&'a self, path: &'a str) -> Element<'a, Msg> {
         let name = transcript::file_name(path);
-        if let Some(handle) = self.previews.handles.get(path).filter(|_| self.previews.cache.state(path) == MediaState::Ready) {
-            let (width, height) = self.previews.cache.get(path).map(|r| (r.width as f32, r.height as f32)).unwrap_or((160.0, 120.0));
+        if let Some(handle) = self
+            .previews
+            .handles
+            .get(path)
+            .filter(|_| self.previews.cache.state(path) == MediaState::Ready)
+        {
+            let (width, height) = self
+                .previews
+                .cache
+                .get(path)
+                .map(|r| (r.width as f32, r.height as f32))
+                .unwrap_or((160.0, 120.0));
             let max_w = if self.narrow() { 240.0 } else { 320.0 };
             let max_h = 180.0;
             let scale = (max_w / width).min(max_h / height).min(1.0);
@@ -318,27 +544,48 @@ impl App {
                 .width(Length::Fixed((width * scale).max(48.0)))
                 .height(Length::Fixed((height * scale).max(48.0)));
             let open = Msg::OpenImage(path.to_string());
-            let open = if self.opts.touch { Msg::Tap(Box::new(open)) } else { open };
+            let open = if self.opts.touch {
+                Msg::Tap(Box::new(open))
+            } else {
+                open
+            };
             let card = column![
-                text(format!("MEDIA // {name}  · 拡大")).size(11).style(text::secondary),
+                text(format!("MEDIA // {name}  · 拡大"))
+                    .size(11)
+                    .style(text::secondary),
                 mouse_area(shown).on_release(open),
             ]
             .spacing(4);
-            return access::pressable(access::said(container(card).padding(6).style(container::bordered_box), format!("画像 {name} を開く")));
+            return access::pressable(access::said(
+                container(card).padding(6).style(container::bordered_box),
+                format!("画像 {name} を開く"),
+            ));
         }
         match self.previews.cache.state(path) {
             MediaState::Loading => self.command(format!("画像を読み込み中… {name}"), None, false),
-            MediaState::Failed => self.command(format!("再読み込み · {name}"), Some(Msg::ImageOp(ImageMsg::Retry(path.to_string()))), false),
+            MediaState::Failed => self.command(
+                format!("再読み込み · {name}"),
+                Some(Msg::ImageOp(ImageMsg::Retry(path.to_string()))),
+                false,
+            ),
             MediaState::Ready | MediaState::Absent => self.image_button(path),
         }
     }
 }
 
 fn text_of(value: &serde_json::Value, key: &str) -> String {
-    value.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
-async fn encode_image(session: String, name: String, bytes: Vec<u8>) -> (String, String, Result<images::Encoded, String>) {
+async fn encode_image(
+    session: String,
+    name: String,
+    bytes: Vec<u8>,
+) -> (String, String, Result<images::Encoded, String>) {
     let result = tokio::task::spawn_blocking(move || images::encode_for_upload(&bytes))
         .await
         .unwrap_or(Err("画像を添付できませんでした"))

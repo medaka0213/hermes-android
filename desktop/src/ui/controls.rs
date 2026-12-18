@@ -26,7 +26,10 @@ pub(super) enum Picker {
     Models(Vec<Choice>),
     Effort,
     Folders(Vec<Folder>),
-    Confirm { model: String, message: String },
+    Confirm {
+        model: String,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -71,8 +74,7 @@ impl App {
         self.gateway.is_some()
             && live.is_some()
             && !self.opening
-            && !self.chat.attaching
-            && !self.chat.encoding
+            && !self.chat.image_busy()
             && self.chat.sending.is_none()
             && self.chat.control_busy.is_none()
             && !(folder && running)
@@ -82,10 +84,17 @@ impl App {
         if !self.controls_free(false) {
             return;
         }
-        let Some(session) = self.chat.live.as_ref().map(|l| l.session_id.clone()) else { return };
+        let Some(session) = self.chat.live.as_ref().map(|l| l.session_id.clone()) else {
+            return;
+        };
         self.chat.control_busy = Some(Busy::Models);
         self.chat.picker = Picker::Closed;
-        if !self.call("model.options", json!({"session_id": session}), Decode::Value, Call::ModelOptions { session }) {
+        if !self.call(
+            "model.options",
+            json!({"session_id": session}),
+            Decode::Value,
+            Call::ModelOptions { session },
+        ) {
             self.chat.control_busy = None;
             self.chat.notice = Some("モデル一覧を取得できませんでした".into());
         }
@@ -120,14 +129,21 @@ impl App {
     }
 
     fn set_model(&mut self, model: String, confirmed: bool) {
-        let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else { return };
+        let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else {
+            return;
+        };
         let mut params = json!({"key": "model", "value": model, "session_id": session});
         if confirmed {
             params["confirm_expensive_model"] = json!(true);
         }
         self.chat.picker = Picker::Closed;
         self.chat.control_busy = Some(Busy::Model);
-        if !self.call("config.set", params, Decode::Value, Call::SetModel { session, model }) {
+        if !self.call(
+            "config.set",
+            params,
+            Decode::Value,
+            Call::SetModel { session, model },
+        ) {
             self.chat.control_busy = None;
             self.chat.notice = Some("モデルを変更できませんでした".into());
         }
@@ -153,23 +169,42 @@ impl App {
             return;
         };
         if applied.confirm_required {
-            let message = if applied.confirm_message.is_empty() { model.clone() } else { applied.confirm_message };
+            let message = if applied.confirm_message.is_empty() {
+                model.clone()
+            } else {
+                applied.confirm_message
+            };
             self.chat.picker = Picker::Confirm { model, message };
             return;
         }
-        let value = if applied.value.is_empty() { model } else { applied.value };
+        let value = if applied.value.is_empty() {
+            model
+        } else {
+            applied.value
+        };
         if let Some(live) = &mut self.chat.live {
             live.model = value.clone();
         }
-        self.chat.notice = Some(format!("モデルを変更しました：{}", controls::short_model(&value)));
+        self.chat.notice = Some(format!(
+            "モデルを変更しました：{}",
+            controls::short_model(&value)
+        ));
     }
 
     fn set_effort(&mut self, level: String) {
-        let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else { return };
+        let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else {
+            return;
+        };
         self.chat.picker = Picker::Closed;
         self.chat.control_busy = Some(Busy::Effort);
-        let params = json!({"key": "reasoning", "value": level, "session_id": session, "scope": "session"});
-        if !self.call("config.set", params, Decode::Value, Call::SetEffort { session, level }) {
+        let params =
+            json!({"key": "reasoning", "value": level, "session_id": session, "scope": "session"});
+        if !self.call(
+            "config.set",
+            params,
+            Decode::Value,
+            Call::SetEffort { session, level },
+        ) {
             self.chat.control_busy = None;
             self.chat.notice = Some("モデルを変更できませんでした".into());
         }
@@ -190,7 +225,13 @@ impl App {
             self.chat.notice = Some("モデルを変更できませんでした".into());
             return;
         };
-        let effort = if level == "default" { String::new() } else if value.is_empty() { level.to_string() } else { value };
+        let effort = if level == "default" {
+            String::new()
+        } else if value.is_empty() {
+            level.to_string()
+        } else {
+            value
+        };
         if let Some(live) = &mut self.chat.live {
             live.effort = effort.clone();
         }
@@ -201,10 +242,17 @@ impl App {
         if !self.controls_free(true) {
             return;
         }
-        let Some(session) = self.chat.live.as_ref().map(|l| l.session_id.clone()) else { return };
+        let Some(session) = self.chat.live.as_ref().map(|l| l.session_id.clone()) else {
+            return;
+        };
         self.chat.control_busy = Some(Busy::Folders);
         self.chat.picker = Picker::Closed;
-        if !self.call("projects.list", json!({}), Decode::Value, Call::ListFolders { session }) {
+        if !self.call(
+            "projects.list",
+            json!({}),
+            Decode::Value,
+            Call::ListFolders { session },
+        ) {
             self.chat.control_busy = None;
             self.chat.notice = Some("プロジェクト一覧を取得できませんでした。".into());
         }
@@ -235,15 +283,28 @@ impl App {
     }
 
     fn set_folder(&mut self, index: usize) {
-        let Some(folder) = self.chat.pending_folders.get(index).cloned() else { return };
-        let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else { return };
+        let Some(folder) = self.chat.pending_folders.get(index).cloned() else {
+            return;
+        };
+        let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else {
+            return;
+        };
         if self.chat.live.as_ref().is_some_and(|l| l.running) {
             return;
         }
         self.chat.picker = Picker::Closed;
         self.chat.control_busy = Some(Busy::Folder);
         let params = json!({"session_id": session, "cwd": folder.path});
-        if !self.call("session.cwd.set", params, Decode::Value, Call::SetCwd { session, path: folder.path, name: folder.name }) {
+        if !self.call(
+            "session.cwd.set",
+            params,
+            Decode::Value,
+            Call::SetCwd {
+                session,
+                path: folder.path,
+                name: folder.name,
+            },
+        ) {
             self.chat.control_busy = None;
             self.chat.notice = Some("作業フォルダーを変更できませんでした。".into());
         }
@@ -269,7 +330,9 @@ impl App {
     }
 
     pub(super) fn control_bar(&self) -> Element<'_, Msg> {
-        let Some(live) = &self.chat.live else { return column![].into() };
+        let Some(live) = &self.chat.live else {
+            return column![].into();
+        };
         let free = self.controls_free(false);
         let model = match self.chat.control_busy {
             Some(Busy::Models | Busy::Model) => "…".to_string(),
@@ -282,9 +345,13 @@ impl App {
         };
         let running = live.running;
         let model_msg = free.then_some(Msg::Control(ControlMsg::Models));
-        let effort_msg = (free && self.chat.control_busy != Some(Busy::Effort)).then_some(Msg::Control(ControlMsg::Effort));
+        let effort_msg = (free && self.chat.control_busy != Some(Busy::Effort))
+            .then_some(Msg::Control(ControlMsg::Effort));
         // controls_free(false) ignores running; the folder is refused while a turn runs.
-        let folder_msg = (free && !running && !matches!(self.chat.control_busy, Some(Busy::Folders | Busy::Folder))).then_some(Msg::Control(ControlMsg::Folder));
+        let folder_msg = (free
+            && !running
+            && !matches!(self.chat.control_busy, Some(Busy::Folders | Busy::Folder)))
+        .then_some(Msg::Control(ControlMsg::Folder));
         let model = self.command(model, model_msg, false);
         let effort = self.command(effort, effort_msg, false);
         let folder = self.command(folder, folder_msg, false);
@@ -298,33 +365,86 @@ impl App {
     pub(super) fn picker_view(&self) -> Element<'_, Msg> {
         let body: Element<'_, Msg> = match &self.chat.picker {
             Picker::Closed => return column![].into(),
-            Picker::Models(choices) => self.choice_list("モデルを選択", choices.iter().map(|c| (c.label.clone(), Msg::Control(ControlMsg::ChooseModel(c.value.clone())))).collect()),
+            Picker::Models(choices) => self.choice_list(
+                "モデルを選択",
+                choices
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.label.clone(),
+                            Msg::Control(ControlMsg::ChooseModel(c.value.clone())),
+                        )
+                    })
+                    .collect(),
+            ),
             Picker::Effort => {
-                let effort = self.chat.live.as_ref().map(|l| l.effort.as_str()).unwrap_or("");
+                let effort = self
+                    .chat
+                    .live
+                    .as_ref()
+                    .map(|l| l.effort.as_str())
+                    .unwrap_or("");
                 let rows = controls::EFFORTS
                     .iter()
                     .map(|level| {
-                        let mark = if *level == effort || (*level == "default" && effort.is_empty()) { "● " } else { "   " };
-                        (format!("{mark}{}", controls::effort_name(level)), Msg::Control(ControlMsg::ChooseEffort((*level).to_string())))
+                        let mark = if *level == effort || (*level == "default" && effort.is_empty())
+                        {
+                            "● "
+                        } else {
+                            "   "
+                        };
+                        (
+                            format!("{mark}{}", controls::effort_name(level)),
+                            Msg::Control(ControlMsg::ChooseEffort((*level).to_string())),
+                        )
                     })
                     .collect();
                 self.choice_list("推論強度", rows)
             }
             Picker::Folders(folders) => {
-                let cwd = self.chat.live.as_ref().map(|l| l.cwd.as_str()).unwrap_or("");
-                let rows = folders.iter().enumerate().map(|(i, folder)| (controls::folder_label(folder, cwd), Msg::Control(ControlMsg::ChooseFolder(i)))).collect();
+                let cwd = self
+                    .chat
+                    .live
+                    .as_ref()
+                    .map(|l| l.cwd.as_str())
+                    .unwrap_or("");
+                let rows = folders
+                    .iter()
+                    .enumerate()
+                    .map(|(i, folder)| {
+                        (
+                            controls::folder_label(folder, cwd),
+                            Msg::Control(ControlMsg::ChooseFolder(i)),
+                        )
+                    })
+                    .collect();
                 self.choice_list("作業フォルダーを変更", rows)
             }
             Picker::Confirm { model, message } => {
-                let ok = self.command("変更する", Some(Msg::Control(ControlMsg::ConfirmModel(model.clone()))), true);
-                let cancel = self.command("キャンセル", Some(Msg::Control(ControlMsg::Close)), false);
-                column![text("モデル切替の確認").size(14), text(message.as_str()).size(13), row![ok, cancel].spacing(8)].spacing(8).into()
+                let ok = self.command(
+                    "変更する",
+                    Some(Msg::Control(ControlMsg::ConfirmModel(model.clone()))),
+                    true,
+                );
+                let cancel =
+                    self.command("キャンセル", Some(Msg::Control(ControlMsg::Close)), false);
+                column![
+                    text("モデル切替の確認").size(14),
+                    text(message.as_str()).size(13),
+                    row![ok, cancel].spacing(8)
+                ]
+                .spacing(8)
+                .into()
             }
         };
         let close = self.command("閉じる", Some(Msg::Control(ControlMsg::Close)), false);
         let list = column![body, close].spacing(6);
-        let height = ((self.height - self.insets.top - self.insets.bottom) * 0.45).clamp(160.0, 360.0);
-        container(scrollable(list).height(Length::Fixed(height))).padding([4, 0]).width(Fill).into()
+        let height =
+            ((self.height - self.insets.top - self.insets.bottom) * 0.45).clamp(160.0, 360.0);
+        container(scrollable(list).height(Length::Fixed(height)))
+            .padding([4, 0])
+            .width(Fill)
+            .into()
     }
 
     fn choice_list<'a>(&'a self, title: &'a str, rows: Vec<(String, Msg)>) -> Element<'a, Msg> {
@@ -337,20 +457,44 @@ impl App {
 
     /// The conversation's todo list, collapsed to one line until it is opened.
     pub(super) fn todo_card(&self) -> Element<'_, Msg> {
-        let Some(items) = self.chat.live.as_ref().map(|l| l.todos.as_slice()).filter(|items| !items.is_empty()) else {
+        let Some(items) = self
+            .chat
+            .live
+            .as_ref()
+            .map(|l| l.todos.as_slice())
+            .filter(|items| !items.is_empty())
+        else {
             return column![].into();
         };
         let open = self.chat.todos_open;
-        let head = self.command(transcript::todo_title(items, open), Some(Msg::Control(ControlMsg::ToggleTodos)), false);
+        let head = self.command(
+            transcript::todo_title(items, open),
+            Some(Msg::Control(ControlMsg::ToggleTodos)),
+            false,
+        );
         if !open {
             return container(head).padding([0, 10]).width(Fill).into();
         }
         let mut lines = column![].spacing(2);
         for item in items {
             let line = text(transcript::todo_line(item)).size(13);
-            let line = if item.done { line.style(text::secondary) } else if item.in_progress { line.style(text::success) } else { line };
+            let line = if item.done {
+                line.style(text::secondary)
+            } else if item.in_progress {
+                line.style(text::success)
+            } else {
+                line
+            };
             lines = lines.push(line);
         }
-        container(column![head, lines].spacing(4)).padding(iced::Padding { top: 0.0, right: 10.0, bottom: 4.0, left: 10.0 }).width(Fill).into()
+        container(column![head, lines].spacing(4))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 4.0,
+                left: 10.0,
+            })
+            .width(Fill)
+            .into()
     }
 }

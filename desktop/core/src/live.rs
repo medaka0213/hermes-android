@@ -23,7 +23,13 @@ pub struct GatewayEvent {
 impl GatewayEvent {
     /// From a `{"method": "event", "params": …}` packet's params.
     pub fn from_params(params: &Value) -> Option<Self> {
-        let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        let text = |key: &str| {
+            params
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
         let kind = text("type");
         if kind.is_empty() {
             return None;
@@ -80,8 +86,12 @@ fn edit_diff(edit: &Value) -> String {
             return value.to_string();
         }
     }
-    let marked = |key: &str, mark: char| text(edit, key).lines().map(move |l| format!("{mark} {l}"));
-    marked("old_text", '-').chain(marked("new_text", '+')).collect::<Vec<_>>().join("\n")
+    let marked =
+        |key: &str, mark: char| text(edit, key).lines().map(move |l| format!("{mark} {l}"));
+    marked("old_text", '-')
+        .chain(marked("new_text", '+'))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Prompt {
@@ -103,13 +113,21 @@ impl Prompt {
             kind,
             id: id.into(),
             generation,
-            choices: choices.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+            choices: choices
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
             command: text(value, "command").into(),
             description: text(value, "description").into(),
             diff: edit_diff(edit),
             path: text(edit, "path").into(),
             question: text(value, "question").into(),
-            multi_select: value.get("multi_select").and_then(Value::as_bool).unwrap_or(false),
+            multi_select: value
+                .get("multi_select")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -198,7 +216,10 @@ fn queued(rows: &Value) -> Vec<Queued> {
         .into_iter()
         .flatten()
         .filter(|row| text(row, "status") == "queued" && text(row, "display_kind") != "hidden")
-        .map(|row| Queued { admission_id: text(row, "admission_id").into(), text: text(row, "text").into() })
+        .map(|row| Queued {
+            admission_id: text(row, "admission_id").into(),
+            text: text(row, "text").into(),
+        })
         .collect()
 }
 
@@ -215,7 +236,10 @@ impl Live {
         }
         let number = |key: &str| snapshot.get(key).and_then(Value::as_i64).unwrap_or(-1);
         let queued = queued(snapshot.get("pending").unwrap_or(&Value::Null));
-        let running = snapshot.get("running").and_then(Value::as_bool).unwrap_or(false);
+        let running = snapshot
+            .get("running")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let info = snapshot.get("info").unwrap_or(&Value::Null);
         let todo_state = snapshot.get("todo_state");
         Some(Self {
@@ -225,10 +249,19 @@ impl Live {
             last_sequence: number("last_sequence"),
             execution_generation: number("execution_generation").max(0),
             running: running || !queued.is_empty(),
-            prompts: snapshot.get("prompts").and_then(Value::as_array).into_iter().flatten().filter_map(Prompt::from_value).collect(),
+            prompts: snapshot
+                .get("prompts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Prompt::from_value)
+                .collect(),
             cwd: text(info, "cwd").into(),
             branch: text(info, "branch").into(),
-            project: info.get("project").map(|project| text(project, "name").to_string()).unwrap_or_default(),
+            project: info
+                .get("project")
+                .map(|project| text(project, "name").to_string())
+                .unwrap_or_default(),
             model: text(info, "model").into(),
             effort: text(info, "reasoning_effort").into(),
             effort_known: info.get("reasoning_effort").is_some(),
@@ -248,15 +281,23 @@ impl Live {
     fn settle(&mut self, id: &str) -> Change {
         let before = self.prompts.len();
         self.prompts.retain(|p| p.id != id);
-        if self.prompts.len() == before { Change::Ignored } else { Change::Updated }
+        if self.prompts.len() == before {
+            Change::Ignored
+        } else {
+            Change::Updated
+        }
     }
 
     /// Takes the turn in progress over from an earlier attach of the same conversation, which may
     /// have streamed text a new snapshot does not carry. When the server went on in between, what
     /// was missed is marked: it comes with the stored reply.
     pub fn keep_turn(&mut self, earlier: Live) {
-        if self.running && earlier.running && earlier.execution_generation == self.execution_generation {
-            let missed = earlier.replay_epoch != self.replay_epoch || earlier.last_sequence < self.last_sequence;
+        if self.running
+            && earlier.running
+            && earlier.execution_generation == self.execution_generation
+        {
+            let missed = earlier.replay_epoch != self.replay_epoch
+                || earlier.last_sequence < self.last_sequence;
             self.stream = earlier.stream;
             self.segment = earlier.segment;
             self.tool = earlier.tool;
@@ -272,7 +313,9 @@ impl Live {
             self.title = earlier.title;
         }
         // A todo event that arrived after this snapshot's cursor is newer than the snapshot.
-        let newer_todos = earlier.todos_known && earlier.todo_seq > self.last_sequence && earlier.replay_epoch == self.replay_epoch;
+        let newer_todos = earlier.todos_known
+            && earlier.todo_seq > self.last_sequence
+            && earlier.replay_epoch == self.replay_epoch;
         if newer_todos || (!self.todos_known && earlier.todos_known) {
             self.todos = earlier.todos;
             self.todo_seq = earlier.todo_seq;
@@ -283,10 +326,15 @@ impl Live {
                 *dest = src;
             }
         };
+        // An empty directory is an incomplete snapshot of the same place. A different directory
+        // does not keep the previous branch or project name.
+        let same_place = self.cwd.is_empty() || self.cwd == earlier.cwd;
         fill(&mut self.model, earlier.model);
         fill(&mut self.cwd, earlier.cwd);
-        fill(&mut self.branch, earlier.branch);
-        fill(&mut self.project, earlier.project);
+        if same_place {
+            fill(&mut self.branch, earlier.branch);
+            fill(&mut self.project, earlier.project);
+        }
         if !self.effort_known && earlier.effort_known {
             self.effort = earlier.effort;
             self.effort_known = true;
@@ -308,8 +356,10 @@ impl Live {
                 self.last_sequence = seq;
             } else {
                 // Another epoch counts from its own start: follow it, and read the state again.
+                // A todo sequence from the old epoch must not outrank the new snapshot.
                 self.replay_epoch = event.replay_epoch.clone();
                 self.last_sequence = seq;
+                self.todo_seq = -1;
                 return Change::Resync;
             }
         }
@@ -331,7 +381,9 @@ impl Live {
                 Change::Started
             }
             "message.delta" => {
-                let Some(delta) = payload.get("text").and_then(Value::as_str) else { return Change::Ignored };
+                let Some(delta) = payload.get("text").and_then(Value::as_str) else {
+                    return Change::Ignored;
+                };
                 let segment = payload.get("segment").and_then(Value::as_i64);
                 let offset = payload.get("offset").and_then(Value::as_i64).unwrap_or(0);
                 if self.stream.is_empty() && offset > 0 {
@@ -353,10 +405,14 @@ impl Live {
                 self.tool = None;
                 self.status.clear();
                 if text(payload, "status") == "error" {
-                    let reason = [text(payload, "error"), text(payload, "failure_reason"), text(payload, "text")]
-                        .into_iter()
-                        .find(|s| !s.is_empty())
-                        .unwrap_or("応答に失敗しました");
+                    let reason = [
+                        text(payload, "error"),
+                        text(payload, "failure_reason"),
+                        text(payload, "text"),
+                    ]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("応答に失敗しました");
                     self.error = Some(reason.to_string());
                 }
                 Change::Finished
@@ -366,7 +422,11 @@ impl Live {
                 self.tool = None;
                 self.status.clear();
                 let message = text(payload, "message");
-                self.error = Some(if message.is_empty() { "Gateway でエラーが起きました".into() } else { message.into() });
+                self.error = Some(if message.is_empty() {
+                    "Gateway でエラーが起きました".into()
+                } else {
+                    message.into()
+                });
                 Change::Updated
             }
             "reasoning.delta" => {
@@ -391,9 +451,20 @@ impl Live {
                 self.reasoned = false;
                 let name = text(payload, "name");
                 let context = text(payload, "context");
-                self.tool = Some(if context.is_empty() { name.to_string() } else { format!("{name}: {context}") });
+                self.tool = Some(if context.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{name}: {context}")
+                });
                 if !name.is_empty() {
-                    let shown = [context, text(payload, "preview"), text(payload, "args_text")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+                    let shown = [
+                        context,
+                        text(payload, "preview"),
+                        text(payload, "args_text"),
+                    ]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default();
                     self.work.calls.push(ToolCall {
                         id: text(payload, "tool_id").to_string(),
                         name: name.to_string(),
@@ -416,7 +487,8 @@ impl Live {
                 }
                 Change::Updated
             }
-            "subagent.start" | "subagent.tool" | "subagent.progress" | "subagent.thinking" | "subagent.complete" => {
+            "subagent.start" | "subagent.tool" | "subagent.progress" | "subagent.thinking"
+            | "subagent.complete" => {
                 transcript::on_subagent(&mut self.work, &event.kind, payload);
                 Change::Updated
             }
@@ -435,7 +507,9 @@ impl Live {
                 if let Some(running) = payload.get("running").and_then(Value::as_bool) {
                     self.running = running || !self.queued.is_empty();
                 }
-                if let Some(generation) = payload.get("execution_generation").and_then(Value::as_i64) {
+                if let Some(generation) =
+                    payload.get("execution_generation").and_then(Value::as_i64)
+                {
                     self.execution_generation = generation;
                 }
                 self.read_info(payload);
@@ -461,7 +535,9 @@ impl Live {
                 // A shape not known here: the snapshot may carry it better.
                 None => Change::Resync,
             },
-            "approval.settled" | "clarify.settled" | "approval.cancelled" => self.settle(text(payload, "prompt_id")),
+            "approval.settled" | "clarify.settled" | "approval.cancelled" => {
+                self.settle(text(payload, "prompt_id"))
+            }
             _ => Change::Ignored,
         }
     }
@@ -469,32 +545,55 @@ impl Live {
     /// Records how a tool call ended, on the call its start added.
     fn finish_tool(&mut self, payload: &Value) {
         let (id, name) = (text(payload, "tool_id"), text(payload, "name"));
-        let found = self.work.calls.iter().rposition(|c| if id.is_empty() { c.name == name && !c.done } else { c.id == id });
+        let found = self.work.calls.iter().rposition(|c| {
+            if id.is_empty() {
+                c.name == name && !c.done
+            } else {
+                c.id == id
+            }
+        });
         let at = match found {
             Some(at) => at,
             // Its start was not heard (the conversation was opened while it ran).
             None if !name.is_empty() => {
-                let shown = [text(payload, "context"), text(payload, "args_text")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+                let shown = [text(payload, "context"), text(payload, "args_text")]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default();
                 let args = transcript::truncate(shown, ARGS_SHOWN).to_string();
                 let path = transcript::changed_path(name, payload.get("args"), "");
-                self.work.calls.push(ToolCall { id: id.to_string(), name: name.to_string(), args, path, ..ToolCall::default() });
+                self.work.calls.push(ToolCall {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    args,
+                    path,
+                    ..ToolCall::default()
+                });
                 self.work.calls.len() - 1
             }
             None => return,
         };
         let call = &mut self.work.calls[at];
         call.done = true;
-        let output = [text(payload, "summary"), text(payload, "result_text"), text(payload, "text")]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .unwrap_or_default();
+        let output = [
+            text(payload, "summary"),
+            text(payload, "result_text"),
+            text(payload, "text"),
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
         call.output = transcript::truncate(output, OUTPUT_SHOWN).to_string();
         call.output_bytes = output.len();
         call.failed = payload.get("is_error").and_then(Value::as_bool) == Some(true)
             || matches!(text(payload, "status"), "error" | "failed")
             || payload.get("result").is_some_and(transcript::failed_result);
         if call.path.is_empty() {
-            call.path = transcript::changed_path(&call.name, payload.get("args"), text(payload, "inline_diff"));
+            call.path = transcript::changed_path(
+                &call.name,
+                payload.get("args"),
+                text(payload, "inline_diff"),
+            );
         }
         call.progress.clear();
     }
@@ -538,7 +637,11 @@ impl Live {
             return Change::Ignored;
         }
         let mut added = String::new();
-        if segment.is_some() && self.segment.is_some() && segment != self.segment && !self.stream.is_empty() {
+        if segment.is_some()
+            && self.segment.is_some()
+            && segment != self.segment
+            && !self.stream.is_empty()
+        {
             added.push_str("\n\n");
         }
         if segment.is_some() {
@@ -562,7 +665,14 @@ mod tests {
     }
 
     fn event(seq: i64, kind: &str, payload: Value) -> GatewayEvent {
-        GatewayEvent { kind: kind.into(), session_id: "s".into(), payload, seq: Some(seq), replay_epoch: "e".into(), execution_generation: None }
+        GatewayEvent {
+            kind: kind.into(),
+            session_id: "s".into(),
+            payload,
+            seq: Some(seq),
+            replay_epoch: "e".into(),
+            execution_generation: None,
+        }
     }
 
     #[test]
@@ -570,7 +680,14 @@ mod tests {
         let mut live = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e", "last_sequence": 3,
             "execution_generation": 1, "running": true})).unwrap();
         let payload = json!({"tool_id": "c", "name": "write_file", "args": {"path": "a.rs"}, "summary": "ok"});
-        live.apply(&GatewayEvent { kind: "tool.complete".into(), session_id: "s".into(), payload, seq: Some(4), replay_epoch: "e".into(), execution_generation: Some(1) });
+        live.apply(&GatewayEvent {
+            kind: "tool.complete".into(),
+            session_id: "s".into(),
+            payload,
+            seq: Some(4),
+            replay_epoch: "e".into(),
+            execution_generation: Some(1),
+        });
         assert_eq!(live.work.changed_files(), vec!["a.rs"]);
         assert_eq!(live.work.calls[0].output, "ok");
     }
@@ -579,16 +696,47 @@ mod tests {
     fn a_turn_streams_in_segments_and_ends() {
         let mut live = Live::from_snapshot(&snapshot()).unwrap();
         assert!(!live.running);
-        assert_eq!(live.apply(&event(5, "message.start", json!({}))), Change::Started);
+        assert_eq!(
+            live.apply(&event(5, "message.start", json!({}))),
+            Change::Started
+        );
         assert!(live.running);
-        assert_eq!(live.apply(&event(6, "thinking.delta", json!({"text": "…"}))), Change::Updated);
-        assert_eq!(live.apply(&event(7, "message.delta", json!({"text": "調べます", "segment": 0}))), Change::Streamed("調べます".into()));
-        live.apply(&event(8, "tool.start", json!({"name": "terminal", "context": "ls"})));
+        assert_eq!(
+            live.apply(&event(6, "thinking.delta", json!({"text": "…"}))),
+            Change::Updated
+        );
+        assert_eq!(
+            live.apply(&event(
+                7,
+                "message.delta",
+                json!({"text": "調べます", "segment": 0})
+            )),
+            Change::Streamed("調べます".into())
+        );
+        live.apply(&event(
+            8,
+            "tool.start",
+            json!({"name": "terminal", "context": "ls"}),
+        ));
         assert_eq!(live.tool.as_deref(), Some("terminal: ls"));
         live.apply(&event(9, "tool.complete", json!({})));
-        assert_eq!(live.apply(&event(10, "message.delta", json!({"text": "完了", "segment": 1}))), Change::Streamed("\n\n完了".into()));
+        assert_eq!(
+            live.apply(&event(
+                10,
+                "message.delta",
+                json!({"text": "完了", "segment": 1})
+            )),
+            Change::Streamed("\n\n完了".into())
+        );
         assert_eq!(live.stream, "調べます\n\n完了");
-        assert_eq!(live.apply(&event(11, "message.complete", json!({"status": "complete"}))), Change::Finished);
+        assert_eq!(
+            live.apply(&event(
+                11,
+                "message.complete",
+                json!({"status": "complete"})
+            )),
+            Change::Finished
+        );
         assert!(!live.running);
         assert_eq!(live.error, None);
     }
@@ -596,20 +744,36 @@ mod tests {
     #[test]
     fn replayed_and_foreign_events_are_ignored_and_gaps_resync() {
         let mut live = Live::from_snapshot(&snapshot()).unwrap();
-        assert_eq!(live.apply(&event(4, "message.delta", json!({"text": "old"}))), Change::Ignored);
+        assert_eq!(
+            live.apply(&event(4, "message.delta", json!({"text": "old"}))),
+            Change::Ignored
+        );
         live.apply(&event(5, "message.delta", json!({"text": "a"})));
-        assert_eq!(live.apply(&event(5, "message.delta", json!({"text": "a"}))), Change::Ignored);
+        assert_eq!(
+            live.apply(&event(5, "message.delta", json!({"text": "a"}))),
+            Change::Ignored
+        );
         assert_eq!(live.stream, "a");
         let mut other = event(9, "message.delta", json!({"text": "x"}));
         other.session_id = "t".into();
         assert_eq!(live.apply(&other), Change::Ignored);
-        assert_eq!(live.apply(&event(6, "session.replay_gap", Value::Null)), Change::Resync);
+        assert_eq!(
+            live.apply(&event(6, "session.replay_gap", Value::Null)),
+            Change::Resync
+        );
         let mut epoch = event(1, "message.delta", json!({"text": "y"}));
         epoch.replay_epoch = "f".into();
         assert_eq!(live.apply(&epoch), Change::Resync);
-        assert_eq!(live.apply(&event(10, "approval.request", json!({}))), Change::Resync, "the epoch changed");
+        assert_eq!(
+            live.apply(&event(10, "approval.request", json!({}))),
+            Change::Resync,
+            "the epoch changed"
+        );
         let mut live = Live::from_snapshot(&snapshot()).unwrap();
-        assert_eq!(live.apply(&event(5, "approval.request", json!({"kind": "?"}))), Change::Resync);
+        assert_eq!(
+            live.apply(&event(5, "approval.request", json!({"kind": "?"}))),
+            Change::Resync
+        );
     }
 
     #[test]
@@ -620,10 +784,20 @@ mod tests {
             {"admission_id": "b", "status": "queued", "text": "two"},
             {"admission_id": "c", "status": "queued", "text": "hidden", "display_kind": "hidden"},
         ]})));
-        assert_eq!(live.queued, vec![Queued { admission_id: "b".into(), text: "two".into() }]);
+        assert_eq!(
+            live.queued,
+            vec![Queued {
+                admission_id: "b".into(),
+                text: "two".into()
+            }]
+        );
         live.apply(&event(6, "message.complete", json!({"status": "complete"})));
         assert!(live.running, "the queued prompt runs next");
-        live.apply(&event(7, "session.info", json!({"running": false, "pending": []})));
+        live.apply(&event(
+            7,
+            "session.info",
+            json!({"running": false, "pending": []}),
+        ));
         assert!(!live.running);
     }
 
@@ -639,12 +813,21 @@ mod tests {
         assert!(live.prompts[0].reviewable() && live.prompts[0].offers("deny"));
         let clarify = json!({"kind": "clarify", "prompt_id": "c", "execution_generation": 2, "question": "どれ？",
                              "choices": ["A (Recommended)", "B"], "multi_select": true});
-        assert_eq!(live.apply(&event(5, "clarify.request", clarify.clone())), Change::Updated);
+        assert_eq!(
+            live.apply(&event(5, "clarify.request", clarify.clone())),
+            Change::Updated
+        );
         live.apply(&event(6, "clarify.request", clarify));
         assert_eq!(live.prompts.len(), 2, "the same question once");
         assert!(live.prompts[1].multi_select);
-        assert_eq!(live.apply(&event(7, "approval.settled", json!({"prompt_id": "a"}))), Change::Updated);
-        assert_eq!(live.apply(&event(8, "approval.settled", json!({"prompt_id": "a"}))), Change::Ignored);
+        assert_eq!(
+            live.apply(&event(7, "approval.settled", json!({"prompt_id": "a"}))),
+            Change::Updated
+        );
+        assert_eq!(
+            live.apply(&event(8, "approval.settled", json!({"prompt_id": "a"}))),
+            Change::Ignored
+        );
         live.apply(&event(9, "message.complete", json!({"status": "complete"})));
         assert!(!live.waiting());
     }
@@ -654,7 +837,10 @@ mod tests {
         let edit = json!({"kind": "approval", "prompt_id": "a", "execution_generation": 0, "choices": ["once", "deny"],
                           "edit": {"path": "a.txt", "old_text": "x\ny", "new_text": "z"}});
         let prompt = Prompt::from_value(&edit).unwrap();
-        assert_eq!((prompt.diff.as_str(), prompt.path.as_str()), ("- x\n- y\n+ z", "a.txt"));
+        assert_eq!(
+            (prompt.diff.as_str(), prompt.path.as_str()),
+            ("- x\n- y\n+ z", "a.txt")
+        );
         assert!(prompt.reviewable());
         let blind = json!({"kind": "approval", "prompt_id": "a", "execution_generation": 0, "choices": ["once", "deny"]});
         assert!(!Prompt::from_value(&blind).unwrap().reviewable());
@@ -668,15 +854,34 @@ mod tests {
         live.apply(&event(6, "reasoning.delta", json!({"text": "考える"})));
         live.apply(&event(7, "reasoning.available", json!({"text": "全文"})));
         live.apply(&event(8, "tool.start", json!({"tool_id": "t", "name": "write_file", "context": "a.rs", "args": {"path": "a.rs"}})));
-        live.apply(&event(9, "tool.start", json!({"tool_id": "u", "name": "terminal", "context": "ls"})));
-        live.apply(&event(10, "tool.complete", json!({"tool_id": "u", "name": "terminal", "result": {"error": "no"}})));
-        live.apply(&event(11, "tool.complete", json!({"tool_id": "t", "name": "write_file", "summary": "wrote"})));
+        live.apply(&event(
+            9,
+            "tool.start",
+            json!({"tool_id": "u", "name": "terminal", "context": "ls"}),
+        ));
+        live.apply(&event(
+            10,
+            "tool.complete",
+            json!({"tool_id": "u", "name": "terminal", "result": {"error": "no"}}),
+        ));
+        live.apply(&event(
+            11,
+            "tool.complete",
+            json!({"tool_id": "t", "name": "write_file", "summary": "wrote"}),
+        ));
         assert_eq!(live.work.thinking, "考える", "streamed once");
         let calls = &live.work.calls;
-        assert_eq!((calls[0].output.as_str(), calls[0].failed, calls[1].failed), ("wrote", false, true));
+        assert_eq!(
+            (calls[0].output.as_str(), calls[0].failed, calls[1].failed),
+            ("wrote", false, true)
+        );
         assert_eq!(live.work.changed_files(), vec!["a.rs"]);
         // The next response's reasoning is kept too, apart from the first's.
-        live.apply(&event(12, "reasoning.available", json!({"text": "次の考え"})));
+        live.apply(&event(
+            12,
+            "reasoning.available",
+            json!({"text": "次の考え"}),
+        ));
         assert_eq!(live.work.thinking, "考える\n\n次の考え");
         live.apply(&event(13, "message.start", json!({})));
         assert!(live.work.is_empty());
@@ -700,17 +905,29 @@ mod tests {
     #[test]
     fn a_stream_joined_midway_is_marked_partial() {
         let mut live = Live::from_snapshot(&snapshot()).unwrap();
-        live.apply(&event(5, "message.delta", json!({"text": "rest", "segment": 0, "offset": 120})));
+        live.apply(&event(
+            5,
+            "message.delta",
+            json!({"text": "rest", "segment": 0, "offset": 120}),
+        ));
         assert!(live.partial);
         live.apply(&event(6, "message.start", json!({})));
-        live.apply(&event(7, "message.delta", json!({"text": "from the start", "segment": 0, "offset": 0})));
+        live.apply(&event(
+            7,
+            "message.delta",
+            json!({"text": "from the start", "segment": 0, "offset": 0}),
+        ));
         assert!(!live.partial);
     }
 
     #[test]
     fn failures_are_kept_and_an_earlier_turn_carries_over() {
         let mut live = Live::from_snapshot(&snapshot()).unwrap();
-        live.apply(&event(5, "message.complete", json!({"status": "error", "error": "overloaded"})));
+        live.apply(&event(
+            5,
+            "message.complete",
+            json!({"status": "error", "error": "overloaded"}),
+        ));
         assert_eq!(live.error.as_deref(), Some("overloaded"));
         live.apply(&event(6, "error", json!({"message": "boom"})));
         assert_eq!(live.error.as_deref(), Some("boom"));
@@ -729,7 +946,10 @@ mod tests {
         moved["last_sequence"] = json!(12);
         let mut after = Live::from_snapshot(&moved).unwrap();
         after.keep_turn(live.clone());
-        assert_eq!((after.stream.as_str(), after.partial), ("half\n\n…\n\n", true));
+        assert_eq!(
+            (after.stream.as_str(), after.partial),
+            ("half\n\n…\n\n", true)
+        );
         let mut later = Live::from_snapshot(&snapshot()).unwrap();
         later.keep_turn(live);
         assert_eq!(later.stream, "", "not running any more");
@@ -742,26 +962,106 @@ mod tests {
             "execution_generation": 1, "running": true, "info": {"model": "anthropic/claude-sonnet-4-6", "reasoning_effort": "medium", "cwd": "/work/alpha", "branch": "main"},
             "todo_state": {"todos": [{"content": "Build APK", "status": "pending"}]}});
         let mut live = Live::from_snapshot(&snap).unwrap();
-        assert_eq!((live.model.as_str(), live.effort.as_str(), live.cwd.as_str(), live.branch.as_str()), ("anthropic/claude-sonnet-4-6", "medium", "/work/alpha", "main"));
+        assert_eq!(
+            (
+                live.model.as_str(),
+                live.effort.as_str(),
+                live.cwd.as_str(),
+                live.branch.as_str()
+            ),
+            (
+                "anthropic/claude-sonnet-4-6",
+                "medium",
+                "/work/alpha",
+                "main"
+            )
+        );
         assert_eq!(live.todos.len(), 1);
         live.apply(&event(5, "session.info", json!({"model": "gpt-5.4", "cwd": "/work/beta", "branch": "dev", "project": {"name": "Beta"}})));
         assert_eq!(live.model, "gpt-5.4");
-        assert_eq!(live.effort, "medium", "an info event without an effort leaves it");
-        assert_eq!((live.project.as_str(), live.branch.as_str()), ("Beta", "dev"));
-        assert_eq!(crate::controls::cwd_label(&live.project, &live.cwd, &live.branch), "Beta@dev");
+        assert_eq!(
+            live.effort, "medium",
+            "an info event without an effort leaves it"
+        );
+        assert_eq!(
+            (live.project.as_str(), live.branch.as_str()),
+            ("Beta", "dev")
+        );
+        assert_eq!(
+            crate::controls::cwd_label(&live.project, &live.cwd, &live.branch),
+            "Beta@dev"
+        );
         live.apply(&event(6, "message.start", json!({})));
-        live.apply(&event(7, "tool.start", json!({"tool_id": "d", "name": "delegate_task", "context": "tests"})));
-        live.apply(&event(8, "subagent.start", json!({"subagent_id": "s", "goal": "Run tests"})));
-        live.apply(&event(9, "subagent.complete", json!({"subagent_id": "s", "status": "ok", "summary": "passed"})));
+        live.apply(&event(
+            7,
+            "tool.start",
+            json!({"tool_id": "d", "name": "delegate_task", "context": "tests"}),
+        ));
+        live.apply(&event(
+            8,
+            "subagent.start",
+            json!({"subagent_id": "s", "goal": "Run tests"}),
+        ));
+        live.apply(&event(
+            9,
+            "subagent.complete",
+            json!({"subagent_id": "s", "status": "ok", "summary": "passed"}),
+        ));
         assert_eq!(live.work.subagents.len(), 1);
         assert!(live.work.subagents[0].done && !live.work.subagents[0].failed);
         assert_eq!(live.work.subagents[0].call_id, "d");
         live.apply(&event(10, "todo.updated", json!({"todos": [{"content": "Build APK", "status": "completed"}, {"content": "Write tests", "status": "in_progress"}]})));
-        assert_eq!(transcript::todo_title(&live.todos, true), "TODO // 1/2 完了 ▴");
+        assert_eq!(
+            transcript::todo_title(&live.todos, true),
+            "TODO // 1/2 完了 ▴"
+        );
         // A snapshot from before that event does not wipe the newer list.
         let mut older = Live::from_snapshot(&snap).unwrap();
         older.keep_turn(live);
         assert_eq!(older.todos.len(), 2);
-        assert_eq!(older.model, "anthropic/claude-sonnet-4-6", "the snapshot's model stands");
+        assert_eq!(
+            older.model, "anthropic/claude-sonnet-4-6",
+            "the snapshot's model stands"
+        );
+    }
+
+    #[test]
+    fn a_new_epoch_forgets_the_old_todo_sequence() {
+        let mut live = Live::from_snapshot(&snapshot()).unwrap();
+        live.apply(&event(
+            5,
+            "todo.updated",
+            json!({"todos": [{"content": "old", "status": "pending"}]}),
+        ));
+        assert_eq!(live.todo_seq, 5);
+        let mut other = event(1, "message.delta", json!({"text": "x"}));
+        other.replay_epoch = "next".into();
+        assert_eq!(live.apply(&other), Change::Resync);
+        assert_eq!(live.todo_seq, -1);
+        let mut snap = snapshot();
+        snap["replay_epoch"] = json!("next");
+        snap["last_sequence"] = json!(1);
+        snap["todo_state"] = json!({"todos": [{"content": "new", "status": "completed"}]});
+        let mut again = Live::from_snapshot(&snap).unwrap();
+        again.keep_turn(live);
+        assert_eq!(again.todos[0].text, "new");
+    }
+
+    #[test]
+    fn a_different_directory_does_not_keep_the_old_branch() {
+        let mut earlier = Live::from_snapshot(
+            &json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e",
+            "info": {"cwd": "/work/alpha", "branch": "main", "project": {"name": "Alpha"}}}),
+        )
+        .unwrap();
+        earlier.project = "Alpha".into();
+        let mut moved = Live::from_snapshot(
+            &json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e",
+            "info": {"cwd": "/work/beta"}}),
+        )
+        .unwrap();
+        moved.keep_turn(earlier);
+        assert_eq!(moved.cwd, "/work/beta");
+        assert!(moved.branch.is_empty() && moved.project.is_empty());
     }
 }

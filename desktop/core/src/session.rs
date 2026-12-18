@@ -18,8 +18,15 @@ pub struct SavedLogin {
 
 impl SavedLogin {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let cookies: Vec<Value> = self.cookies.pairs().iter().map(|(n, v)| json!([n, v])).collect();
-        json!({"v": 1, "origin": self.origin, "user": self.user, "cookies": cookies}).to_string().into_bytes()
+        let cookies: Vec<Value> = self
+            .cookies
+            .pairs()
+            .iter()
+            .map(|(n, v)| json!([n, v]))
+            .collect();
+        json!({"v": 1, "origin": self.origin, "user": self.user, "cookies": cookies})
+            .to_string()
+            .into_bytes()
     }
 
     /// `None` for anything that was not written by [`Self::to_bytes`] (another version included).
@@ -33,9 +40,18 @@ impl SavedLogin {
             .get("cookies")?
             .as_array()?
             .iter()
-            .filter_map(|pair| Some((pair.get(0)?.as_str()?.to_string(), pair.get(1)?.as_str()?.to_string())))
+            .filter_map(|pair| {
+                Some((
+                    pair.get(0)?.as_str()?.to_string(),
+                    pair.get(1)?.as_str()?.to_string(),
+                ))
+            })
             .collect();
-        Some(Self { origin: text("origin")?, user: text("user")?, cookies: Cookies::from_pairs(cookies) })
+        Some(Self {
+            origin: text("origin")?,
+            user: text("user")?,
+            cookies: Cookies::from_pairs(cookies),
+        })
     }
 }
 
@@ -51,7 +67,9 @@ pub trait Vault: std::fmt::Debug + Send + Sync {
 /// [`Vault::clear`] for a file.
 pub fn remove_file(path: &std::path::Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("保存した状態を消せませんでした（{}）", e.kind())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("保存した状態を消せませんでした（{}）", e.kind()))
+        }
         _ => Ok(()),
     }
 }
@@ -86,7 +104,12 @@ mod tests {
             cookies: Cookies::from_pairs(vec![("hermes_session_at_1".into(), "a.b-c_d".into())]),
         };
         assert_eq!(SavedLogin::from_bytes(&login.to_bytes()), Some(login));
-        for bad in [&b""[..], b"{}", b"{\"v\":2,\"origin\":\"o\",\"user\":\"u\",\"cookies\":[]}", b"not json"] {
+        for bad in [
+            &b""[..],
+            b"{}",
+            b"{\"v\":2,\"origin\":\"o\",\"user\":\"u\",\"cookies\":[]}",
+            b"not json",
+        ] {
             assert_eq!(SavedLogin::from_bytes(bad), None);
         }
     }

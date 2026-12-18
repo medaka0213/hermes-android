@@ -27,7 +27,13 @@ impl App {
         }
         let button = |label: &'static str, msg: Msg| {
             let label = text(label).size(12).style(text::secondary);
-            self.tappable(label, msg, false, Length::Shrink, self.target([2, 6], [8, 10]))
+            self.tappable(
+                label,
+                msg,
+                false,
+                Length::Shrink,
+                self.target([2, 6], [8, 10]),
+            )
         };
         let mut line = Row::new().spacing(4).align_y(iced::Alignment::Center);
         if let Some(said) = clock::said(entry.at) {
@@ -39,7 +45,10 @@ impl App {
             line = line.push(button("編集", Msg::Message(MessageOp::Edit, entry.key)));
             return Some(row![iced::widget::space::horizontal(), line].into());
         }
-        line = line.push(button("再生成", Msg::Message(MessageOp::Regenerate, entry.key)));
+        line = line.push(button(
+            "再生成",
+            Msg::Message(MessageOp::Regenerate, entry.key),
+        ));
         // A row the server does not have yet cannot be branched from.
         if !transcript::synthetic(entry.key) {
             line = line.push(button("分岐", Msg::Message(MessageOp::Branch, entry.key)));
@@ -48,18 +57,31 @@ impl App {
     }
 
     pub(super) fn on_message(&mut self, op: MessageOp, key: i64) -> Task<Msg> {
-        let Some(thread) = &self.thread else { return Task::none() };
-        let Some(at) = thread.entries.iter().position(|e| e.key == key) else { return Task::none() };
+        let Some(thread) = &self.thread else {
+            return Task::none();
+        };
+        let Some(at) = thread.entries.iter().position(|e| e.key == key) else {
+            return Task::none();
+        };
         match op {
             MessageOp::Edit => {
                 let said = thread.entries[at].text.clone();
                 return self.edit(said);
             }
             MessageOp::Regenerate => {
-                let asked = thread.entries[..at].iter().rev().find(|e| e.role == Role::User && !e.text.trim().is_empty());
-                match asked.map(|e| e.text.clone()) {
-                    Some(prompt) => return self.send_again(prompt),
-                    None => self.chat.notice = Some("再生成するには、前の発言まで読み込んでください".into()),
+                let asked = thread.entries[..at]
+                    .iter()
+                    .rev()
+                    .find(|e| e.role == Role::User);
+                match asked {
+                    Some(entry) if entry.text.trim().is_empty() => {
+                        self.chat.notice = Some("画像だけの発言は再生成できません".into());
+                    }
+                    Some(entry) => return self.send_again(entry.text.clone()),
+                    None => {
+                        self.chat.notice =
+                            Some("再生成するには、前の発言まで読み込んでください".into())
+                    }
                 }
             }
             MessageOp::Branch => self.branch(key),
@@ -79,20 +101,31 @@ impl App {
         }
         let unsent = self.chat.composer.text();
         let unsent = unsent.trim_end();
-        let next = if unsent.is_empty() || unsent == said { said } else { format!("{unsent}\n{said}") };
+        let next = if unsent.is_empty() || unsent == said {
+            said
+        } else {
+            format!("{unsent}\n{said}")
+        };
         self.chat.composer = text_editor::Content::with_text(&next);
-        self.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        self.chat
+            .composer
+            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         operation::focus(composer_id())
     }
 
     fn send_again(&mut self, prompt: String) -> Task<Msg> {
-        let idle = self.chat.live.as_ref().is_some_and(|l| !l.running && !l.waiting());
+        let idle = self
+            .chat
+            .live
+            .as_ref()
+            .is_some_and(|l| !l.running && !l.waiting());
         if self.chat.has_attachments() {
             self.chat.notice = Some("再生成する前に添付画像を外してください。".into());
             return Task::none();
         }
         if !idle || self.chat.submitting() {
-            self.chat.notice = Some("いまは再生成できません。返信が終わってから試してください".into());
+            self.chat.notice =
+                Some("いまは再生成できません。返信が終わってから試してください".into());
             return Task::none();
         }
         self.send_text(prompt, false, false);
@@ -105,8 +138,24 @@ impl App {
             return;
         };
         let (session, generation) = (live.session_id.clone(), live.execution_generation);
-        let under_way = self.calls.values().any(|c| matches!(c, Call::Mutate { change: Mutation::Branch(_), .. }));
-        if !under_way && self.mutate(session, Mutation::Branch(key), 0, Some(generation.max(0) as u64), false) {
+        let under_way = self.calls.values().any(|c| {
+            matches!(
+                c,
+                Call::Mutate {
+                    change: Mutation::Branch(_),
+                    ..
+                }
+            )
+        });
+        if !under_way
+            && self.mutate(
+                session,
+                Mutation::Branch(key),
+                0,
+                Some(generation.max(0) as u64),
+                false,
+            )
+        {
             self.chat.notice = Some("分岐しています…".into());
         }
     }

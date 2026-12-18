@@ -1,4 +1,4 @@
-﻿//! Hermes Desktop Lite: a read-only Hermes Gateway client that keeps memory and CPU low.
+//! Hermes Desktop Lite: a read-only Hermes Gateway client that keeps memory and CPU low.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -21,7 +21,12 @@ mod console {
 
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn MessageBoxW(window: *mut core::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        fn MessageBoxW(
+            window: *mut core::ffi::c_void,
+            text: *const u16,
+            caption: *const u16,
+            kind: u32,
+        ) -> i32;
     }
 
     /// `false` when started without one, as from Explorer.
@@ -34,7 +39,14 @@ mod console {
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let (text, caption) = (wide(message), wide("Hermes Desktop Lite"));
         // SAFETY: both strings are NUL-terminated and outlive the call; a null owner window is allowed.
-        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR) };
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                caption.as_ptr(),
+                MB_ICONERROR,
+            )
+        };
     }
 }
 

@@ -9,7 +9,10 @@ use super::*;
 
 /// Text from a tool: it breaks inside a word, so a long path stays on the screen.
 fn code<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(content).size(11).font(Font::MONOSPACE).wrapping(text::Wrapping::WordOrGlyph)
+    text(content)
+        .size(11)
+        .font(Font::MONOSPACE)
+        .wrapping(text::Wrapping::WordOrGlyph)
 }
 
 /// The running turn's work in the tail, opened and closed like a stored reply's.
@@ -25,7 +28,11 @@ pub enum Md {
 }
 
 fn plain_words(words: &markdown::Text, settings: markdown::Settings) -> String {
-    words.spans(settings.style).iter().map(|span| span.text.as_ref()).collect()
+    words
+        .spans(settings.style)
+        .iter()
+        .map(|span| span.text.as_ref())
+        .collect()
 }
 
 /// Markdown with a copy button on each code block; by touch, code and tables scroll sideways only
@@ -47,13 +54,34 @@ impl<'a> markdown::Viewer<'a, Md> for Viewer {
         lines: &'a [markdown::Text],
     ) -> Element<'a, Md> {
         let block = markdown::code_block(settings, lines, Self::on_link_click);
-        let block = if self.touch { crate::touch::lock_direction(block) } else { block };
-        let language = text(language.unwrap_or_default()).size(12).style(text::secondary).width(Fill);
+        let block = if self.touch {
+            crate::touch::lock_direction(block)
+        } else {
+            block
+        };
+        let language = text(language.unwrap_or_default())
+            .size(12)
+            .style(text::secondary)
+            .width(Fill);
         let padding = if self.touch { [10, 16] } else { [2, 8] };
-        let copy = button(text("コピー").size(12)).style(button::text).padding(padding).on_press_with(move || Md::Copy(code.to_string()));
-        let copy = if self.touch { crate::access::pressable(copy) } else { copy.into() };
-        let block = if self.touch { crate::access::said(block, code.to_string()) } else { block };
-        column![row![language, copy].align_y(iced::Alignment::Center), block].spacing(2).width(Fill).into()
+        let copy = button(text("コピー").size(12))
+            .style(button::text)
+            .padding(padding)
+            .on_press_with(move || Md::Copy(code.to_string()));
+        let copy = if self.touch {
+            crate::access::pressable(copy)
+        } else {
+            copy.into()
+        };
+        let block = if self.touch {
+            crate::access::said(block, code.to_string())
+        } else {
+            block
+        };
+        column![row![language, copy].align_y(iced::Alignment::Center), block]
+            .spacing(2)
+            .width(Fill)
+            .into()
     }
 
     // Rich text does not say its words itself, so for a screen reader they are said for it.
@@ -65,7 +93,13 @@ impl<'a> markdown::Viewer<'a, Md> for Viewer {
         crate::access::said(shown, plain_words(words, settings))
     }
 
-    fn heading(&self, settings: markdown::Settings, level: &'a markdown::HeadingLevel, words: &'a markdown::Text, index: usize) -> Element<'a, Md> {
+    fn heading(
+        &self,
+        settings: markdown::Settings,
+        level: &'a markdown::HeadingLevel,
+        words: &'a markdown::Text,
+        index: usize,
+    ) -> Element<'a, Md> {
         let shown = markdown::heading(settings, level, words, index, Self::on_link_click);
         if !self.touch {
             return shown;
@@ -73,9 +107,18 @@ impl<'a> markdown::Viewer<'a, Md> for Viewer {
         crate::access::said(shown, plain_words(words, settings))
     }
 
-    fn table(&self, settings: markdown::Settings, columns: &'a [markdown::Column], rows: &'a [markdown::Row]) -> Element<'a, Md> {
+    fn table(
+        &self,
+        settings: markdown::Settings,
+        columns: &'a [markdown::Column],
+        rows: &'a [markdown::Row],
+    ) -> Element<'a, Md> {
         let table = markdown::table(self, settings, columns, rows);
-        if self.touch { crate::touch::lock_direction(table) } else { table }
+        if self.touch {
+            crate::touch::lock_direction(table)
+        } else {
+            table
+        }
     }
 }
 
@@ -93,7 +136,11 @@ impl App {
             // By touch, only a tap does it: not a drag that starts on it.
             if touch { Msg::Tap(Box::new(msg)) } else { msg }
         });
-        if touch { crate::touch::tap_as_click(md) } else { md }
+        if touch {
+            crate::touch::tap_as_click(md)
+        } else {
+            md
+        }
     }
 
     pub(super) fn work_view<'a>(&'a self, key: i64, work: &'a Work) -> Element<'a, Msg> {
@@ -116,8 +163,19 @@ impl App {
         if !work.subagents.is_empty() {
             parts.push(format!("サブエージェント {} 件", work.subagents.len()));
         }
-        let label = text(format!("{} {}", if open { "▾" } else { "▸" }, parts.join(" · "))).size(12);
-        let toggle = self.tappable(label, Msg::ToggleWork(key), false, Length::Shrink, self.target([2, 4], [10, 6]));
+        let label = text(format!(
+            "{} {}",
+            if open { "▾" } else { "▸" },
+            parts.join(" · ")
+        ))
+        .size(12);
+        let toggle = self.tappable(
+            label,
+            Msg::ToggleWork(key),
+            false,
+            Length::Shrink,
+            self.target([2, 4], [10, 6]),
+        );
         if !open {
             return toggle;
         }
@@ -125,17 +183,37 @@ impl App {
         let mut body = Column::new().spacing(8);
         if !work.thinking.is_empty() {
             let thought = container(text(work.thinking.as_str()).size(12).style(text::secondary));
-            body = body.push(column![text("思考").size(12), thought.padding(6).width(Fill).style(container::bordered_box)].spacing(2));
+            body = body.push(
+                column![
+                    text("思考").size(12),
+                    thought
+                        .padding(6)
+                        .width(Fill)
+                        .style(container::bordered_box)
+                ]
+                .spacing(2),
+            );
         }
         for call in &work.calls {
-            let preview: String = call.output.lines().take(TOOL_PREVIEW_LINES).collect::<Vec<_>>().join("\n");
-            let cut = call.output_bytes > call.output.len() || call.output.lines().count() > TOOL_PREVIEW_LINES;
-            let more = if cut { format!("\n…（全 {} バイト）", call.output_bytes) } else { String::new() };
+            let preview: String = call
+                .output
+                .lines()
+                .take(TOOL_PREVIEW_LINES)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let cut = call.output_bytes > call.output.len()
+                || call.output.lines().count() > TOOL_PREVIEW_LINES;
+            let more = if cut {
+                format!("\n…（全 {} バイト）", call.output_bytes)
+            } else {
+                String::new()
+            };
             let mut head = row![text(call.name.as_str()).size(12)].spacing(8);
             if call.failed {
                 head = head.push(text("失敗").size(12).style(text::danger));
             }
-            let mut entry = column![head, code(call.args.as_str()).style(text::secondary)].spacing(2);
+            let mut entry =
+                column![head, code(call.args.as_str()).style(text::secondary)].spacing(2);
             if !call.progress.is_empty() {
                 entry = entry.push(code(format!("[{}]", call.progress)).style(text::secondary));
             }
@@ -148,10 +226,24 @@ impl App {
         if !work.subagents.is_empty() {
             let mut list = column![text("サブエージェント").size(12)].spacing(2);
             for agent in &work.subagents {
-                let mark = if agent.failed { "✗" } else if agent.done { "✓" } else { "◌" };
-                let line = if agent.detail.is_empty() { format!("{mark} {}", agent.label) } else { format!("{mark} {} · {}", agent.label, agent.detail) };
+                let mark = if agent.failed {
+                    "✗"
+                } else if agent.done {
+                    "✓"
+                } else {
+                    "◌"
+                };
+                let line = if agent.detail.is_empty() {
+                    format!("{mark} {}", agent.label)
+                } else {
+                    format!("{mark} {} · {}", agent.label, agent.detail)
+                };
                 let shown = text(line).size(12).font(Font::MONOSPACE);
-                let shown = if agent.failed { shown.style(text::danger) } else { shown };
+                let shown = if agent.failed {
+                    shown.style(text::danger)
+                } else {
+                    shown
+                };
                 list = list.push(shown);
             }
             body = body.push(list);
@@ -171,7 +263,11 @@ impl App {
     pub(super) fn with_latest_button<'a>(&'a self, rows: Element<'a, Msg>) -> Element<'a, Msg> {
         let over: Element<'a, Msg> = if self.window.from_bottom > AWAY {
             let button = self.action(text("↓ 最新へ").size(13), Msg::JumpToLatest, [4, 12]);
-            container(button).center_x(Fill).align_bottom(Fill).padding(8).into()
+            container(button)
+                .center_x(Fill)
+                .align_bottom(Fill)
+                .padding(8)
+                .into()
         } else {
             Column::new().into()
         };
