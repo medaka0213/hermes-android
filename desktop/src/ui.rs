@@ -961,7 +961,10 @@ impl App {
             return;
         }
         self.list.stale = false;
-        self.read_activities();
+        // What the conversations are doing is asked for only where the list is watched (see polling).
+        if self.polling() {
+            self.read_activities();
+        }
         self.list_error = None;
         // Running conversations are not among the saved ones until they end: both are read.
         self.call("session.list", json!({"scope": "live", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::LiveSessions);
