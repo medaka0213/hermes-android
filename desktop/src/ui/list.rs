@@ -367,6 +367,9 @@ impl App {
         } else if let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) {
             acting.busy = false;
             acting.notice = Some(change.failed(&reason));
+        } else {
+            // The panel was closed meanwhile: the reason goes where the list shows its errors.
+            self.list_error = Some(change.failed(&reason));
         }
         Task::none()
     }
