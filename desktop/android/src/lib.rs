@@ -20,6 +20,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use hermes_core::session::Vault;
+use hermes_desktop::access::Node;
 use hermes_desktop::cli::{self, Cli};
 use hermes_desktop::ui::{Insets, Notices, Options, Reception};
 use iced::futures::channel::mpsc;
@@ -98,6 +99,8 @@ fn options(files: Option<&Path>) -> Options {
     opts.copy = Some(copy);
     opts.paste = Some(paste);
     opts.select = Some(select);
+    opts.reader = Some(describe);
+    opts.reading = Some(reading_changes);
     opts.open = Some(open_link);
     if let Some(dir) = files {
         opts.vault = Some(Arc::new(KeystoreVault { path: dir.join("login") }));
@@ -133,6 +136,58 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onOpen<'
         Ok(())
     })
     .resolve::<jni::errors::LogErrorAndDefault>();
+}
+
+type Reading = (mpsc::UnboundedSender<bool>, Mutex<Option<mpsc::UnboundedReceiver<bool>>>);
+
+/// Whether a screen reader is on, as the activity says it.
+fn reading() -> &'static Reading {
+    static READING: OnceLock<Reading> = OnceLock::new();
+    READING.get_or_init(|| {
+        let (tx, rx) = mpsc::unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+fn reading_changes() -> BoxStream<'static, bool> {
+    match reading().1.lock().ok().and_then(|mut taken| taken.take()) {
+        Some(receiver) => Box::pin(receiver),
+        None => Box::pin(iced::futures::stream::pending()),
+    }
+}
+
+/// `HermesActivity.onReading`: a screen reader was turned on or off.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onReading<'caller>(
+    _env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    on: jni::sys::jboolean,
+) {
+    let _ = reading().0.unbounded_send(on);
+}
+
+/// What is on screen, for `HermesActivity.describe`: the labels in one string, and for each its
+/// bounds and what it is: the sum of pressed (1), typed in (2), chosen (4) and dead (8).
+fn describe(nodes: &[Node]) {
+    let labels = nodes.iter().map(|n| n.label.replace('\u{1f}', " ")).collect::<Vec<_>>().join("\u{1f}");
+    let places: Vec<f32> = nodes
+        .iter()
+        .flat_map(|n| {
+            let kind = [n.pressable, n.editable, n.selected, n.disabled]
+                .iter()
+                .enumerate()
+                .fold(0u8, |sum, (bit, on)| sum | (u8::from(*on) << bit));
+            [n.bounds[0], n.bounds[1], n.bounds[2], n.bounds[3], f32::from(kind)]
+        })
+        .collect();
+    with_activity(|env, activity| {
+        let labels = env.new_string(&labels)?;
+        let array = env.new_float_array(places.len())?;
+        array.set_region(env, 0, &places)?;
+        let arguments = [jni::JValue::Object(&labels), jni::JValue::Object(&array)];
+        env.call_method(activity, jni::jni_str!("describe"), jni::jni_sig!("(Ljava/lang/String;[F)V"), &arguments)?;
+        Ok(())
+    });
 }
 
 /// Text other apps shared, on its way as the tapped notifications are.

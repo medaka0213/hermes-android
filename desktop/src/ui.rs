@@ -31,6 +31,7 @@ use hermes_core::session::{SavedLogin, Vault};
 use hermes_core::transcript::{self, Entry, Role, SessionRow, Work};
 
 use crate::link::{self as gateway, Decode, Event, Handle, Markdown, Page, Reply};
+use crate::access;
 use crate::clock;
 use crate::metrics::{Open, Record, Recorder};
 
@@ -75,6 +76,8 @@ const LONG_PRESS: Duration = Duration::from_millis(500);
 const REVEAL_MARGIN: f32 = 8.0;
 /// Scrolled this far up from the newest row, the reader is reading, not following.
 const HOLD: f32 = 40.0;
+/// How long after a change the screen is read for a screen reader.
+const READ_AFTER: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone)]
 pub struct Bench {
@@ -105,6 +108,9 @@ pub struct Options {
     pub paste: Option<fn() -> Option<String>>,
     /// Shows a text with the platform's own selection, where it has one (Android).
     pub select: Option<fn(String)>,
+    /// Tells a screen reader what is on screen, and whether one is on (Android's TalkBack).
+    pub reader: Option<fn(&[access::Node])>,
+    pub reading: Option<fn() -> BoxStream<'static, bool>>,
     /// Keeps the sign-in between starts; without it, every start asks for the password.
     pub vault: Option<Arc<dyn Vault>>,
     /// Opens a web address in the browser, where a link is tapped.
@@ -369,6 +375,12 @@ pub struct App {
     /// Completions, and the panel a command opened.
     commands: command::Commands,
     clip: clipboard::Clip,
+    /// A screen reader is on: the screen is read for it after what changes it.
+    reading: bool,
+    /// A reading is on its way.
+    reading_due: bool,
+    /// What the reader was last told.
+    read: Vec<access::Node>,
     /// Newest pages asked for, and the newest of those whose rows are shown.
     reads: u64,
     applied_read: u64,
@@ -431,6 +443,11 @@ pub enum Msg {
     Command(command::CommandMsg),
     /// Pasting, and selecting from what was said.
     Clip(clipboard::ClipMsg),
+    /// A screen reader was turned on or off.
+    Reading(bool),
+    /// Time to read the screen again, and what was read.
+    Describe,
+    Described(Vec<access::Node>),
     Compose(iced::widget::text_editor::Action),
     /// The composer's main button: send, or steer the running turn.
     Submit,
@@ -572,6 +589,9 @@ impl App {
             retry_pending: None,
             commands: command::Commands::default(),
             clip: clipboard::Clip::default(),
+            reading: false,
+            reading_due: false,
+            read: Vec::new(),
             reads: 0,
             applied_read: 0,
             opts,
@@ -792,6 +812,9 @@ impl App {
         }
         subs.push(iced::event::listen_with(platform_event));
         subs.extend(self.notice_opens());
+        if let Some(reading) = self.opts.reading {
+            subs.push(Subscription::run(reading).map(Msg::Reading));
+        }
         if let Some(shares) = self.opts.shares {
             subs.push(Subscription::run(shares).map(Msg::Shared));
         }
@@ -1070,10 +1093,17 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let reads = matches!(msg, Msg::Describe | Msg::Described(_));
         let task = self.apply(msg);
         self.report_viewing();
         self.report_bars();
-        task
+        if !self.reading || self.reading_due || reads {
+            return task;
+        }
+        self.reading_due = true;
+        // Read a moment later, once the screen shows the change, and once for what comes together.
+        let later = Task::perform(async { tokio::time::sleep(READ_AFTER).await }, |()| Msg::Describe);
+        Task::batch([task, later])
     }
 
     fn apply(&mut self, msg: Msg) -> Task<Msg> {
@@ -1177,6 +1207,21 @@ impl App {
                 }
             }
             Msg::Clip(msg) => self.clip_update(msg),
+            Msg::Reading(on) => {
+                self.reading = on;
+                self.reading_due = false;
+                self.read.clear();
+            }
+            Msg::Describe => {
+                self.reading_due = false;
+                return access::read().map(Msg::Described);
+            }
+            Msg::Described(nodes) => {
+                if let Some(tell) = self.opts.reader.filter(|_| self.reading && nodes != self.read) {
+                    tell(&nodes);
+                    self.read = nodes;
+                }
+            }
             Msg::Compose(action) => {
                 self.composer_edited(&action);
                 self.chat.composer.perform(action);
@@ -1871,9 +1916,9 @@ impl App {
                     ..container::Style::default()
                 }
             };
-            mouse_area(container(label).padding(self.target(desktop, [12, 20])).style(filled))
-                .on_release(Msg::Tap(Box::new(msg)))
-                .into()
+            let area = mouse_area(container(label).padding(self.target(desktop, [12, 20])).style(filled))
+                .on_release(Msg::Tap(Box::new(msg)));
+            access::pressable(area)
         } else {
             button(label).on_press(msg).padding(self.target(desktop, desktop)).into()
         }
@@ -1884,7 +1929,8 @@ impl App {
     fn tappable<'a>(&self, content: impl Into<Element<'a, Msg>>, msg: Msg, selected: bool, width: Length, padding: Padding) -> Element<'a, Msg> {
         if self.opts.touch {
             let style = if selected { container::bordered_box } else { container::transparent };
-            mouse_area(container(content).padding(padding).width(width).style(style)).on_release(Msg::Tap(Box::new(msg))).into()
+            let area = mouse_area(container(content).padding(padding).width(width).style(style)).on_release(Msg::Tap(Box::new(msg)));
+            access::pressable(area)
         } else {
             // The one chosen is set on the page's own colour, on which the fainter lines stay
             // readable.
@@ -1942,7 +1988,7 @@ impl App {
         // A narrow window shows one pane: the way back to the list is on screen too.
         let header: Element<'_, Msg> = if self.narrow() {
             row![
-                button(text("‹ 一覧").size(15)).style(button::text).padding(self.target([4, 8], [12, 12])).on_press(Msg::Back),
+                access::pressable(button(text("‹ 一覧").size(15)).style(button::text).padding(self.target([4, 8], [12, 12])).on_press(Msg::Back)),
                 title,
             ]
             .spacing(4)
@@ -1966,10 +2012,12 @@ impl App {
             } else if thread.has_older() {
                 column![
                     text("最近の記録はツールの実行だけです").style(text::secondary),
-                    button(text("以前のメッセージを表示").size(13))
-                        .style(button::text)
-                        .padding(self.target([5, 10], [12, 16]))
-                        .on_press(Msg::LoadOlder),
+                    access::pressable(
+                        button(text("以前のメッセージを表示").size(13))
+                            .style(button::text)
+                            .padding(self.target([5, 10], [12, 16]))
+                            .on_press(Msg::LoadOlder),
+                    ),
                 ]
                 .spacing(8)
                 .align_x(iced::Alignment::Center)

@@ -191,7 +191,8 @@ impl App {
         for (choice, _, label) in ThemeChoice::ALL {
             let msg = Msg::Settings(SettingsMsg::Theme(choice));
             let selected = self.settings.choice == choice;
-            themes = themes.push(self.tappable(text(label).size(13), msg, selected, Length::Shrink, self.target([4, 10], [10, 14])));
+            let chip = self.tappable(text(label).size(13), msg, selected, Length::Shrink, self.target([4, 10], [10, 14]));
+            themes = themes.push(crate::access::choice(chip, selected));
         }
         let mut panel = column![back, text("テーマ").size(15), themes].spacing(10).width(Fill);
         if let Some(notices) = self.notices_section() {
