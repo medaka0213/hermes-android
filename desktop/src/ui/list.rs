@@ -349,12 +349,21 @@ impl App {
             Reply::Value(_) => return self.applied(&session, change),
             _ => "応答を読み取れませんでした".to_string(),
         };
-        if let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) {
-            acting.busy = false;
-            acting.notice = Some(change.failed(&reason));
-        } else {
-            // The panel was closed meanwhile: the reason goes where the list shows its errors.
-            self.list_error = Some(change.failed(&reason));
+        let text = change.failed(&reason);
+        // The panel shows the reason only while it is up: it was closed, or its conversation left the
+        // list, so the reason goes where the list shows its errors.
+        let up = self.sessions.iter().any(|r| r.id == session);
+        match self.list.acting.as_mut().filter(|a| a.session == session) {
+            Some(acting) if up => {
+                acting.busy = false;
+                acting.notice = Some(text);
+            }
+            acting => {
+                if let Some(acting) = acting {
+                    acting.busy = false;
+                }
+                self.list_error = Some(text);
+            }
         }
         Task::none()
     }
