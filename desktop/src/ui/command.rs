@@ -263,10 +263,7 @@ impl App {
         }
         let sent = match built_in {
             Some("usage") => self.command_call("session.stats", json!({"session_id": session}), Asked::Usage { session: session.clone() }),
-            Some("compact") => {
-                self.compact();
-                true
-            }
+            Some("compact") => self.compact(),
             Some("rollback") => {
                 self.command_call("rollback.list", json!({"session_id": session}), Asked::Checkpoints { session: session.clone() })
             }
@@ -284,11 +281,15 @@ impl App {
         self.command_call("slash.exec", params, Asked::Slash { session, command, followed })
     }
 
-    fn compact(&mut self) {
-        let Some(live) = &self.chat.live else { return };
+    /// Whether the compression was sent: without a connection, it is not, and what was typed stays.
+    fn compact(&mut self) -> bool {
+        let Some(live) = &self.chat.live else { return false };
         let (session, generation) = (live.session_id.clone(), live.execution_generation.max(0) as u64);
         if self.mutate(session, Mutation::Compress, 0, Some(generation), false) {
             self.chat.notice = Some("会話を圧縮しています…".into());
+            true
+        } else {
+            false
         }
     }
 
