@@ -307,7 +307,11 @@ impl App {
         }
     }
 
-    pub(super) fn toggle_pick(&mut self, choice: String) {
+    pub(super) fn toggle_pick(&mut self, prompt_id: &str, choice: String) {
+        // A choice tapped for a question that has ended is not a choice for the one shown now.
+        if self.chat.live.as_ref().and_then(|l| l.prompts.first()).is_none_or(|p| p.id != prompt_id) {
+            return;
+        }
         match self.chat.picked.iter().position(|c| *c == choice) {
             Some(at) => {
                 self.chat.picked.remove(at);
@@ -470,6 +474,13 @@ impl App {
 
     /// The composer's main button: it answers the question asked, steers a running turn, and
     /// sends otherwise.
+    /// The answer button, for the question `prompt` that it was pressed for.
+    pub(super) fn answer(&mut self, prompt: &str) {
+        if self.chat.answering.as_deref() == Some(prompt) {
+            self.submit_primary();
+        }
+    }
+
     pub(super) fn submit_primary(&mut self) {
         if let Some(prompt) = self.chat.answering.clone() {
             if let Some(answer) = self.chat.text() {
@@ -913,7 +924,7 @@ impl App {
             };
             let label = text(format!("{mark} {choice}")).size(14);
             let msg = if prompt.multi_select {
-                Msg::Pick(choice.clone())
+                Msg::Pick(prompt.id.clone(), choice.clone())
             } else {
                 Msg::Respond { prompt: prompt.id.clone(), value: choice.clone() }
             };
@@ -1025,7 +1036,9 @@ impl App {
         let stop = (online && !self.chat.stopping).then_some(Msg::Stop);
         let primary = if answering {
             let ready = online && self.chat.responding.is_none() && has_text;
-            self.command("回答", ready.then_some(Msg::Submit), true)
+            // Sent for the question pressed for: one that ended while the finger was down sends nothing.
+            let asked = self.chat.answering.clone().filter(|_| ready).map(Msg::Answer);
+            self.command("回答", asked, true)
         } else if running && !has_text {
             self.command(stop_label, stop.clone(), true)
         } else {
@@ -1937,7 +1950,7 @@ mod tests {
         let _ = t.app.update(Msg::SendPicked);
         assert!(t.drain().is_empty());
         for choice in ["本番, 予備", "開発", "本番, 予備", "本番, 予備"] {
-            let _ = t.app.update(Msg::Pick(choice.into()));
+            let _ = t.app.update(Msg::Pick("q1".into(), choice.into()));
         }
         let _ = t.app.update(Msg::SendPicked);
         let (_, params) = t.call("clarify.respond");

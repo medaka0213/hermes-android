@@ -396,8 +396,11 @@ impl Live {
             }
             "approval.request" | "clarify.request" => match Prompt::from_value(payload) {
                 Some(prompt) => {
-                    self.prompts.retain(|p| p.id != prompt.id);
-                    self.prompts.push(prompt);
+                    // Again with its id: updated where it stands, so the order of the others holds.
+                    match self.prompts.iter_mut().find(|p| p.id == prompt.id) {
+                        Some(known) => *known = prompt,
+                        None => self.prompts.push(prompt),
+                    }
                     Change::Updated
                 }
                 // A shape not known here: the snapshot may carry it better.
