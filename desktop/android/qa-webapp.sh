@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# 実機 QA 用の一時 Hermes Webapp を立てる・片付ける。
+# 実機 QA 用の一時 Hermes Webapp を立てる・確かめる・片付ける。
 #
-# 本番の Gateway とは別の HOME / HERMES_HOME で動かす。メッセージング用のトークンや
-# LLM の OAuth は引き継がないので、この Webapp から外部へ送信する設定はない。
-# 端末からは `adb reverse` で http://127.0.0.1:PORT に接続する（HTTP は 127.0.0.1 だけ許可される）。
+# 本番の Gateway とは別の HOME / HERMES_HOME で動かす。hermes には env -i で必要な
+# 環境変数だけを渡すので、この shell の認証情報（トークン等）は引き継がない。
+# 端末からは `adb reverse` で http://127.0.0.1:PORT に接続する（HTTP は 127.0.0.1 だけ許される）。
 #
-#   qa-webapp.sh up       起動。初回は使い捨てパスワードを作り、ログイン確認まで行う
-#   qa-webapp.sh status   待ち受け・gateway の pid・端末の reverse を表示する
+#   qa-webapp.sh up       起動。初回は使い捨てパスワードを作り、ログインを確かめる
+#   qa-webapp.sh status   待ち受け・gateway の状態・端末の reverse を表示する
 #   qa-webapp.sh down     gateway を止め、reverse とこの QA 環境（パスワード含む）を消す
 #
 # 環境変数:
 #   HERMES_QA_DIR   状態の置き場（既定 $HOME/.cache/hermes-android-qa）
-#   HERMES_QA_HOST  待ち受けアドレス（既定 `tailscale ip -4` の先頭）。127.0.0.1 だけでは
-#                   password-login が 403 になるため、この機の Tailscale アドレスなどを使う
+#   HERMES_QA_HOST  up のときの待ち受けアドレス（既定 `tailscale ip -4` の先頭）。
+#                   127.0.0.1 だけだとパスワードでのサインインが 403 になる
 #   HERMES_QA_PORT  ポート（既定 9130）
 #   ADB             adb コマンド（既定 adb。複数端末なら ADB="adb -P 5037 -s <serial>"）
 #
@@ -41,23 +41,34 @@ pick_host() {
   esac
 }
 
-# 本番と取り違えないよう、この QA home の pid file に書かれた pid だけを対象にする
+# hermes を、認証情報を含まない環境で、この QA の HOME と HERMES_HOME のもとで動かす
+run_hermes() {
+  env -i PATH="$PATH" LANG="${LANG:-C.UTF-8}" HOME="$QA_HOME" HERMES_HOME="$QA_HERMES_HOME" hermes "$@"
+}
+
+# pid file の pid が、この QA の gateway のものかを確かめる（同じ pid の別プロセスには触れない）
 qa_pid() {
   [ -f "$PID_FILE" ] || return 0
-  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$PID_FILE" 2>/dev/null || true
+  local pid
+  pid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$PID_FILE" 2>/dev/null || true)"
+  [ -n "$pid" ] || return 0
+  kill -0 "$pid" 2>/dev/null || return 0
+  if tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "HERMES_HOME=$QA_HERMES_HOME"; then
+    echo "$pid"
+  fi
 }
 
-run_hermes() {
-  HOME="$QA_HOME" HERMES_HOME="$QA_HERMES_HOME" hermes "$@"
-}
-
+# 止まるまで待つ。止まらなければ失敗にし、状態は消さない
 stop_gateway() {
   local pid
   pid="$(qa_pid)"
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-    kill "$pid"
-    for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-  fi
+  [ -n "$pid" ] || return 0
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 20); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.5
+  done
+  die "gateway (pid $pid) が止まりません。状態は消していません（手で確認してください）"
 }
 
 # start_gateway ADDR: 待ち受けアドレスを指定して起動する
@@ -75,9 +86,10 @@ start_gateway() {
   die "${addr}:${PORT} で待ち受けしませんでした（ログ: $DIR/start.log）"
 }
 
+# サインインを確かめる。200 以外は失敗にする。パスワードも応答本文も表示しない
 check_login() {
-  # 結果のステータスだけを出す（パスワードも応答本文も出さない）
-  python3 - "$HOST" "$PORT" "$PW_FILE" "$QA_USER" <<'PY'
+  local code
+  code="$(python3 - "$HOST" "$PORT" "$PW_FILE" "$QA_USER" <<'PY'
 import json, sys, urllib.request, urllib.error
 host, port, pw_file, user = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 pw = open(pw_file).read().strip()
@@ -86,10 +98,15 @@ req = urllib.request.Request(
     data=json.dumps({"provider": "basic", "username": user, "password": pw}).encode(),
     headers={"content-type": "application/json"})
 try:
-    print("password-login:", urllib.request.urlopen(req, timeout=10).status)
+    print(urllib.request.urlopen(req, timeout=10).status)
 except urllib.error.HTTPError as e:
-    print("password-login:", e.code)
+    print(e.code)
+except Exception:
+    print(0)
 PY
+)"
+  [ "$code" = "200" ] || die "サインインを確かめられませんでした（HTTP $code）"
+  echo "password-login: 200"
 }
 
 cmd_up() {
@@ -101,13 +118,17 @@ cmd_up() {
     # 認証なしでは非 loopback に待ち受けできないので、初回だけ 127.0.0.1 で設定を作ってパスワードを入れる
     (umask 077; python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(20)), end="")' >"$PW_FILE")
     start_gateway 127.0.0.1
-    run_hermes webapp password --username "$QA_USER" --password-stdin <"$PW_FILE" >/dev/null 2>&1 \
-      || { stop_gateway; die "パスワードを設定できませんでした"; }
+    if ! run_hermes webapp password --username "$QA_USER" --password-stdin <"$PW_FILE" >/dev/null 2>&1; then
+      stop_gateway
+      rm -f "$PW_FILE"
+      die "パスワードを設定できませんでした"
+    fi
     stop_gateway
   fi
   start_gateway "$HOST"
   check_login
-  $ADB reverse "tcp:$PORT" "tcp:$PORT" >/dev/null && echo "adb reverse: tcp:$PORT -> tcp:$PORT"
+  $ADB reverse "tcp:$PORT" "tcp:$PORT" >/dev/null || die "adb reverse に失敗しました（端末の接続を確認）"
+  echo "adb reverse: tcp:$PORT -> tcp:$PORT"
   cat <<EOF
 端末の Hermes Lite（QA 版）で:
   サーバー URL : http://127.0.0.1:$PORT
@@ -117,10 +138,9 @@ EOF
 }
 
 cmd_status() {
-  pick_host
   local pid
   pid="$(qa_pid)"
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "gateway: running (pid $pid)"; else echo "gateway: not running"; fi
+  if [ -n "$pid" ]; then echo "gateway: running (pid $pid)"; else echo "gateway: not running"; fi
   ss -ltn 2>/dev/null | grep -E ":${PORT} " || echo "listen: none on :$PORT"
   $ADB reverse --list 2>/dev/null | grep -E "tcp:$PORT" || echo "adb reverse: none"
 }
