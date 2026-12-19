@@ -235,8 +235,12 @@ pub fn picked_images() -> BoxStream<'static, Picked> {
     }
 }
 
+/// Pictures read from one dialog. More than this are left unread.
+const MAX_PICK: usize = 4;
+
 /// Opens the system's file dialog and sends each chosen picture. A dialog that cannot be opened,
-/// or a file that cannot be read, is reported as [`Picked::Failed`]. Cancelling sends nothing.
+/// or a file that cannot be read, is reported as [`Picked::Failed`]. Cancelling sends [`Picked::Expect`]
+/// with a count of zero. Files are read one at a time, and only [`MAX_PICK`] of them.
 pub fn pick_images(id: u64) {
     std::thread::spawn(move || {
         let paths = match dialog_paths() {
@@ -246,6 +250,8 @@ pub fn pick_images(id: u64) {
                 return;
             }
         };
+        let paths: Vec<_> = paths.into_iter().take(MAX_PICK).collect();
+        let _ = picked_channel().0.unbounded_send(Picked::Expect { id, count: paths.len() as u32 });
         for path in paths {
             let Some(bytes) = read_capped(&path) else {
                 let _ = picked_channel().0.unbounded_send(Picked::Failed { id });

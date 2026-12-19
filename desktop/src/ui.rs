@@ -143,6 +143,8 @@ pub struct Options {
 /// A picture the platform's picker returned. The bytes are not logged.
 #[derive(Clone)]
 pub enum Picked {
+    /// How many [`Picked::File`] or [`Picked::Failed`] results will follow. Zero is a cancel.
+    Expect { id: u64, count: u32 },
     File { id: u64, name: String, bytes: Vec<u8> },
     Failed { id: u64 },
 }
@@ -150,6 +152,7 @@ pub enum Picked {
 impl std::fmt::Debug for Picked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Picked::Expect { id, count } => f.debug_struct("Expect").field("id", id).field("count", count).finish(),
             Picked::Failed { id } => f.debug_struct("Failed").field("id", id).finish(),
             Picked::File { id, name, bytes } => f.debug_struct("File").field("id", id).field("name", name).field("len", &bytes.len()).finish(),
         }

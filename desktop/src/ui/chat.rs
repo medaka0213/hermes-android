@@ -95,6 +95,8 @@ pub(super) struct Chat {
     pub(super) pick_scope: Option<super::images::ImageScope>,
     /// The picker launch whose results are still wanted. An older dialog carries another id.
     pub(super) pick_id: Option<u64>,
+    /// Files still expected from the open picker launch.
+    pub(super) pending_picks: u32,
     pub(super) picker: super::controls::Picker,
     pub(super) control_busy: Option<super::controls::Busy>,
     /// Folders from the list that is open, so a tap can name one.
@@ -214,7 +216,7 @@ impl Chat {
     }
 
     pub(super) fn image_busy(&self) -> bool {
-        self.encoding.is_some() || self.attaching.is_some()
+        self.pending_picks > 0 || self.encoding.is_some() || self.attaching.is_some()
     }
 
     pub(super) fn is_steering(&self, session: &str) -> bool {
@@ -260,6 +262,7 @@ impl Chat {
         self.encoding = None;
         self.pick_scope = None;
         self.pick_id = None;
+        self.pending_picks = 0;
         self.todos_open = false;
     }
 }
@@ -604,7 +607,10 @@ impl App {
             }
         } else if self.run_typed_command() {
         } else if self.chat.live.as_ref().is_some_and(|l| l.running) {
-            // A picture cannot steer the running turn: it waits for the next one.
+            // A picture still being read or attached cannot steer the running turn.
+            if self.chat.image_busy() {
+                return;
+            }
             if self.chat.has_attachments() { self.submit(true) } else { self.steer() }
         } else {
             self.submit(false);
@@ -646,7 +652,7 @@ impl App {
 
     fn steer(&mut self) {
         let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !l.waiting()) else { return };
-        if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
+        if self.chat.image_busy() || self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
             return;
         }
         let Some(text) = self.chat.text() else { return };
@@ -879,6 +885,22 @@ impl App {
         self.chat.responding = None;
         self.chat.attaching = None;
         self.chat.encoding = None;
+        let dropped_images = self.chat.has_attachments() || !self.chat.attach_queue.is_empty() || self.chat.pending_picks > 0;
+        self.chat.attachments.clear();
+        self.chat.attach_queue.clear();
+        self.chat.pending_picks = 0;
+        self.chat.pick_id = None;
+        self.chat.pick_scope = None;
+        if dropped_images {
+            let message = "接続が切れたため、添付画像は外れました。もう一度選んでください";
+            match self.chat.notice.as_mut() {
+                Some(notice) => {
+                    notice.push(' ');
+                    notice.push_str(message);
+                }
+                None => self.chat.notice = Some(message.into()),
+            }
+        }
         self.chat.control_busy = None;
         self.chat.picker = super::controls::Picker::Closed;
         if self.chat.creating.take() == Some(self.open_seq) {
@@ -2395,5 +2417,51 @@ mod tests {
         let _ = t.app.update(Msg::Message(MessageOp::Regenerate, 4));
         assert_eq!(t.app.chat.notice.as_deref(), Some("画像だけの発言は再生成できません"));
         assert!(t.drain().iter().all(|call| call.1 != "prompt.submit"));
+    }
+
+    #[test]
+    fn a_second_picture_still_on_its_way_blocks_sending() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.app.chat.pick_id = Some(3);
+        t.app.chat.pick_scope = Some(images::ImageScope { session: "s".into(), profile: t.app.profiles.chosen.clone(), account: t.app.context.clone() });
+        let _ = t.app.update(Msg::Picked(Picked::Expect { id: 3, count: 2 }));
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 3, name: "a.png".into(), bytes: vec![1, 2, 3] }));
+        t.app.chat.encoding = None;
+        t.app.chat.attaching = None;
+        assert!(t.app.chat.image_busy());
+        t.type_text("hello");
+        let _ = t.app.update(Msg::Submit);
+        assert!(t.drain().iter().all(|call| call.1 != "prompt.submit"));
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 3, name: "b.png".into(), bytes: vec![4, 5, 6] }));
+        assert_eq!(t.app.chat.pending_picks, 0);
+    }
+
+    #[test]
+    fn enter_does_not_steer_while_a_picture_is_encoding() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.type_text("方針");
+        t.app.chat.encoding = Some(1);
+        let _ = t.app.update(Msg::Submit);
+        assert!(t.drain().iter().all(|call| call.1 != "session.steer"));
+        t.app.chat.encoding = None;
+        t.app.chat.attachments.push(images::Attachment { path: "/tmp/a.png".into(), name: "a.png".into(), thumb: picture().thumb });
+        let _ = t.app.update(Msg::Submit);
+        let calls = t.drain();
+        let submit = calls.iter().find(|call| call.1 == "prompt.submit").expect("queued with the picture");
+        assert_eq!(submit.2["queued"], true);
+    }
+
+    #[test]
+    fn a_dropped_connection_clears_staged_pictures() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.chat.attachments.push(images::Attachment { path: "/tmp/a.png".into(), name: "a.png".into(), thumb: picture().thumb });
+        t.app.chat_disconnected();
+        assert!(t.app.chat.attachments.is_empty());
+        assert_eq!(t.app.chat.notice.as_deref(), Some("接続が切れたため、添付画像は外れました。もう一度選んでください"));
     }
 }

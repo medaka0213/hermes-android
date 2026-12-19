@@ -194,14 +194,30 @@ impl App {
 
     pub(super) fn on_picked(&mut self, picked: Picked) -> Task<Msg> {
         let id = match &picked {
-            Picked::File { id, .. } | Picked::Failed { id } => *id,
+            Picked::Expect { id, .. } | Picked::File { id, .. } | Picked::Failed { id } => *id,
         };
+        if self.chat.pick_id != Some(id) {
+            return Task::none();
+        }
+        if matches!(picked, Picked::Expect { .. }) {
+            let Picked::Expect { count, .. } = picked else { return Task::none() };
+            self.chat.pending_picks = count;
+            if count == 0 {
+                self.chat.pick_id = None;
+                self.chat.pick_scope = None;
+            }
+            return Task::none();
+        }
         let wanted = self.chat.pick_scope.clone();
-        let same = self.chat.pick_id == Some(id) && wanted.is_some() && self.image_scope() == wanted;
+        let same = wanted.is_some() && self.image_scope() == wanted;
+        if self.chat.pending_picks > 0 {
+            self.chat.pending_picks -= 1;
+        }
         if !same {
             return Task::none();
         }
         match picked {
+            Picked::Expect { .. } => return Task::none(),
             Picked::Failed { .. } => self.chat.notice = Some("画像を添付できませんでした".into()),
             Picked::File { name, bytes, .. } => {
                 let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else { return Task::none() };

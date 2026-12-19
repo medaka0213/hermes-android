@@ -190,6 +190,18 @@ fn taken_picked() -> BoxStream<'static, hermes_desktop::ui::Picked> {
     }
 }
 
+/// `HermesActivity.onImagePickExpected`: how many pictures of this launch will follow. Zero is a cancel.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onImagePickExpected<'caller>(
+    _env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    id: jni::sys::jlong,
+    count: jni::sys::jint,
+) {
+    let count = u32::try_from(count).unwrap_or(0);
+    let _ = picked_channel().0.unbounded_send(hermes_desktop::ui::Picked::Expect { id: id as u64, count });
+}
+
 /// `HermesActivity.onImagePicked`: a document the picker returned, or a read that failed.
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onImagePicked<'caller>(

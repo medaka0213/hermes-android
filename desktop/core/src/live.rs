@@ -524,6 +524,11 @@ impl Live {
     fn read_info(&mut self, info: &Value) {
         let cwd = text(info, "cwd");
         if !cwd.is_empty() {
+            // A different directory does not keep the previous branch or project name.
+            if !self.cwd.is_empty() && cwd != self.cwd {
+                self.branch.clear();
+                self.project.clear();
+            }
             self.cwd = cwd.to_string();
         }
         let branch = text(info, "branch");
@@ -815,5 +820,17 @@ mod tests {
         again.keep_turn(earlier);
         assert_eq!(again.effort, "high");
         assert!(again.effort_known);
+    }
+
+    #[test]
+    fn a_new_directory_drops_the_old_branch() {
+        let mut live = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e",
+            "info": {"cwd": "/work/alpha", "branch": "main", "project": {"name": "Alpha"}}})).unwrap();
+        live.apply(&event(1, "session.info", json!({"cwd": "/work/beta"})));
+        assert_eq!(live.cwd, "/work/beta");
+        assert!(live.branch.is_empty() && live.project.is_empty());
+        live.apply(&event(2, "session.info", json!({"branch": "side"})));
+        assert_eq!((live.cwd.as_str(), live.branch.as_str()), ("/work/beta", "side"));
+        assert!(live.project.is_empty(), "a partial update of the same directory keeps what it omits");
     }
 }
