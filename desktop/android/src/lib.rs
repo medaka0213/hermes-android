@@ -100,6 +100,8 @@ fn options(files: Option<&Path>) -> Options {
     opts.paste = Some(paste);
     opts.select = Some(select);
     opts.show_image = Some(show_image);
+    opts.pick_images = Some(pick_image);
+    opts.picked = Some(picked_images);
     opts.reader = Some(describe);
     opts.reading = Some(reading_changes);
     opts.open = Some(open_link);
@@ -165,6 +167,73 @@ extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onReadin
     on: jni::sys::jboolean,
 ) {
     let _ = reading().0.unbounded_send(on);
+}
+
+fn picked_images() -> BoxStream<'static, hermes_desktop::ui::Picked> {
+    taken_picked()
+}
+
+type PickedCh = (mpsc::UnboundedSender<hermes_desktop::ui::Picked>, Mutex<Option<mpsc::UnboundedReceiver<hermes_desktop::ui::Picked>>>);
+
+fn picked_channel() -> &'static PickedCh {
+    static PICKED: OnceLock<PickedCh> = OnceLock::new();
+    PICKED.get_or_init(|| {
+        let (tx, rx) = mpsc::unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+fn taken_picked() -> BoxStream<'static, hermes_desktop::ui::Picked> {
+    match picked_channel().1.lock().ok().and_then(|mut taken| taken.take()) {
+        Some(receiver) => Box::pin(receiver),
+        None => Box::pin(iced::futures::stream::pending()),
+    }
+}
+
+/// `HermesActivity.onImagePickExpected`: how many pictures of this launch will follow. Zero is a cancel.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onImagePickExpected<'caller>(
+    _env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    id: jni::sys::jlong,
+    count: jni::sys::jint,
+) {
+    let count = u32::try_from(count).unwrap_or(0);
+    let _ = picked_channel().0.unbounded_send(hermes_desktop::ui::Picked::Expect { id: id as u64, count });
+}
+
+/// `HermesActivity.onImagePicked`: a document the picker returned, or a read that failed.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onImagePicked<'caller>(
+    mut env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    id: jni::sys::jlong,
+    name: JString<'caller>,
+    data: JByteArray<'caller>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let name = name.try_to_string(env).unwrap_or_else(|_| "photo.jpg".into());
+        let id = id as u64;
+        // `as_ref` is implemented for both the array and `JObject`; the null check wants the object.
+        let picked = if AsRef::<JObject>::as_ref(&data).as_raw().is_null() {
+            hermes_desktop::ui::Picked::Failed { id }
+        } else {
+            match env.convert_byte_array(&data) {
+                Ok(bytes) if !bytes.is_empty() => hermes_desktop::ui::Picked::File { id, name, bytes },
+                _ => hermes_desktop::ui::Picked::Failed { id },
+            }
+        };
+        let _ = picked_channel().0.unbounded_send(picked);
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
+}
+
+fn pick_image(id: u64) {
+    with_activity(|env, activity| {
+        env.call_method(activity, jni::jni_str!("pickImage"), jni::jni_sig!("(J)V"), &[jni::JValue::Long(id as jni::sys::jlong)])?;
+        Ok(())
+    });
 }
 
 /// Shows an image full screen, to zoom into (`HermesActivity.showImage`).

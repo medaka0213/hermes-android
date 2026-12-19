@@ -38,6 +38,8 @@ use crate::metrics::{Open, Record, Recorder};
 mod chat;
 mod clipboard;
 mod command;
+mod controls;
+mod images;
 mod list;
 mod marks;
 mod message;
@@ -131,6 +133,30 @@ pub struct Options {
     pub night: Option<fn() -> bool>,
     /// Has the system's bars drawn for a dark or a light background (Android).
     pub bars: Option<fn(bool)>,
+    /// Opens the platform's picture picker for this launch. What was chosen arrives on
+    /// [`Options::picked`], carrying the same id. Cancelling sends nothing.
+    pub pick_images: Option<fn(u64)>,
+    /// Pictures the picker produced, once.
+    pub picked: Option<fn() -> BoxStream<'static, Picked>>,
+}
+
+/// A picture the platform's picker returned. The bytes are not logged.
+#[derive(Clone)]
+pub enum Picked {
+    /// How many [`Picked::File`] or [`Picked::Failed`] results will follow. Zero is a cancel.
+    Expect { id: u64, count: u32 },
+    File { id: u64, name: String, bytes: Vec<u8> },
+    Failed { id: u64 },
+}
+
+impl std::fmt::Debug for Picked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Picked::Expect { id, count } => f.debug_struct("Expect").field("id", id).field("count", count).finish(),
+            Picked::Failed { id } => f.debug_struct("Failed").field("id", id).finish(),
+            Picked::File { id, name, bytes } => f.debug_struct("File").field("id", id).field("name", name).field("len", &bytes.len()).finish(),
+        }
+    }
 }
 
 /// The edges of the window something else covers, in logical pixels.
@@ -278,6 +304,22 @@ enum Call {
     Check { session: String, count: u64, again: bool },
     /// The projects a conversation can be moved to.
     Projects { session: String },
+    /// `model.options` for the open conversation.
+    ModelOptions { session: String },
+    /// `config.set` of the model. `confirmed` sends `confirm_expensive_model`.
+    SetModel { session: String, model: String },
+    /// `config.set` of the reasoning effort.
+    SetEffort { session: String, level: String },
+    /// `projects.list`, to choose a working directory.
+    ListFolders { session: String },
+    /// `session.cwd.set`.
+    SetCwd { session: String, path: String, name: String },
+    /// `image.attach_bytes`. `thumb` is shown once the Gateway keeps the picture.
+    /// `id` is the operation; a later one is not cleared by this reply. `profile` and `account`
+    /// are where it was sent, so a success after a switch can still be detached there.
+    AttachImage { id: u64, session: String, name: String, thumb: hermes_core::images::Raster, profile: Option<String>, account: Option<String> },
+    /// `image.detach`.
+    DetachImage { session: String, path: String },
     /// A change to a conversation; `again` once it has been sent with the current fences.
     Mutate { session: String, change: list::Mutation, again: bool, profile: Option<String> },
     /// Nothing to do with the reply.
@@ -393,10 +435,15 @@ pub struct App {
     marks: marks::Marks,
     /// A screen reader is on: the screen is read for it after what changes it.
     reading: bool,
-    /// Images being read from the Gateway, by path.
+    /// Images being read from the Gateway, by path, to open full screen.
     fetching: std::collections::HashSet<String>,
+    /// Small previews of those pictures, kept while this account is open.
+    previews: images::Previews,
     /// Counts what images are asked for: the conversations of one account and profile.
     image_epoch: u64,
+    /// Counts image encodes, attaches and picker launches for the life of the window, so a
+    /// recreated conversation cannot reuse an id an older result still carries.
+    image_seq: u64,
     /// A reading is on its way.
     reading_due: bool,
     /// What the reader was last told.
@@ -509,6 +556,12 @@ pub enum Msg {
     SendPicked,
     BenchNext,
     BenchTimeout(u64),
+    /// A picture from the platform's picker.
+    Picked(Picked),
+    /// Attaching a picture, or a preview of one a reply names.
+    ImageOp(images::ImageMsg),
+    /// The model, the effort, the working directory, or the todo list.
+    Control(controls::ControlMsg),
 }
 
 fn scroller_id() -> iced::widget::Id {
@@ -616,7 +669,9 @@ impl App {
             marks: marks::Marks::load(opts.settings.as_ref().map(|p| p.with_file_name("seen.json"))),
             reading: false,
             fetching: Default::default(),
+            previews: images::Previews::default(),
             image_epoch: 0,
+            image_seq: 0,
             reading_due: false,
             read: Vec::new(),
             reads: 0,
@@ -769,6 +824,7 @@ impl App {
     fn forget_conversations(&mut self) {
         self.image_epoch += 1;
         self.fetching.clear();
+        self.clear_previews();
         self.chat = chat::Chat::default();
         self.commands = command::Commands::default();
         self.clip = clipboard::Clip::default();
@@ -848,6 +904,9 @@ impl App {
         }
         if let Some(shares) = self.opts.shares {
             subs.push(Subscription::run(shares).map(Msg::Shared));
+        }
+        if let Some(picked) = self.opts.picked {
+            subs.push(Subscription::run(picked).map(Msg::Picked));
         }
         if self.opts.night.is_none() {
             subs.push(iced::system::theme_changes().map(Msg::SystemTheme));
@@ -1035,11 +1094,18 @@ impl App {
         operation::scroll_by(id, scrollable::AbsoluteOffset { x: 0.0, y: delta })
     }
 
-    fn call(&mut self, method: &'static str, mut params: serde_json::Value, decode: Decode, purpose: Call) -> bool {
+    fn call(&mut self, method: &'static str, params: serde_json::Value, decode: Decode, purpose: Call) -> bool {
+        self.send_call(method, params, decode, purpose, self.profiles.chosen.clone())
+    }
+
+    /// Like [`Self::call`], but `profile` is the one the call is about. `None` is the server's
+    /// default, and is not replaced with whichever profile is on screen now.
+    fn send_call(&mut self, method: &'static str, mut params: serde_json::Value, decode: Decode, purpose: Call, profile: Option<String>) -> bool {
         let Some(handle) = &self.gateway else { return false };
-        // Every call is about the chosen profile's conversations.
-        if let Some(profile) = self.profiles.chosen.as_ref().filter(|_| method != "profiles.list") {
-            params["profile"] = json!(profile);
+        if method != "profiles.list" {
+            if let Some(profile) = profile {
+                params["profile"] = json!(profile);
+            }
         }
         match handle.call(method, params, decode) {
             Some(id) => {
@@ -1245,13 +1311,14 @@ impl App {
         self.note_viewed();
         self.report_viewing();
         self.report_bars();
+        let previews = self.preload_previews();
         if !self.reading || self.reading_due || reads {
-            return task;
+            return Task::batch([task, previews]);
         }
         self.reading_due = true;
         // Read a moment later, once the screen shows the change, and once for what comes together.
         let later = Task::perform(async { tokio::time::sleep(READ_AFTER).await }, |()| Msg::Describe);
-        Task::batch([task, later])
+        Task::batch([task, previews, later])
     }
 
     fn apply(&mut self, msg: Msg) -> Task<Msg> {
@@ -1356,6 +1423,9 @@ impl App {
             }
             Msg::Clip(msg) => self.clip_update(msg),
             Msg::OpenImage(path) => return self.open_image(path),
+            Msg::Picked(picked) => return self.on_picked(picked),
+            Msg::ImageOp(msg) => return self.on_image(msg),
+            Msg::Control(msg) => return self.on_control(msg),
             // One asked for by an account or profile since left is for nobody.
             Msg::Image { epoch, .. } if epoch != self.image_epoch => {}
             Msg::Image { path, result, .. } => {
@@ -1632,6 +1702,16 @@ impl App {
             (Call::Leaving { profile }, reply) => self.on_left(profile, reply),
             (Call::Check { session, count, again }, reply) => self.on_checked(session, count, again, reply),
             (Call::Projects { session }, reply) => self.on_projects(&session, reply),
+            (Call::ModelOptions { session }, reply) => self.on_model_options(&session, reply),
+            (Call::SetModel { session, model }, reply) => self.on_model_set(&session, model, reply),
+            (Call::SetEffort { session, level }, reply) => self.on_effort_set(&session, &level, reply),
+            (Call::ListFolders { session }, reply) => self.on_folders(&session, reply),
+            (Call::SetCwd { session, path, name }, reply) => self.on_cwd_set(&session, path, name, reply),
+            (Call::AttachImage { id, session, name, thumb, profile, account }, reply) => {
+                let done = images::ImageAttach { id, session, name, thumb, profile, account };
+                return self.on_image_attached(done, reply);
+            }
+            (Call::DetachImage { session, path }, reply) => self.on_image_detached(&session, &path, reply),
             (Call::Mutate { session, change, again, profile }, reply) => return self.on_mutated(session, change, again, profile, reply),
             (Call::Command(asked), reply) => return self.on_command(asked, reply),
             (Call::Attach { session, visit }, reply) => return self.on_attached(session, visit, reply),
@@ -1676,7 +1756,8 @@ impl App {
                 }
                 self.applied_read = read;
                 let Page { entries, trailing, next_cursor, markdown, .. } = *page;
-                let entries = with_trailing(entries, trailing, carry);
+                let mut entries = with_trailing(entries, trailing, carry);
+                self.chat.restore_into(&mut entries);
                 self.chat.forget_stored_work(&entries);
                 // A reader scrolled up stays on the row being read while what is below changes.
                 let held = (fetch == Fetch::Refresh && self.window.from_bottom > HOLD).then(|| self.below_height());
@@ -1915,6 +1996,7 @@ impl App {
         entries.append(&mut thread.entries);
         thread.entries = entries;
         thread.cursor = page.next_cursor;
+        self.chat.restore_into(&mut thread.entries);
         self.prepare_markdown();
         if readable {
             self.fill_screen();
@@ -2171,7 +2253,7 @@ impl App {
             title.into()
         };
         let header = container(header).padding(if self.narrow() { [2, 4] } else { [10, 16] }).width(Fill);
-        column![header, self.thread_body(thread), self.prompt_view(), self.composer_view()].width(Fill).into()
+        column![header, self.thread_body(thread), self.todo_card(), self.prompt_view(), self.composer_view()].width(Fill).into()
     }
 
     fn thread_body<'a>(&'a self, thread: &'a Thread) -> Element<'a, Msg> {
@@ -2251,7 +2333,7 @@ impl App {
                     parts = parts.push(content);
                 }
                 for path in transcript::media(&entry.text) {
-                    parts = parts.push(self.image_button(path));
+                    parts = parts.push(self.preview_view(path));
                 }
                 parts.into()
             }

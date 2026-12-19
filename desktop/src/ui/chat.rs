@@ -5,6 +5,7 @@
 //! A prompt is never sent twice: one whose receipt did not arrive stays in the composer with a
 //! notice, for the reader to check the conversation first.
 
+use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,7 @@ use iced::widget::text_editor::{self, Binding};
 use iced::widget::{Column, column, container, markdown, row, sensor, text};
 
 use hermes_core::live::{GatewayEvent, Live, Prompt, PromptKind};
+use hermes_core::transcript::{self, Subagent};
 
 use super::clipboard::ClipMsg;
 use crate::access;
@@ -81,6 +83,29 @@ pub(super) struct Chat {
     /// Rows shown before the server's own arrive, and ids made so far.
     local_rows: i64,
     ids: u64,
+    /// Pictures attached to the next message, oldest first.
+    pub(super) attachments: Vec<super::images::Attachment>,
+    /// Pictures chosen and not encoded yet: session, file name, bytes.
+    pub(super) attach_queue: VecDeque<(String, String, Vec<u8>)>,
+    /// The encode whose result is still wanted.
+    pub(super) encoding: Option<u64>,
+    /// The `image.attach_bytes` whose result is still wanted.
+    pub(super) attaching: Option<u64>,
+    /// The conversation, profile and account that opened the image picker.
+    pub(super) pick_scope: Option<super::images::ImageScope>,
+    /// The picker launch whose results are still wanted. An older dialog carries another id.
+    pub(super) pick_id: Option<u64>,
+    /// Files still expected from the open picker launch.
+    pub(super) pending_picks: u32,
+    pub(super) picker: super::controls::Picker,
+    pub(super) control_busy: Option<super::controls::Busy>,
+    /// Folders from the list that is open, so a tap can name one.
+    pub(super) pending_folders: Vec<hermes_core::controls::Folder>,
+    /// The todo card is open.
+    pub(super) todos_open: bool,
+    /// Subagents seen live, filed under the call that spawned them.
+    delegated: HashMap<String, Vec<Subagent>>,
+    delegated_order: VecDeque<String>,
 }
 
 impl Chat {
@@ -184,6 +209,62 @@ impl Chat {
     fn text(&self) -> Option<String> {
         Some(self.composer.text()).filter(|t| !t.trim().is_empty())
     }
+
+    /// Whether the composer has a picture waiting to be sent.
+    pub(super) fn has_attachments(&self) -> bool {
+        !self.attachments.is_empty()
+    }
+
+    pub(super) fn image_busy(&self) -> bool {
+        self.pending_picks > 0 || self.encoding.is_some() || self.attaching.is_some()
+    }
+
+    pub(super) fn is_steering(&self, session: &str) -> bool {
+        self.steering.contains(session)
+    }
+
+    pub(super) fn remember_subagents(&mut self, filed: Vec<(String, Subagent)>) {
+        const CAP: usize = 64;
+        for (call, agent) in filed {
+            if !self.delegated_order.iter().any(|id| id == &call) {
+                self.delegated_order.push_back(call.clone());
+            }
+            let list = self.delegated.entry(call).or_default();
+            if !list.contains(&agent) {
+                list.push(agent);
+            }
+        }
+        while self.delegated_order.len() > CAP {
+            if let Some(old) = self.delegated_order.pop_front() {
+                self.delegated.remove(&old);
+            }
+        }
+    }
+
+    pub(super) fn restore_into(&self, entries: &mut [hermes_core::transcript::Entry]) {
+        if self.delegated.is_empty() {
+            return;
+        }
+        for entry in entries {
+            if let Some(work) = &mut entry.work {
+                transcript::restore_subagents(work, &self.delegated);
+            }
+        }
+    }
+
+    pub(super) fn close_controls(&mut self) {
+        self.picker = super::controls::Picker::Closed;
+        self.control_busy = None;
+        self.pending_folders.clear();
+        self.attachments.clear();
+        self.attach_queue.clear();
+        self.attaching = None;
+        self.encoding = None;
+        self.pick_scope = None;
+        self.pick_id = None;
+        self.pending_picks = 0;
+        self.todos_open = false;
+    }
 }
 
 /// The newest row the server has, of those shown.
@@ -233,6 +314,8 @@ impl App {
             };
         }
         self.chat.picked.clear();
+        self.detach_staged_images();
+        self.chat.close_controls();
         if let Some(live) = self.chat.live.take() {
             // One from a lost connection says nothing any more: it is attached anew on return.
             if live.running && self.gateway.is_some() && self.chat.followed_on == self.generation {
@@ -442,11 +525,17 @@ impl App {
 
     /// An event for a conversation left while it ran.
     fn on_parked(&mut self, event: &GatewayEvent) {
-        let Some(live) = self.chat.parked.get_mut(&event.session_id) else { return };
-        let change = live.apply(event);
+        let outcome = {
+            let Some(live) = self.chat.parked.get_mut(&event.session_id) else { return };
+            let change = live.apply(event);
+            let done = change == Change::Resync || (change != Change::Ignored && !live.running);
+            let filed = if done { transcript::file_subagents(&live.work) } else { Vec::new() };
+            (done, filed, event.session_id.clone())
+        };
+        self.chat.remember_subagents(outcome.1);
         // Its turn over (or events missed), nothing is left to follow: it is attached anew on return.
-        if change == Change::Resync || (change != Change::Ignored && !live.running) {
-            if let Some(live) = self.chat.parked.remove(&event.session_id) {
+        if outcome.0 {
+            if let Some(live) = self.chat.parked.remove(&outcome.2) {
                 self.detach(&live);
                 self.read_list();
             }
@@ -458,8 +547,16 @@ impl App {
             self.on_parked(event);
             return Task::none();
         }
+        let Some((change, filed)) = self.chat.live.as_mut().map(|live| {
+            let change = live.apply(event);
+            let filed = if matches!(change, Change::Finished) { transcript::file_subagents(&live.work) } else { Vec::new() };
+            (change, filed)
+        }) else {
+            return Task::none();
+        };
+        self.chat.remember_subagents(filed);
         let Some(live) = &mut self.chat.live else { return Task::none() };
-        match live.apply(event) {
+        match change {
             Change::Ignored => {}
             Change::Updated => {
                 if let (Some(thread), Some(title)) = (&mut self.thread, &live.title) {
@@ -510,7 +607,11 @@ impl App {
             }
         } else if self.run_typed_command() {
         } else if self.chat.live.as_ref().is_some_and(|l| l.running) {
-            self.steer();
+            // A picture still being read or attached cannot steer the running turn.
+            if self.chat.image_busy() {
+                return;
+            }
+            if self.chat.has_attachments() { self.submit(true) } else { self.steer() }
         } else {
             self.submit(false);
         }
@@ -518,15 +619,20 @@ impl App {
 
     /// Sends the composer's text as a turn: now, or (`queued`) after the running one.
     pub(super) fn submit(&mut self, queued: bool) {
-        if let Some(text) = self.chat.text() {
-            self.send_text(text, queued, true);
+        let text = self.chat.text().unwrap_or_default();
+        if text.trim().is_empty() && !self.chat.has_attachments() {
+            return;
         }
+        self.send_text(text, queued, true);
     }
 
     /// `composed`: the text is the composer's, not a message sent again.
     pub(super) fn send_text(&mut self, text: String, queued: bool, composed: bool) {
         let Some(live) = self.chat.live.as_ref().filter(|l| !l.waiting() && (queued || !l.running)) else { return };
-        if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
+        if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) || self.chat.image_busy() {
+            return;
+        }
+        if text.trim().is_empty() && !self.chat.has_attachments() {
             return;
         }
         let session = live.session_id.clone();
@@ -546,7 +652,7 @@ impl App {
 
     fn steer(&mut self) {
         let Some(live) = self.chat.live.as_ref().filter(|l| l.running && !l.waiting()) else { return };
-        if self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
+        if self.chat.image_busy() || self.chat.sending.is_some() || self.chat.steering.contains(&live.session_id) {
             return;
         }
         let Some(text) = self.chat.text() else { return };
@@ -599,6 +705,9 @@ impl App {
                 // What is typed stays when the message was sent again, even if it says the same.
                 if composed {
                     self.clear_sent(&session, &text);
+                    if current {
+                        self.chat.attachments.clear();
+                    }
                 }
                 self.read_list();
                 if !current {
@@ -774,6 +883,27 @@ impl App {
             self.note(&session, STEER_UNCONFIRMED.into());
         }
         self.chat.responding = None;
+        let in_flight = self.chat.encoding.is_some() || self.chat.attaching.is_some();
+        self.chat.attaching = None;
+        self.chat.encoding = None;
+        let dropped_images = in_flight || self.chat.has_attachments() || !self.chat.attach_queue.is_empty() || self.chat.pending_picks > 0;
+        self.chat.attachments.clear();
+        self.chat.attach_queue.clear();
+        self.chat.pending_picks = 0;
+        self.chat.pick_id = None;
+        self.chat.pick_scope = None;
+        if dropped_images {
+            let message = "接続が切れたため、添付画像は外れました。もう一度選んでください";
+            match self.chat.notice.as_mut() {
+                Some(notice) => {
+                    notice.push(' ');
+                    notice.push_str(message);
+                }
+                None => self.chat.notice = Some(message.into()),
+            }
+        }
+        self.chat.control_busy = None;
+        self.chat.picker = super::controls::Picker::Closed;
         if self.chat.creating.take() == Some(self.open_seq) {
             self.open_error = Some("接続が切れたため、新しい会話を作れませんでした".into());
         }
@@ -848,6 +978,9 @@ impl App {
         }
         if !live.stream.is_empty() {
             parts = parts.push(self.markdown_view(self.chat.stream.items()));
+            for path in transcript::media(&live.stream) {
+                parts = parts.push(self.preview_view(path));
+            }
         }
         if live.running && !self.chat.stream_done {
             let doing = match (&live.tool, live.status.as_str()) {
@@ -1041,7 +1174,9 @@ impl App {
         let waiting = live.is_some_and(|l| l.waiting());
         let has_text = self.chat.text().is_some();
         let steering = self.selected.as_ref().is_some_and(|s| self.chat.steering.contains(s));
-        let idle = online && self.chat.sending.is_none() && !steering && !waiting;
+        let files = self.chat.has_attachments();
+        let busy_image = self.chat.image_busy();
+        let idle = online && self.chat.sending.is_none() && !steering && !waiting && !busy_image;
         let answering = self.chat.answering.is_some();
 
         let placeholder = match (live, running) {
@@ -1061,17 +1196,24 @@ impl App {
             // Sent for the question pressed for: one that ended while the finger was down sends nothing.
             let asked = self.chat.answering.clone().filter(|_| ready).map(Msg::Answer);
             self.command("回答", asked, true)
-        } else if running && !has_text {
+        } else if running && !has_text && !files {
             self.command(stop_label, stop.clone(), true)
+        } else if running && files {
+            self.command(if busy_image { "送信中…" } else { "予約" }, (idle && !self.chat.stopping).then_some(Msg::Queue), true)
         } else {
             let label = match (self.chat.sending.is_some() || steering, running) {
                 (true, _) => "送信中…",
                 (false, true) => "方針変更",
                 (false, false) => "送信",
             };
-            self.command(label, (idle && has_text).then_some(Msg::Submit), true)
+            self.command(label, (idle && (has_text || files)).then_some(Msg::Submit), true)
         };
-        let above: Vec<Element<'_, Msg>> = [self.clip_view(), self.command_view()].into_iter().flatten().collect();
+        // Controls, the picker and attached pictures sit in this first place, so the editor below
+        // stays the third child and keeps its focus.
+        let above: Vec<Element<'_, Msg>> = [self.control_bar(), self.picker_view(), self.attachment_bar()]
+            .into_iter()
+            .chain([self.clip_view(), self.command_view()].into_iter().flatten())
+            .collect();
         let commands: Element<'_, Msg> = Column::with_children(above).spacing(6).into();
         // Four places whatever they hold: the editor keeps its focus (and the keyboard) only
         // while it stays at the same place. An empty column, not a space of no height, which iced
@@ -1091,14 +1233,19 @@ impl App {
             (_, None) => Column::new().into(),
         };
         let line = row![self.editor(placeholder), primary].spacing(8).align_y(iced::Alignment::End);
+        let attach_label = if busy_image { "画像を添付中…" } else { "画像" };
+        let can_attach = idle && !answering && self.opts.pick_images.is_some();
+        let attach = self.command(attach_label, can_attach.then_some(Msg::ImageOp(super::images::ImageMsg::Pick)), false);
         let more: Element<'_, Msg> = if answering && running {
             container(self.command(stop_label, stop, false)).align_right(Fill).into()
-        } else if running && has_text {
+        } else if running && has_text && !files {
             let queue = self.command("予約", idle.then_some(Msg::Queue), false);
             let stop = self.command(stop_label, stop, false);
-            container(row![queue, stop].spacing(8)).align_right(Fill).into()
+            container(row![attach, queue, stop].spacing(8)).align_right(Fill).into()
+        } else if running && files {
+            container(row![attach, self.command(stop_label, stop, false)].spacing(8)).align_right(Fill).into()
         } else {
-            Column::new().into()
+            container(attach).align_left(Fill).into()
         };
         container(column![commands, note, line, more].spacing(4)).padding([6, 10]).width(Fill).into()
     }
@@ -2005,5 +2152,336 @@ mod tests {
         t.type_text("はじめまして");
         let _ = t.app.update(Msg::Submit);
         assert_eq!(t.call("prompt.submit").1["session_id"], "s");
+    }
+
+    fn picture() -> hermes_core::images::Encoded {
+        let png: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        hermes_core::images::encode_for_upload(png).expect("png")
+    }
+
+    #[test]
+    fn an_attached_picture_is_sent_with_the_message_and_can_be_removed() {
+        let mut t = Bench::new();
+        t.open();
+        let encoded = picture();
+        let thumb = encoded.thumb.clone();
+        t.app.chat.encoding = Some(1);
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded { id: 1, session: "s".into(), name: "写真.png".into(), result: Ok(encoded) }));
+        let (id, params) = t.call("image.attach_bytes");
+        assert_eq!(params["session_id"], "s");
+        assert_eq!(params["filename"], "写真.png");
+        assert!(params["content_base64"].as_str().unwrap().len() > 16);
+        t.answer(id, Reply::Value(json!({"attached": true, "path": "/tmp/写真.png", "name": "写真.png"})));
+        assert_eq!(t.app.chat.attachments.len(), 1);
+        assert_eq!(t.app.chat.attachments[0].path, "/tmp/写真.png");
+        assert_eq!(t.app.chat.attachments[0].thumb.width, thumb.width);
+        let _ = t.app.update(Msg::Submit);
+        let (id, params) = t.call("prompt.submit");
+        assert_eq!(params["text"], "");
+        t.answer(id, receipt("started"));
+        assert!(t.app.chat.attachments.is_empty(), "accepted, so the chips go");
+
+        let encoded = picture();
+        t.app.chat.encoding = Some(2);
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded { id: 2, session: "s".into(), name: "a.png".into(), result: Ok(encoded) }));
+        let (id, _) = t.call("image.attach_bytes");
+        t.answer(id, Reply::Value(json!({"attached": true, "path": "/tmp/a.png", "name": "a.png"})));
+        t.app.thread.as_mut().unwrap().entries.push(Entry { key: 1, role: Role::User, text: "もう一度".into(), work: None, at: 0.0 });
+        t.app.thread.as_mut().unwrap().entries.push(Entry { key: 2, role: Role::Assistant, text: "ok".into(), work: None, at: 0.0 });
+        let _ = t.app.update(Msg::Message(MessageOp::Regenerate, 2));
+        assert_eq!(t.app.chat.notice.as_deref(), Some("再生成する前に添付画像を外してください。"));
+        assert!(t.drain().iter().all(|call| call.1 != "prompt.submit"));
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Remove("/tmp/a.png".into())));
+        let (id, params) = t.call("image.detach");
+        assert_eq!(params["path"], "/tmp/a.png");
+        t.answer(id, Reply::Value(json!({"detached": true})));
+        assert!(t.app.chat.attachments.is_empty());
+    }
+
+    #[test]
+    fn model_effort_and_folder_follow_the_gateway() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.event(1, "session.info", json!({"model": "anthropic/claude-sonnet-4-6", "reasoning_effort": "medium", "cwd": "/work/alpha", "branch": "main"}));
+        assert_eq!(t.app.chat.live.as_ref().unwrap().model, "anthropic/claude-sonnet-4-6");
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::Models));
+        let (id, params) = t.call("model.options");
+        assert_eq!(params["session_id"], "s");
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::Models));
+        assert!(t.drain().iter().all(|call| call.1 != "model.options"), "one options call at a time");
+        t.answer(id, Reply::Value(json!({"model": "anthropic/claude-sonnet-4-6", "providers": [
+            {"name": "Anthropic", "authenticated": true, "models": ["claude-opus-4-6", "anthropic/claude-sonnet-4-6"]},
+            {"name": "Off", "authenticated": false, "models": ["hidden"]}
+        ]})));
+        let controls::Picker::Models(choices) = &t.app.chat.picker else { panic!("picker") };
+        assert!(choices.iter().any(|c| c.value == "claude-opus-4-6"));
+        assert!(choices.iter().all(|c| c.value != "hidden"));
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseModel("claude-opus-4-6".into())));
+        let (id, params) = t.call("config.set");
+        assert_eq!((params["key"].as_str(), params["value"].as_str()), (Some("model"), Some("claude-opus-4-6")));
+        assert!(params.get("confirm_expensive_model").is_none());
+        t.answer(id, Reply::Value(json!({"confirm_required": true, "confirm_message": "高いモデルです"})));
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ConfirmModel("claude-opus-4-6".into())));
+        let (id, params) = t.call("config.set");
+        assert_eq!(params["confirm_expensive_model"], true);
+        t.answer(id, Reply::Value(json!({"value": "claude-opus-4-6"})));
+        assert_eq!(t.app.chat.live.as_ref().unwrap().model, "claude-opus-4-6");
+
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseEffort("high".into())));
+        let (id, params) = t.call("config.set");
+        assert_eq!((params["key"].as_str(), params["value"].as_str(), params["scope"].as_str()), (Some("reasoning"), Some("high"), Some("session")));
+        t.answer(id, Reply::Value(json!({"value": "high"})));
+        assert_eq!(t.app.chat.live.as_ref().unwrap().effort, "high");
+
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::Folder));
+        let (id, _) = t.call("projects.list");
+        t.answer(id, Reply::Value(json!({"projects": [{"name": "beta", "primary_path": "/work/beta", "folders": [{"path": "/work/other"}]}]})));
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseFolder(1)));
+        let (id, params) = t.call("session.cwd.set");
+        assert_eq!(params["cwd"], "/work/other");
+        t.answer(id, Reply::Value(json!({"ok": true})));
+        let live = t.app.chat.live.as_ref().unwrap();
+        assert_eq!((live.cwd.as_str(), live.project.as_str(), live.branch.as_str()), ("/work/other", "beta", ""));
+    }
+
+    #[test]
+    fn subagents_and_todos_are_kept_for_the_turn() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.event(2, "tool.start", json!({"tool_id": "d", "name": "delegate_task"}));
+        t.event(3, "subagent.start", json!({"subagent_id": "s", "goal": "Run tests"}));
+        t.event(4, "subagent.tool", json!({"subagent_id": "s", "tool": "terminal"}));
+        t.event(5, "todo.updated", json!({"todos": [{"content": "Build APK", "status": "completed"}, {"content": "Write tests", "status": "in_progress"}]}));
+        let live = t.app.chat.live.as_ref().unwrap();
+        assert_eq!(live.work.subagents.len(), 1);
+        assert_eq!(live.work.subagents[0].detail, "terminal");
+        assert_eq!(transcript::todo_title(&live.todos, false), "TODO // 1/2 完了 ▾");
+        assert!(!t.app.chat.todos_open);
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ToggleTodos));
+        assert!(t.app.chat.todos_open);
+        t.event(6, "message.complete", json!({"status": "complete"}));
+        assert!(t.app.chat.delegated.contains_key("d"), "the subagent stays with its call");
+    }
+
+    #[test]
+    fn a_reply_picture_is_previewed_once_and_a_failure_can_be_retried() {
+        let mut t = Bench::new();
+        t.open();
+        let png = vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let path = "/home/a/x.png";
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Preview { path: path.into(), result: Ok(png), epoch: t.app.image_epoch }));
+        assert_eq!(t.app.preview_state(path), hermes_core::images::MediaState::Ready);
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Preview { path: "/home/a/y.png".into(), result: Err("no".into()), epoch: t.app.image_epoch }));
+        assert_eq!(t.app.preview_state("/home/a/y.png"), hermes_core::images::MediaState::Failed);
+        let token = std::env::temp_dir().join(format!("hermes-media-token-{}", std::process::id()));
+        std::fs::write(&token, "secret").unwrap();
+        t.app.opts.token_file = Some(token);
+        t.app.connection = Some(crate::link::Connection {
+            generation: 1,
+            endpoint: hermes_core::net::Endpoint::parse("http://127.0.0.1:9").unwrap(),
+            auth: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        });
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Retry("/home/a/y.png".into())));
+        assert_eq!(t.app.preview_state("/home/a/y.png"), hermes_core::images::MediaState::Loading);
+    }
+
+    #[test]
+    fn a_picture_picked_for_another_conversation_is_not_attached() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.app.chat.pick_id = Some(1);
+        t.app.chat.pick_scope = Some(images::ImageScope { session: "s".into(), profile: None, account: t.app.context.clone() });
+        t.app.selected = Some("other".into());
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 1, name: "a.png".into(), bytes: vec![1, 2, 3] }));
+        assert!(t.drain().is_empty());
+        assert!(t.app.chat.attach_queue.is_empty());
+    }
+
+    #[test]
+    fn a_picture_from_an_earlier_picker_is_not_attached() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.app.chat.pick_id = Some(2);
+        t.app.chat.pick_scope = Some(images::ImageScope { session: "s".into(), profile: t.app.profiles.chosen.clone(), account: t.app.context.clone() });
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 1, name: "old.png".into(), bytes: vec![1, 2, 3] }));
+        assert!(t.app.chat.encoding.is_none());
+        assert!(t.app.chat.attach_queue.is_empty());
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 2, name: "new.png".into(), bytes: vec![4, 5, 6] }));
+        assert!(t.app.chat.encoding.is_some(), "the launch still open is encoded");
+    }
+
+    #[test]
+    fn an_encode_from_before_sign_out_does_not_replace_the_new_one() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.image_seq = 4;
+        t.app.chat.encoding = Some(4);
+        t.app.forget_conversations();
+        assert_eq!(t.app.image_seq, 4);
+        assert!(t.app.chat.encoding.is_none());
+        t.app.image_seq += 1;
+        t.app.chat.encoding = Some(t.app.image_seq);
+        t.app.selected = Some("s".into());
+        let encoded = picture();
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded { id: 4, session: "s".into(), name: "old.png".into(), result: Ok(encoded) }));
+        assert_eq!(t.app.chat.encoding, Some(5));
+        assert!(t.drain().iter().all(|call| call.1 != "image.attach_bytes"));
+    }
+
+    #[test]
+    fn a_stale_encode_does_not_clear_the_picture_now_attaching() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.app.chat.encoding = Some(2);
+        let encoded = picture();
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Encoded { id: 1, session: "s".into(), name: "old.png".into(), result: Ok(encoded) }));
+        assert_eq!(t.app.chat.encoding, Some(2));
+        assert!(t.drain().iter().all(|call| call.1 != "image.attach_bytes"));
+    }
+
+    #[test]
+    fn leaving_detaches_a_staged_picture() {
+        let mut t = Bench::new();
+        t.open();
+        let encoded = picture();
+        t.app.chat.attachments.push(images::Attachment { path: "/tmp/a.png".into(), name: "a.png".into(), thumb: encoded.thumb });
+        let _ = t.app.select("t".into());
+        let calls = t.drain();
+        let detach = calls.iter().find(|call| call.1 == "image.detach").expect("detach");
+        assert_eq!(detach.2["session_id"], "s");
+        assert_eq!(detach.2["path"], "/tmp/a.png");
+        assert!(t.app.chat.attachments.is_empty());
+    }
+
+    #[test]
+    fn an_attach_that_finishes_after_a_profile_change_is_removed() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        let encoded = picture();
+        t.app.calls.insert(9, Call::AttachImage { id: 1, session: "s".into(), name: "a.png".into(), thumb: encoded.thumb, profile: Some("old".into()), account: t.app.context.clone() });
+        t.app.profiles.chosen = Some("new".into());
+        t.answer(9, Reply::Value(json!({"attached": true, "path": "/tmp/a.png", "name": "a.png"})));
+        let calls = t.drain();
+        let detach = calls.iter().find(|call| call.1 == "image.detach").expect("detach");
+        assert_eq!(detach.2["profile"], "old");
+        assert_eq!(detach.2["session_id"], "s");
+        assert_eq!(detach.2["path"], "/tmp/a.png");
+        assert!(t.app.chat.attachments.is_empty());
+    }
+
+    #[test]
+    fn only_the_newest_pictures_are_prefetched() {
+        let mut t = Bench::new();
+        t.open();
+        let entries: Vec<Entry> = (0..20)
+            .map(|i| Entry { key: i, role: Role::Assistant, text: format!("MEDIA:/img/{i}.png"), work: None, at: 0.0 })
+            .collect();
+        t.app.thread.as_mut().unwrap().entries = entries;
+        let paths = t.app.preview_candidates();
+        assert_eq!(paths.len(), 16);
+        assert!(paths.iter().any(|path| path == "/img/19.png"));
+        assert!(paths.iter().all(|path| path != "/img/0.png"));
+    }
+
+    #[test]
+    fn a_preview_without_a_source_is_not_left_loading() {
+        let mut t = Bench::new();
+        t.open();
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Preview { path: "/home/a/z.png".into(), result: Err("no".into()), epoch: t.app.image_epoch }));
+        t.app.account = None;
+        t.app.opts.token_file = None;
+        let _ = t.app.update(Msg::ImageOp(images::ImageMsg::Retry("/home/a/z.png".into())));
+        assert_eq!(t.app.preview_state("/home/a/z.png"), hermes_core::images::MediaState::Failed);
+    }
+
+    #[test]
+    fn an_image_only_message_is_not_regenerated_from_an_older_one() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.app.thread.as_mut().unwrap().entries = vec![
+            Entry { key: 1, role: Role::User, text: "古い発言".into(), work: None, at: 0.0 },
+            Entry { key: 2, role: Role::Assistant, text: "ok".into(), work: None, at: 0.0 },
+            Entry { key: 3, role: Role::User, text: String::new(), work: None, at: 0.0 },
+            Entry { key: 4, role: Role::Assistant, text: "画像です".into(), work: None, at: 0.0 },
+        ];
+        let _ = t.app.update(Msg::Message(MessageOp::Regenerate, 4));
+        assert_eq!(t.app.chat.notice.as_deref(), Some("画像だけの発言は再生成できません"));
+        assert!(t.drain().iter().all(|call| call.1 != "prompt.submit"));
+    }
+
+    #[test]
+    fn a_second_picture_still_on_its_way_blocks_sending() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.app.chat.pick_id = Some(3);
+        t.app.chat.pick_scope = Some(images::ImageScope { session: "s".into(), profile: t.app.profiles.chosen.clone(), account: t.app.context.clone() });
+        let _ = t.app.update(Msg::Picked(Picked::Expect { id: 3, count: 2 }));
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 3, name: "a.png".into(), bytes: vec![1, 2, 3] }));
+        t.app.chat.encoding = None;
+        t.app.chat.attaching = None;
+        assert!(t.app.chat.image_busy());
+        t.type_text("hello");
+        let _ = t.app.update(Msg::Submit);
+        assert!(t.drain().iter().all(|call| call.1 != "prompt.submit"));
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 3, name: "b.png".into(), bytes: vec![4, 5, 6] }));
+        assert_eq!(t.app.chat.pending_picks, 0);
+    }
+
+    #[test]
+    fn a_failed_last_read_still_encodes_the_picture_already_read() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.app.chat.pick_id = Some(4);
+        t.app.chat.pick_scope = Some(images::ImageScope { session: "s".into(), profile: t.app.profiles.chosen.clone(), account: t.app.context.clone() });
+        let _ = t.app.update(Msg::Picked(Picked::Expect { id: 4, count: 2 }));
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 4, name: "a.png".into(), bytes: vec![1, 2, 3] }));
+        assert!(t.app.chat.encoding.is_none(), "the second read has not arrived");
+        let _ = t.app.update(Msg::Picked(Picked::Failed { id: 4 }));
+        assert!(t.app.chat.encoding.is_some(), "the picture already read is encoded");
+        assert!(t.app.chat.attach_queue.is_empty());
+    }
+
+    #[test]
+    fn enter_does_not_steer_while_a_picture_is_encoding() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        t.type_text("方針");
+        t.app.chat.encoding = Some(1);
+        let _ = t.app.update(Msg::Submit);
+        assert!(t.drain().iter().all(|call| call.1 != "session.steer"));
+        t.app.chat.encoding = None;
+        t.app.chat.attachments.push(images::Attachment { path: "/tmp/a.png".into(), name: "a.png".into(), thumb: picture().thumb });
+        let _ = t.app.update(Msg::Submit);
+        let calls = t.drain();
+        let submit = calls.iter().find(|call| call.1 == "prompt.submit").expect("queued with the picture");
+        assert_eq!(submit.2["queued"], true);
+    }
+
+    #[test]
+    fn a_dropped_connection_clears_staged_pictures() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.chat.attachments.push(images::Attachment { path: "/tmp/a.png".into(), name: "a.png".into(), thumb: picture().thumb });
+        t.app.chat_disconnected();
+        assert!(t.app.chat.attachments.is_empty());
+        assert_eq!(t.app.chat.notice.as_deref(), Some("接続が切れたため、添付画像は外れました。もう一度選んでください"));
+        t.app.chat.notice = None;
+        t.app.chat.encoding = Some(1);
+        t.app.chat_disconnected();
+        assert_eq!(t.app.chat.notice.as_deref(), Some("接続が切れたため、添付画像は外れました。もう一度選んでください"));
     }
 }

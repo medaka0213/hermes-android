@@ -2,7 +2,7 @@
 
 Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes クライアントです（[#23](https://github.com/medaka0213/hermes-android/issues/23)）。
 同じ画面が Android でも動きます（[#29](https://github.com/medaka0213/hermes-android/issues/29)、[android/README.md](android/README.md)）。
-会話一覧（検索・絞り込み・要対応の表示・名前変更と削除など）と会話履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約、追加質問と承認への回答ができます。v0.6.0-trial からは、このリポジトリで配布するのはこの Rust 版だけです（Java の Android 版は削除しました）。Java 版との差と、足りない機能を入れる順番は [docs/rust-migration.md](../docs/rust-migration.md) にあります。
+会話一覧（検索・絞り込み・要対応の表示・名前変更と削除など）と会話履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約、追加質問と承認への回答ができます。入力欄から画像を添付し、返信の画像を本文の中に小さく表示し、モデル・労力・作業フォルダーを切り替え、サブエージェントと Todo の進捗を見られます。v0.6.0-trial からは、このリポジトリで配布するのはこの Rust 版だけです（Java の Android 版は削除しました）。Java 版 v0.5.0-trial との対応は [docs/rust-migration.md](../docs/rust-migration.md) にあります。
 
 ## 構成
 
@@ -34,6 +34,9 @@ Windows / Linux 向けの、軽さを優先した Rust ネイティブの Hermes
 - 入力欄が `/` で始まる一語ならコマンド（`complete.slash`）、カーソルの語が `@` で始まるならパスなど（`complete.path`）の候補を入力欄の上に出す。`/usage`・`/compact`・`/rollback` はこのアプリが実行し、ほかは `slash.exec`（断られたら `command.dispatch`）。出力は入力欄の上のパネルに出す。コマンドがモデルへの発言として送られることはない
 - Markdown の解析結果と会話履歴は上限付きのキャッシュに置く（履歴 8 MiB・12 会話、Markdown 2 MiB・400 件。古いものから捨てる）。Markdown は `view` ではなく更新処理の中で、表示範囲の分だけ解析する
 - 描画はソフトウェア（tiny-skia）。`--features wgpu` で GPU 描画に切り替えられる
+- 入力欄の「画像」から絵を選んで添付する（Android はドキュメントピッカー、PC はファイルダイアログ）。サムネイルを押すと送信前に外せる。返信の `MEDIA:` は小さなプレビューになり、押すとこれまでどおり全画面（Android）か既定のビューアー（PC）で開く
+- 会話の上のチップでモデル（`model.options` / `config.set`）、労力、作業フォルダー（`projects.list` / `session.cwd.set`）を切り替える。狭い画面では縦、広い画面では横に並ぶ
+- 実行中のターンの折りたたみにサブエージェントを出し、Todo は「TODO // 完了数」の一行に畳む。履歴に残った呼び出しにも、見ていたサブエージェントを戻す
 
 ## ビルドと起動
 
