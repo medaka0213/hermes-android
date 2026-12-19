@@ -1134,7 +1134,9 @@ impl App {
             .on_screen()
             .filter(|id| settled && self.thread.as_ref().is_some_and(|t| t.loaded && t.session_id == *id))
             .map(str::to_string);
-        let (live, chat, sessions) = (self.chat.live.as_ref(), &self.chat, &self.sessions);
+        let (live, chat) = (self.chat.live.as_ref(), &self.chat);
+        let rows = self.tracked_rows();
+        let sessions = &rows;
         let next = self.list.requested + 1;
         // One left while its turn runs still has its reply to come.
         let running = |id: &str| {
@@ -1188,14 +1190,16 @@ impl App {
 
     /// Records what the list says is new, and asks whether the unread ones ended in failure.
     fn check_unread(&mut self) {
-        self.marks.listed(&self.sessions, self.list.requested);
+        let rows = self.tracked_rows();
+        self.marks.listed(&rows, self.list.requested);
         self.check_more();
     }
 
     /// Looks into as many more of the unread conversations as may be asked about at once.
     fn check_more(&mut self) {
         let asked = self.calls.values().filter(|c| matches!(c, Call::Check { .. })).count();
-        for (session, count) in self.marks.to_check(&self.sessions, CHECKS.saturating_sub(asked)) {
+        let rows = self.tracked_rows();
+        for (session, count) in self.marks.to_check(&rows, CHECKS.saturating_sub(asked)) {
             let call = Call::Check { session: session.clone(), count, again: false };
             self.call("session.events.since", json!({"session_id": session}), Decode::Value, call);
         }

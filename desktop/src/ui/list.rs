@@ -347,6 +347,8 @@ impl App {
             self.list.job = Some(job);
             self.list.acting = None;
         }
+        // The runs the history names are read and checked like the listed conversations.
+        self.check_unread();
     }
 
     /// The listed conversation with this id, among the conversations or a cron job's runs.
@@ -374,11 +376,13 @@ impl App {
     /// A conversation is opened (here, or from a notification): the list behind it is the one it
     /// belongs to, so that going back lands on its job, or on the conversations.
     pub(super) fn reveal_in_list(&mut self, id: &str) {
+        // A reveal waiting for an earlier conversation does not apply to this one.
+        self.list.reveal = None;
         let job = transcript::cron_job_of(id)
             .map(str::to_string)
             .or_else(|| self.list.runs.iter().find(|(_, runs)| runs.iter().any(|r| r.id == id)).map(|(job, _)| job.clone()));
         if let Some(job) = job {
-            (self.list.tab, self.list.job, self.list.reveal) = (Tab::Cron, Some(job), None);
+            (self.list.tab, self.list.job) = (Tab::Cron, Some(job));
         } else if let Some(row) = self.listed_row(id) {
             if row.is_cron() {
                 // Its job is known only once the run histories name it.
@@ -387,12 +391,29 @@ impl App {
                 self.list.reveal = Some(id.to_string());
             } else {
                 self.list.tab = Tab::Chats;
-                self.list.reveal = None;
             }
+        } else {
+            // Not in the list yet (a notification at connect, before the list is read). Its job
+            // is named when the run histories arrive, so the reveal waits for them.
+            self.list.reveal = Some(id.to_string());
         }
-        if self.list.tab == Tab::Cron {
+        if self.list.tab == Tab::Cron || self.list.reveal.is_some() {
             self.read_jobs();
         }
+    }
+
+    /// The rows the read marks and the failure checks go by: the listed conversations, and the
+    /// cron runs that only a job's run history names, each once (a listed row wins).
+    pub(super) fn tracked_rows(&self) -> Vec<SessionRow> {
+        let listed: HashSet<&str> = self.sessions.iter().map(|s| s.id.as_str()).collect();
+        let mut rows = self.sessions.clone();
+        let mut added: HashSet<&str> = HashSet::new();
+        for run in self.list.runs.values().flatten() {
+            if !listed.contains(run.id.as_str()) && added.insert(run.id.as_str()) {
+                rows.push(run.clone());
+            }
+        }
+        rows
     }
 
     pub(super) fn read_activities(&mut self) {
@@ -450,6 +471,7 @@ impl App {
         match msg {
             ListMsg::Tab(tab) => {
                 self.list.tab = tab;
+                self.list.reveal = None;
                 if tab == Tab::Cron {
                     self.read_jobs();
                 }
@@ -458,6 +480,7 @@ impl App {
             }
             ListMsg::Job(job) => {
                 self.list.job = job;
+                self.list.reveal = None;
                 self.list.acting = None;
                 return self.restore(Some(Scroller::List));
             }
@@ -935,7 +958,8 @@ impl App {
                 list = list.push(text("このジョブの実行履歴を読み込めませんでした").size(11).style(text::warning));
             }
             list = list.push(text(format!("実行履歴 {} 件", job.runs.len())).size(12).style(text::secondary));
-            let runs: Vec<&SessionRow> = job.runs.iter().copied().filter(|r| query.is_empty() || r.matches(&query)).collect();
+            // A search that names the job itself keeps all its runs.
+            let runs = job_runs_shown(job, &query);
             if runs.is_empty() {
                 let none = if self.list.runs_pending.contains(&job.id) {
                     "実行履歴を読み込み中…"
@@ -1150,6 +1174,12 @@ impl JobView<'_> {
             None => String::new(),
         }
     }
+}
+
+/// The runs of a job that a search keeps: all of them when the search names the job itself.
+fn job_runs_shown<'a>(job: &JobView<'a>, query: &str) -> Vec<&'a SessionRow> {
+    let whole = query.is_empty() || job.name.to_lowercase().contains(query) || job.info.is_some_and(|i| i.matches(query));
+    job.runs.iter().copied().filter(|r| whole || r.matches(query)).collect()
 }
 
 fn job_name(info: &CronJob) -> String {
@@ -1384,6 +1414,42 @@ mod tests {
         assert_eq!((t.app.list.tab, t.app.list.job.as_deref()), (Tab::Cron, Some("j2")));
         let _ = t.app.update(Msg::Select("a".into()));
         assert_eq!(t.app.list.tab, Tab::Chats);
+    }
+
+    #[test]
+    fn a_run_opened_before_the_list_is_read_is_revealed_once_its_job_is_named() {
+        let mut t = Bench::new();
+        t.changed();
+        // A notification opens a run at connect, before any list is read: the run is not listed yet.
+        let _ = t.app.update(Msg::Select("local-early".into()));
+        assert_eq!(t.app.list.reveal.as_deref(), Some("local-early"));
+        t.app.on_cron_runs("j4".into(), Ok(json!({"runs": [
+            {"id": "local-early", "source": "cron", "title": "early run", "message_count": 1, "last_active": 50.0},
+        ]})));
+        assert_eq!((t.app.list.tab, t.app.list.job.as_deref(), t.app.list.reveal.as_deref()), (Tab::Cron, Some("j4"), None));
+    }
+
+    #[test]
+    fn a_search_that_names_a_job_keeps_all_its_runs_and_a_tab_switch_drops_a_waiting_reveal() {
+        let mut t = Bench::new();
+        t.changed();
+        t.read(vec![listed("cron_j1_20261218_070000", "digest", 200.0), listed("cron_j1_20261217_070000", "other", 100.0)]);
+        t.send(ListMsg::Tab(Tab::Cron));
+        let (id, _) = t.call("cron.manage");
+        t.answer(id, Reply::Value(json!({"success": true, "jobs": [{"job_id": "j1", "name": "morning", "schedule": "daily"}]})));
+        t.send(ListMsg::Job(Some("j1".into())));
+        t.send(ListMsg::Search("morning".into()));
+        {
+            let jobs = t.app.cron_jobs();
+            let job = jobs.iter().find(|j| j.id == "j1").unwrap();
+            assert_eq!(job_runs_shown(job, "morning").len(), 2, "the job's name matches, so no run is filtered out");
+            assert_eq!(job_runs_shown(job, "digest").len(), 1, "a search for a run's own text still filters the runs");
+        }
+
+        let _ = t.app.update(Msg::Select("local-waiting".into()));
+        assert_eq!(t.app.list.reveal.as_deref(), Some("local-waiting"));
+        t.send(ListMsg::Tab(Tab::Chats));
+        assert_eq!(t.app.list.reveal, None, "a tab switch drops the reveal waiting for a job");
     }
 
     #[test]
