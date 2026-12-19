@@ -5,11 +5,16 @@
 //! cookies, never the password.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use hermes_core::images::MAX_UPLOAD_INPUT;
 use hermes_core::session::Vault;
+use iced::futures::channel::mpsc;
+use iced::futures::stream::BoxStream;
+
+use crate::ui::Picked;
 
 #[derive(Debug)]
 struct FileVault {
@@ -212,6 +217,137 @@ pub fn open_url(url: String) {
     }
 }
 
+type PickedChannel = (mpsc::UnboundedSender<Picked>, Mutex<Option<mpsc::UnboundedReceiver<Picked>>>);
+
+fn picked_channel() -> &'static PickedChannel {
+    static PICKED: OnceLock<PickedChannel> = OnceLock::new();
+    PICKED.get_or_init(|| {
+        let (tx, rx) = mpsc::unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+/// Pictures the file dialog produced. Taken once, when the window starts listening.
+pub fn picked_images() -> BoxStream<'static, Picked> {
+    match picked_channel().1.lock().ok().and_then(|mut taken| taken.take()) {
+        Some(receiver) => Box::pin(receiver),
+        None => Box::pin(iced::futures::stream::pending()),
+    }
+}
+
+/// Pictures read from one dialog. More than this are left unread.
+const MAX_PICK: usize = 4;
+
+/// Opens the system's file dialog and sends each chosen picture. A dialog that cannot be opened,
+/// or a file that cannot be read, is reported as [`Picked::Failed`]. Cancelling sends [`Picked::Expect`]
+/// with a count of zero. Files are read one at a time, and only [`MAX_PICK`] of them.
+pub fn pick_images(id: u64) {
+    std::thread::spawn(move || {
+        let paths = match dialog_paths() {
+            Ok(paths) => paths,
+            Err(()) => {
+                let _ = picked_channel().0.unbounded_send(Picked::Failed { id });
+                return;
+            }
+        };
+        let paths: Vec<_> = paths.into_iter().take(MAX_PICK).collect();
+        let _ = picked_channel().0.unbounded_send(Picked::Expect { id, count: paths.len() as u32 });
+        for path in paths {
+            let Some(bytes) = read_capped(&path) else {
+                let _ = picked_channel().0.unbounded_send(Picked::Failed { id });
+                continue;
+            };
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg").to_string();
+            let _ = picked_channel().0.unbounded_send(Picked::File { id, name, bytes });
+        }
+    });
+}
+
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_UPLOAD_INPUT as u64 {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    (bytes.len() <= MAX_UPLOAD_INPUT && !bytes.is_empty()).then_some(bytes)
+}
+
+/// What a file dialog did. A missing program is [`Dialog::Failed`], so the next one can be tried.
+#[derive(Debug, PartialEq, Eq)]
+enum Dialog {
+    Cancel,
+    Chosen(String),
+    Failed,
+}
+
+/// Paths from the file dialog. `Err` when every dialog failed to run. An empty list is a cancel.
+fn dialog_paths() -> Result<Vec<PathBuf>, ()> {
+    let output = match dialog_output() {
+        Dialog::Cancel => return Ok(Vec::new()),
+        Dialog::Chosen(output) => output,
+        Dialog::Failed => return Err(()),
+    };
+    let output = output.trim();
+    if output.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paths = if output.contains('\u{1e}') {
+        output.split('\u{1e}').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect()
+    } else {
+        output.lines().map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect()
+    };
+    Ok(paths)
+}
+
+fn dialog_output() -> Dialog {
+    let title = "画像を添付";
+    if cfg!(windows) {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.OpenFileDialog
+$d.Filter = '画像|*.png;*.jpg;*.jpeg;*.gif;*.webp'
+$d.Multiselect = $true
+$d.Title = '画像を添付'
+if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+  $d.FileNames -join [char]0x1e
+}
+"#;
+        // Cancelling the dialog leaves a successful process with no paths. Any other exit is a failure.
+        return command_output("powershell.exe", &["-NoProfile", "-STA", "-Command", script], false);
+    }
+    let filter = "画像 | *.png *.jpg *.jpeg *.gif *.webp";
+    // Zenity and KDialog use exit code 1 for cancel. A missing program, or any other exit, falls
+    // through to the next dialog and then to a reported failure.
+    match command_output("zenity", &["--file-selection", "--multiple", "--separator", "\u{1e}", "--title", title, "--file-filter", filter], true) {
+        Dialog::Failed => command_output("kdialog", &["--getopenfilename", "--multiple", "--separate-output", "--title", title, ".", filter], true),
+        done => done,
+    }
+}
+
+/// `cancel_on_one`: exit code 1 is the dialog's cancel, not a crash.
+fn command_output(program: &str, arguments: &[&str], cancel_on_one: bool) -> Dialog {
+    classify_dialog(Command::new(program).args(arguments).output().ok(), cancel_on_one)
+}
+
+fn classify_dialog(output: Option<std::process::Output>, cancel_on_one: bool) -> Dialog {
+    let Some(output) = output else { return Dialog::Failed };
+    let text = String::from_utf8_lossy(&output.stdout);
+    classify_exit(true, output.status.code(), &text, cancel_on_one)
+}
+
+/// `started` is false when the program could not be run. Exit code 1 is a cancel only for the
+/// dialogs that use it that way.
+fn classify_exit(started: bool, code: Option<i32>, stdout: &str, cancel_on_one: bool) -> Dialog {
+    if !started {
+        return Dialog::Failed;
+    }
+    if code == Some(0) {
+        return if stdout.trim().is_empty() { Dialog::Cancel } else { Dialog::Chosen(stdout.to_string()) };
+    }
+    if cancel_on_one && code == Some(1) { Dialog::Cancel } else { Dialog::Failed }
+}
+
 /// Shows an image with the system's viewer, from a file only this user can read.
 pub fn show_image(bytes: Vec<u8>, name: String) {
     let dir = std::env::temp_dir().join(format!("hermes-media-{}", std::process::id()));
@@ -258,5 +394,15 @@ mod tests {
         assert_eq!(vault.load(), None);
         vault.clear().unwrap();
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_dialog_cancel_is_not_a_crash() {
+        assert_eq!(classify_exit(true, Some(0), "", true), Dialog::Cancel);
+        assert_eq!(classify_exit(true, Some(1), "", true), Dialog::Cancel);
+        assert_eq!(classify_exit(true, Some(0), "/a.png", true), Dialog::Chosen("/a.png".into()));
+        assert_eq!(classify_exit(true, Some(1), "", false), Dialog::Failed, "powershell exiting 1 did not cancel");
+        assert_eq!(classify_exit(true, Some(2), "", true), Dialog::Failed);
+        assert_eq!(classify_exit(false, None, "", true), Dialog::Failed);
     }
 }

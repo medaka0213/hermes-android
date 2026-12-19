@@ -254,6 +254,10 @@ impl App {
         }
         let typed = self.chat.composer.text().trim().to_string();
         let Some((name, arguments)) = parse(&typed) else { return false };
+        if self.chat.has_attachments() {
+            self.chat.notice = Some("コマンドは、実行中でなく添付画像がないときに使えます。".into());
+            return true;
+        }
         let Some(live) = &self.chat.live else { return true };
         let (session, idle) = (live.session_id.clone(), !live.running && !live.waiting());
         let built_in = arguments.is_empty().then_some(name);

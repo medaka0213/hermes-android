@@ -19,10 +19,20 @@ import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityManager;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
 import android.view.View;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Semaphore;
 
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -148,6 +158,128 @@ public final class HermesActivity extends GameActivity {
             event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
             mSurfaceView.dispatchTouchEvent(event);
             event.recycle();
+        }
+    }
+
+    /** `ACTION_OPEN_DOCUMENT` for a picture to attach. The bytes come back through {@link #onImagePicked}. */
+    private static final int PICK_IMAGE = 0x7101;
+    /** Launch ids still waiting on the document picker, oldest first. */
+    private final ArrayDeque<Long> imagePicks = new ArrayDeque<>();
+    /** Pictures read from one picker. More than this are left unread. */
+    private static final int MAX_PICKED = 4;
+    /** Reads in flight. Each holds at most {@link #MAX_IMAGE_BYTES}. */
+    private final Semaphore imageReads = new Semaphore(2);
+    /** The most that is read from a document. Larger pictures are refused before they are decoded. */
+    private static final int MAX_IMAGE_BYTES = 12_000_000;
+
+    /** Opens the document picker for one or more pictures: called by the native code. */
+    public void pickImage(long id) {
+        runOnUiThread(() -> {
+            imagePicks.addLast(id);
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            try {
+                startActivityForResult(intent, PICK_IMAGE);
+            } catch (ActivityNotFoundException e) {
+                imagePicks.removeLast();
+                onImagePickExpected(id, 1);
+                onImagePicked(id, "photo.jpg", null);
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_IMAGE || imagePicks.isEmpty()) {
+            return;
+        }
+        long id = imagePicks.removeFirst();
+        if (result != RESULT_OK || data == null || isFinishing()) {
+            onImagePickExpected(id, 0);
+            return;
+        }
+        List<Uri> uris = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null && clip.getItemCount() > 0) {
+            for (int i = 0; i < clip.getItemCount() && uris.size() < MAX_PICKED; i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null) {
+                    uris.add(uri);
+                }
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        onImagePickExpected(id, uris.size());
+        for (Uri uri : uris) {
+            takeImage(id, uri);
+        }
+    }
+
+    /** Reads one document off the UI thread and hands the bytes to native code. Nothing about the URI is logged. */
+    private void takeImage(long id, Uri uri) {
+        new Thread(() -> {
+            imageReads.acquireUninterruptibly();
+            try {
+                String name = displayName(uri);
+                byte[] data = readCapped(uri);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    onImagePicked(id, name, data);
+                });
+            } finally {
+                imageReads.release();
+            }
+        }, "hermes-image").start();
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.trim().isEmpty()) {
+                    return name.trim();
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // The bytes still go, under a plain name.
+        }
+        return "photo.jpg";
+    }
+
+    private byte[] readCapped(Uri uri) {
+        String type = getContentResolver().getType(uri);
+        if (type != null && !type.startsWith("image/")) {
+            return null;
+        }
+        try (Cursor cursor = getContentResolver().query(uri, new String[] {OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0) && cursor.getLong(0) > MAX_IMAGE_BYTES) {
+                return null;
+            }
+        } catch (RuntimeException ignored) {
+            // The read itself stops at the cap.
+        }
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                return null;
+            }
+            ByteArrayOutputStream raw = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (raw.size() + n > MAX_IMAGE_BYTES) {
+                    return null;
+                }
+                raw.write(buf, 0, n);
+            }
+            return raw.size() == 0 ? null : raw.toByteArray();
+        } catch (IOException | RuntimeException ignored) {
+            return null;
         }
     }
 
@@ -307,6 +439,12 @@ public final class HermesActivity extends GameActivity {
     public void viewing(String session) {
         Notices.setViewing(this, session);
     }
+
+    /** A picture the document picker returned. `data` is null when it could not be read. Implemented in desktop/android/src/lib.rs. */
+    /** How many pictures of this launch will follow. Zero is a cancel. */
+    private static native void onImagePickExpected(long id, int count);
+
+    private static native void onImagePicked(long id, String name, byte[] data);
 
     /** Implemented in desktop/android/src/lib.rs. */
     private static native void onOpen(String session);
