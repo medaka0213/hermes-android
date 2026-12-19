@@ -378,7 +378,7 @@ pub async fn media(ep: &Endpoint, auth: &Auth, path: &str) -> Result<Vec<u8>, St
 }
 
 /// Standard base64, padded or not; `None` for anything else.
-fn base64(encoded: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64(encoded: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(encoded.len() / 4 * 3);
     let (mut held, mut bits) = (0u32, 0);
     for byte in encoded.trim_end_matches('=').bytes() {

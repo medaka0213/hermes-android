@@ -56,9 +56,12 @@ impl App {
                 return self.edit(said);
             }
             MessageOp::Regenerate => {
-                let asked = thread.entries[..at].iter().rev().find(|e| e.role == Role::User && !e.text.trim().is_empty());
-                match asked.map(|e| e.text.clone()) {
-                    Some(prompt) => return self.send_again(prompt),
+                let asked = thread.entries[..at].iter().rev().find(|e| e.role == Role::User);
+                match asked {
+                    Some(entry) if entry.text.trim().is_empty() => {
+                        self.chat.notice = Some("画像だけの発言は再生成できません".into());
+                    }
+                    Some(entry) => return self.send_again(entry.text.clone()),
                     None => self.chat.notice = Some("再生成するには、前の発言まで読み込んでください".into()),
                 }
             }
@@ -87,6 +90,10 @@ impl App {
 
     fn send_again(&mut self, prompt: String) -> Task<Msg> {
         let idle = self.chat.live.as_ref().is_some_and(|l| !l.running && !l.waiting());
+        if self.chat.has_attachments() {
+            self.chat.notice = Some("再生成する前に添付画像を外してください。".into());
+            return Task::none();
+        }
         if !idle || self.chat.submitting() {
             self.chat.notice = Some("いまは再生成できません。返信が終わってから試してください".into());
             return Task::none();

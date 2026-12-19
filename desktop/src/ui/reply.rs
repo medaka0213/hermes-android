@@ -113,6 +113,9 @@ impl App {
         if !files.is_empty() {
             parts.push(format!("変更 {} ファイル", files.len()));
         }
+        if !work.subagents.is_empty() {
+            parts.push(format!("サブエージェント {} 件", work.subagents.len()));
+        }
         let label = text(format!("{} {}", if open { "▾" } else { "▸" }, parts.join(" · "))).size(12);
         let toggle = self.tappable(label, Msg::ToggleWork(key), false, Length::Shrink, self.target([2, 4], [10, 6]));
         if !open {
@@ -133,11 +136,25 @@ impl App {
                 head = head.push(text("失敗").size(12).style(text::danger));
             }
             let mut entry = column![head, code(call.args.as_str()).style(text::secondary)].spacing(2);
+            if !call.progress.is_empty() {
+                entry = entry.push(code(format!("[{}]", call.progress)).style(text::secondary));
+            }
             if !preview.is_empty() {
                 let output = container(code(preview + &more));
                 entry = entry.push(output.padding(6).width(Fill).style(container::bordered_box));
             }
             body = body.push(entry);
+        }
+        if !work.subagents.is_empty() {
+            let mut list = column![text("サブエージェント").size(12)].spacing(2);
+            for agent in &work.subagents {
+                let mark = if agent.failed { "✗" } else if agent.done { "✓" } else { "◌" };
+                let line = if agent.detail.is_empty() { format!("{mark} {}", agent.label) } else { format!("{mark} {} · {}", agent.label, agent.detail) };
+                let shown = text(line).size(12).font(Font::MONOSPACE);
+                let shown = if agent.failed { shown.style(text::danger) } else { shown };
+                list = list.push(shown);
+            }
+            body = body.push(list);
         }
         if !files.is_empty() {
             let mut list = column![text("変更したファイル").size(12)].spacing(2);

@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use crate::transcript::{self, ToolCall, Work};
+use crate::transcript::{self, TodoItem, ToolCall, Work};
 
 /// A Gateway event, as `gateway::serve` passes it on.
 #[derive(Debug, Clone, Default)]
@@ -155,6 +155,19 @@ pub struct Live {
     pub prompts: Vec<Prompt>,
     /// The directory the turn works in, where an approved command runs.
     pub cwd: String,
+    /// The branch of that directory, when the Gateway named one.
+    pub branch: String,
+    /// The project that directory belongs to, when it named one.
+    pub project: String,
+    /// The model this conversation uses.
+    pub model: String,
+    /// The reasoning effort. Empty means the Gateway's own default.
+    pub effort: String,
+    effort_known: bool,
+    /// The todo list of the conversation, newest event or snapshot.
+    pub todos: Vec<TodoItem>,
+    todo_seq: i64,
+    todos_known: bool,
     /// Oldest first.
     pub queued: Vec<Queued>,
     /// The reply being streamed. Segments (commentary between tool calls) are a blank line apart.
@@ -203,6 +216,8 @@ impl Live {
         let number = |key: &str| snapshot.get(key).and_then(Value::as_i64).unwrap_or(-1);
         let queued = queued(snapshot.get("pending").unwrap_or(&Value::Null));
         let running = snapshot.get("running").and_then(Value::as_bool).unwrap_or(false);
+        let info = snapshot.get("info").unwrap_or(&Value::Null);
+        let todo_state = snapshot.get("todo_state");
         Some(Self {
             session_id: session_id.into(),
             subscription_id: subscription_id.into(),
@@ -211,7 +226,15 @@ impl Live {
             execution_generation: number("execution_generation").max(0),
             running: running || !queued.is_empty(),
             prompts: snapshot.get("prompts").and_then(Value::as_array).into_iter().flatten().filter_map(Prompt::from_value).collect(),
-            cwd: snapshot.get("info").map_or("", |info| text(info, "cwd")).to_string(),
+            cwd: text(info, "cwd").into(),
+            branch: text(info, "branch").into(),
+            project: info.get("project").map(|project| text(project, "name").to_string()).unwrap_or_default(),
+            model: text(info, "model").into(),
+            effort: text(info, "reasoning_effort").into(),
+            effort_known: info.get("reasoning_effort").is_some(),
+            todos: transcript::parse_todos(todo_state.and_then(|state| state.get("todos"))),
+            todo_seq: -1,
+            todos_known: todo_state.is_some(),
             queued,
             ..Self::default()
         })
@@ -226,6 +249,12 @@ impl Live {
         let before = self.prompts.len();
         self.prompts.retain(|p| p.id != id);
         if self.prompts.len() == before { Change::Ignored } else { Change::Updated }
+    }
+
+    /// Records a reasoning effort the user chose. It stays known when a later snapshot omits the key.
+    pub fn set_effort(&mut self, effort: String) {
+        self.effort = effort;
+        self.effort_known = true;
     }
 
     /// Takes the turn in progress over from an earlier attach of the same conversation, which may
@@ -248,6 +277,31 @@ impl Live {
         if self.title.is_none() {
             self.title = earlier.title;
         }
+        // A todo event that arrived after this snapshot's cursor is newer than the snapshot.
+        let newer_todos = earlier.todos_known && earlier.todo_seq > self.last_sequence && earlier.replay_epoch == self.replay_epoch;
+        if newer_todos || (!self.todos_known && earlier.todos_known) {
+            self.todos = earlier.todos;
+            self.todo_seq = earlier.todo_seq;
+            self.todos_known = true;
+        }
+        let fill = |dest: &mut String, src: String| {
+            if dest.is_empty() && !src.is_empty() {
+                *dest = src;
+            }
+        };
+        // An empty directory is an incomplete snapshot of the same place. A different directory
+        // does not keep the previous branch or project name.
+        let same_place = self.cwd.is_empty() || self.cwd == earlier.cwd;
+        fill(&mut self.model, earlier.model);
+        fill(&mut self.cwd, earlier.cwd);
+        if same_place {
+            fill(&mut self.branch, earlier.branch);
+            fill(&mut self.project, earlier.project);
+        }
+        if !self.effort_known && earlier.effort_known {
+            self.effort = earlier.effort;
+            self.effort_known = true;
+        }
     }
 
     pub fn apply(&mut self, event: &GatewayEvent) -> Change {
@@ -265,8 +319,10 @@ impl Live {
                 self.last_sequence = seq;
             } else {
                 // Another epoch counts from its own start: follow it, and read the state again.
+                // A todo sequence from the old epoch must not outrank the new snapshot.
                 self.replay_epoch = event.replay_epoch.clone();
                 self.last_sequence = seq;
+                self.todo_seq = -1;
                 return Change::Resync;
             }
         }
@@ -361,9 +417,24 @@ impl Live {
                 }
                 Change::Updated
             }
+            "tool.progress" => {
+                transcript::note_progress(&mut self.work, payload);
+                Change::Updated
+            }
             "tool.complete" => {
                 self.tool = None;
                 self.finish_tool(payload);
+                if payload.get("todos").and_then(Value::as_array).is_some() {
+                    self.set_todos(event, payload);
+                }
+                Change::Updated
+            }
+            "subagent.start" | "subagent.tool" | "subagent.progress" | "subagent.thinking" | "subagent.complete" => {
+                transcript::on_subagent(&mut self.work, &event.kind, payload);
+                Change::Updated
+            }
+            "todo.updated" => {
+                self.set_todos(event, payload);
                 Change::Updated
             }
             "thinking.delta" => {
@@ -380,10 +451,7 @@ impl Live {
                 if let Some(generation) = payload.get("execution_generation").and_then(Value::as_i64) {
                     self.execution_generation = generation;
                 }
-                let cwd = text(payload, "cwd");
-                if !cwd.is_empty() {
-                    self.cwd = cwd.to_string();
-                }
+                self.read_info(payload);
                 Change::Updated
             }
             "session.title" => {
@@ -440,6 +508,46 @@ impl Live {
             || payload.get("result").is_some_and(transcript::failed_result);
         if call.path.is_empty() {
             call.path = transcript::changed_path(&call.name, payload.get("args"), text(payload, "inline_diff"));
+        }
+        call.progress.clear();
+    }
+
+    fn set_todos(&mut self, event: &GatewayEvent, payload: &Value) {
+        if let Some(seq) = event.seq {
+            self.todo_seq = seq;
+        }
+        self.todos = transcript::parse_todos(payload.get("todos"));
+        self.todos_known = true;
+    }
+
+    /// Model, effort, directory and project, from a snapshot's `info` or a `session.info` payload.
+    fn read_info(&mut self, info: &Value) {
+        let cwd = text(info, "cwd");
+        if !cwd.is_empty() {
+            // A different directory does not keep the previous branch or project name.
+            if !self.cwd.is_empty() && cwd != self.cwd {
+                self.branch.clear();
+                self.project.clear();
+            }
+            self.cwd = cwd.to_string();
+        }
+        let branch = text(info, "branch");
+        if !branch.is_empty() {
+            self.branch = branch.to_string();
+        }
+        if let Some(project) = info.get("project") {
+            let name = text(project, "name");
+            if !name.is_empty() {
+                self.project = name.to_string();
+            }
+        }
+        let model = text(info, "model");
+        if !model.is_empty() {
+            self.model = model.to_string();
+        }
+        if info.get("reasoning_effort").is_some() {
+            self.effort = text(info, "reasoning_effort").to_string();
+            self.effort_known = true;
         }
     }
 
@@ -644,5 +752,85 @@ mod tests {
         later.keep_turn(live);
         assert_eq!(later.stream, "", "not running any more");
         assert!(Live::from_snapshot(&json!({"session_id": "s"})).is_none());
+    }
+
+    #[test]
+    fn model_effort_directory_subagents_and_todos_follow_the_events() {
+        let snap = json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e", "last_sequence": 4,
+            "execution_generation": 1, "running": true, "info": {"model": "anthropic/claude-sonnet-4-6", "reasoning_effort": "medium", "cwd": "/work/alpha", "branch": "main"},
+            "todo_state": {"todos": [{"content": "Build APK", "status": "pending"}]}});
+        let mut live = Live::from_snapshot(&snap).unwrap();
+        assert_eq!((live.model.as_str(), live.effort.as_str(), live.cwd.as_str(), live.branch.as_str()), ("anthropic/claude-sonnet-4-6", "medium", "/work/alpha", "main"));
+        assert_eq!(live.todos.len(), 1);
+        live.apply(&event(5, "session.info", json!({"model": "gpt-5.4", "cwd": "/work/beta", "branch": "dev", "project": {"name": "Beta"}})));
+        assert_eq!(live.model, "gpt-5.4");
+        assert_eq!(live.effort, "medium", "an info event without an effort leaves it");
+        assert_eq!((live.project.as_str(), live.branch.as_str()), ("Beta", "dev"));
+        assert_eq!(crate::controls::cwd_label(&live.project, &live.cwd, &live.branch), "Beta@dev");
+        live.apply(&event(6, "message.start", json!({})));
+        live.apply(&event(7, "tool.start", json!({"tool_id": "d", "name": "delegate_task", "context": "tests"})));
+        live.apply(&event(8, "subagent.start", json!({"subagent_id": "s", "goal": "Run tests"})));
+        live.apply(&event(9, "subagent.complete", json!({"subagent_id": "s", "status": "ok", "summary": "passed"})));
+        assert_eq!(live.work.subagents.len(), 1);
+        assert!(live.work.subagents[0].done && !live.work.subagents[0].failed);
+        assert_eq!(live.work.subagents[0].call_id, "d");
+        live.apply(&event(10, "todo.updated", json!({"todos": [{"content": "Build APK", "status": "completed"}, {"content": "Write tests", "status": "in_progress"}]})));
+        assert_eq!(transcript::todo_title(&live.todos, true), "TODO // 1/2 完了 ▴");
+        // A snapshot from before that event does not wipe the newer list.
+        let mut older = Live::from_snapshot(&snap).unwrap();
+        older.keep_turn(live);
+        assert_eq!(older.todos.len(), 2);
+        assert_eq!(older.model, "anthropic/claude-sonnet-4-6", "the snapshot's model stands");
+    }
+
+    #[test]
+    fn a_new_epoch_forgets_the_old_todo_sequence() {
+        let mut live = Live::from_snapshot(&snapshot()).unwrap();
+        live.apply(&event(5, "todo.updated", json!({"todos": [{"content": "old", "status": "pending"}]})));
+        assert_eq!(live.todo_seq, 5);
+        let mut other = event(1, "message.delta", json!({"text": "x"}));
+        other.replay_epoch = "next".into();
+        assert_eq!(live.apply(&other), Change::Resync);
+        assert_eq!(live.todo_seq, -1);
+        let mut snap = snapshot();
+        snap["replay_epoch"] = json!("next");
+        snap["last_sequence"] = json!(1);
+        snap["todo_state"] = json!({"todos": [{"content": "new", "status": "completed"}]});
+        let mut again = Live::from_snapshot(&snap).unwrap();
+        again.keep_turn(live);
+        assert_eq!(again.todos[0].text, "new");
+    }
+
+    #[test]
+    fn a_different_directory_does_not_keep_the_old_branch() {
+        let mut earlier = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e", "info": {"cwd": "/work/alpha", "branch": "main", "project": {"name": "Alpha"}}})).unwrap();
+        earlier.project = "Alpha".into();
+        let mut moved = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e", "info": {"cwd": "/work/beta"}})).unwrap();
+        moved.keep_turn(earlier);
+        assert_eq!(moved.cwd, "/work/beta");
+        assert!(moved.branch.is_empty() && moved.project.is_empty());
+    }
+
+    #[test]
+    fn a_chosen_effort_survives_a_snapshot_that_omits_it() {
+        let mut earlier = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e", "info": {}})).unwrap();
+        assert!(!earlier.effort_known);
+        earlier.set_effort("high".into());
+        let mut again = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e", "info": {"cwd": "/work"}})).unwrap();
+        again.keep_turn(earlier);
+        assert_eq!(again.effort, "high");
+        assert!(again.effort_known);
+    }
+
+    #[test]
+    fn a_new_directory_drops_the_old_branch() {
+        let mut live = Live::from_snapshot(&json!({"session_id": "s", "subscription_id": "sub", "replay_epoch": "e",
+            "info": {"cwd": "/work/alpha", "branch": "main", "project": {"name": "Alpha"}}})).unwrap();
+        live.apply(&event(1, "session.info", json!({"cwd": "/work/beta"})));
+        assert_eq!(live.cwd, "/work/beta");
+        assert!(live.branch.is_empty() && live.project.is_empty());
+        live.apply(&event(2, "session.info", json!({"branch": "side"})));
+        assert_eq!((live.cwd.as_str(), live.branch.as_str()), ("/work/beta", "side"));
+        assert!(live.project.is_empty(), "a partial update of the same directory keeps what it omits");
     }
 }
