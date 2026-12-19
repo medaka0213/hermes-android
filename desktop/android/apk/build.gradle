@@ -4,14 +4,14 @@ android {
     namespace 'io.github.medaka0213.hermes.lite'
     compileSdk 35
     defaultConfig {
-        // Not the Java app's id (io.github.medaka0213.hermes.trial, last released as 0.5.0-trial).
-        // Installing this next to the Java app keeps both; the Java app is removed by hand.
+        // Not the Java app's id (io.github.medaka0213.hermes.trial, last released as 0.5.0-trial):
+        // an update in place would turn that client, which can send, into this read-only one.
         applicationId 'io.github.medaka0213.hermes.lite'
         minSdk 28
         targetSdk 35
         // A vX.Y.Z-trial tag publishes this build only when versionName matches it (android.yml).
-        versionCode 4
-        versionName '0.8.0-trial'
+        versionCode 3
+        versionName '0.7.0-trial'
     }
     buildFeatures { buildConfig false }
     compileOptions {

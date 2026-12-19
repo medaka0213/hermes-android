@@ -351,6 +351,12 @@ impl App {
         self.check_unread();
     }
 
+    /// A cron run: its own source says so, or a run history names the job it belongs to. Such a
+    /// row is kept out of the conversations even when session.list does not mark it as cron.
+    fn is_cron_run(&self, row: &SessionRow) -> bool {
+        row.is_cron() || self.list.runs.values().any(|runs| runs.iter().any(|r| r.id == row.id))
+    }
+
     /// The listed conversation with this id, among the conversations or a cron job's runs.
     pub(super) fn listed_row(&self, id: &str) -> Option<&SessionRow> {
         self.sessions.iter().find(|s| s.id == id).or_else(|| self.list.runs.values().flatten().find(|s| s.id == id))
@@ -385,9 +391,10 @@ impl App {
             (self.list.tab, self.list.job) = (Tab::Cron, Some(job));
         } else if let Some(row) = self.listed_row(id) {
             if row.is_cron() {
-                // Its job is known only once the run histories name it.
+                // Its job is known only once the run histories name it. Until then the open
+                // detail stays under the "ジョブ不明" group, which is the way back.
                 self.list.tab = Tab::Cron;
-                self.list.job = None;
+                self.list.job = Some(String::new());
                 self.list.reveal = Some(id.to_string());
             } else {
                 self.list.tab = Tab::Chats;
@@ -395,6 +402,7 @@ impl App {
         } else {
             // Not in the list yet (a notification at connect, before the list is read). Its job
             // is named when the run histories arrive, so the reveal waits for them.
+            self.list.job = Some(String::new());
             self.list.reveal = Some(id.to_string());
         }
         if self.list.tab == Tab::Cron || self.list.reveal.is_some() {
@@ -449,7 +457,7 @@ impl App {
         let mut rows: Vec<&SessionRow> = self
             .sessions
             .iter()
-            .filter(|row| !row.is_cron())
+            .filter(|row| !self.is_cron_run(row))
             .filter(|row| match self.list.filter {
                 Filter::All => true,
                 Filter::Active => self.activity(row) != Activity::Idle,
@@ -788,7 +796,7 @@ impl App {
         }
         let status: Element<'_, Msg> = match &self.phase {
             Phase::Online => {
-                let chats = self.sessions.iter().filter(|s| !s.is_cron()).count();
+                let chats = self.sessions.iter().filter(|s| !self.is_cron_run(s)).count();
                 let cron = self.cron_run_rows().len();
                 text(format!("接続中 · 会話 {chats} 件 · cron {cron} 件")).size(12).style(text::secondary).into()
             }
@@ -814,7 +822,7 @@ impl App {
             let msg = Msg::List(ListMsg::Search(String::new()));
             self.tappable(text("×").size(16), msg, false, Length::Shrink, self.target([4, 8], [8, 12]))
         };
-        let active = self.sessions.iter().filter(|s| !s.is_cron() && self.activity(s) != Activity::Idle).count();
+        let active = self.sessions.iter().filter(|s| !self.is_cron_run(s) && self.activity(s) != Activity::Idle).count();
         let active = if active == 0 { "実行中・要対応".to_string() } else { format!("実行中・要対応 {active}") };
         let chip = |label: String, filter: Filter| {
             let msg = Msg::List(ListMsg::Filter(filter));
@@ -858,7 +866,7 @@ impl App {
         let padding = self.target([6, 10], [12, 12]);
         let now = now();
         let rows = self.listed();
-        let chats = self.sessions.iter().filter(|s| !s.is_cron()).count();
+        let chats = self.sessions.iter().filter(|s| !self.is_cron_run(s)).count();
         if rows.is_empty() && chats > 0 {
             list = list.push(text("条件に一致する会話がありません").size(12).style(text::secondary));
         }
@@ -1077,8 +1085,9 @@ impl App {
             seen.insert(&row.id);
             views[at].runs.push(row);
         }
+        // Pinned runs first, then the newest; the pin is shown where the run is listed.
         for view in &mut views {
-            view.runs.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+            view.runs.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.last_active.total_cmp(&a.last_active)));
         }
         // A job that has run goes before one that has not; stable within each.
         views.sort_by(|a, b| {
@@ -1395,7 +1404,7 @@ mod tests {
         t.send(ListMsg::Tab(Tab::Chats));
         assert_eq!(t.ids(), ["a", "cron_?_unreadable"], "a source=cron row does not become a normal conversation");
         let _ = t.app.update(Msg::Select("local-live".into()));
-        assert_eq!((t.app.list.tab, t.app.list.job.as_deref(), t.app.list.reveal.as_deref()), (Tab::Cron, None, Some("local-live")));
+        assert_eq!((t.app.list.tab, t.app.list.job.as_deref(), t.app.list.reveal.as_deref()), (Tab::Cron, Some(""), Some("local-live")));
         t.app.on_cron_runs("j3".into(), Ok(json!({"runs": [
             {"id": "local-live", "source": "cron", "title": "real run", "message_count": 2, "is_active": true, "last_active": 300.0},
             {"id": "cron_output:j3:2026-12-18_03-00-00", "source": "cron_output", "title": "FAILED"},
