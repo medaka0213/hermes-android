@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Issue #50 デザイン案: cron 会話の分離</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1c1e21;--sub:#6b7280;--line:#e5e7eb;--pri:#4f46e5;--priBg:#eef2ff;--ok:#16a34a;--err:#dc2626;--warn:#d97706}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 system-ui,"Noto Sans JP",sans-serif;background:#e9eaee;color:var(--ink);padding:24px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:32px 0 4px}
+p.note{color:var(--sub);margin:0 0 12px;font-size:13px}
+.row{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.fig figcaption{font-size:12px;color:var(--sub);margin-top:6px;text-align:center}
+figure{margin:0}
+.phone{width:300px;height:600px;border:8px solid #111;border-radius:28px;background:var(--bg);overflow:hidden;display:flex;flex-direction:column;position:relative}
+.land{width:640px;height:300px}
+.pc{width:900px;height:460px;border:6px solid #111;border-radius:10px;flex-direction:row}
+.appbar{background:var(--card);padding:10px 14px;font-weight:600;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
+.appbar .sp{flex:1}
+.tabs{display:flex;background:var(--card);border-bottom:1px solid var(--line)}
+.tabs div{flex:1;text-align:center;padding:9px 0;color:var(--sub);font-weight:500;position:relative}
+.tabs .on{color:var(--pri);border-bottom:2px solid var(--pri)}
+.badge{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--pri);color:#fff;font-size:11px;text-align:center;margin-left:4px}
+.badge.err{background:var(--err)}
+.search{margin:8px 10px;padding:7px 10px;background:var(--card);border:1px solid var(--line);border-radius:8px;color:var(--sub)}
+.chips{display:flex;gap:6px;padding:0 10px 6px}
+.chip{padding:2px 10px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-size:12px}
+.chip.on{background:var(--priBg);border-color:var(--pri);color:var(--pri)}
+.list{flex:1;overflow:hidden}
+.item{background:var(--card);padding:10px 14px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
+.item .m{flex:1;min-width:0}
+.item .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .s{color:var(--sub);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .r{font-size:11px;color:var(--sub);text-align:right}
+.ico{width:34px;height:34px;border-radius:50%;background:var(--priBg);color:var(--pri);display:grid;place-items:center;font-size:16px;flex:none}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:4px}
+.ok{background:var(--ok)}.err{background:var(--err)}.run{background:var(--warn)}
+.tag{font-size:11px;padding:0 6px;border-radius:4px;background:var(--priBg);color:var(--pri);margin-right:4px}
+.banner{background:#fffbeb;color:#92400e;padding:6px 14px;font-size:12px;border-bottom:1px solid #fde68a}
+.crumb{color:var(--sub);font-size:12px;padding:6px 14px;background:var(--card);border-bottom:1px solid var(--line)}
+.card{background:var(--card);margin:10px;border-radius:10px;padding:10px 12px;border:1px solid var(--line)}
+.card b{display:block;margin-bottom:2px}
+.kv{font-size:12px;color:var(--sub)}
+.msg{margin:8px 10px;padding:8px 10px;border-radius:10px;background:var(--card);border:1px solid var(--line);max-width:85%}
+.msg.me{margin-left:auto;background:var(--priBg)}
+.input{margin-top:auto;padding:8px 10px;background:var(--card);border-top:1px solid var(--line);display:flex;gap:8px}
+.input div{flex:1;padding:7px 10px;border:1px solid var(--line);border-radius:18px;color:var(--sub)}
+.btn{padding:4px 12px;border-radius:14px;background:var(--pri);color:#fff;font-size:12px}
+.btn.gh{background:var(--card);color:var(--pri);border:1px solid var(--pri)}
+.bottom{display:flex;background:var(--card);border-top:1px solid var(--line)}
+.bottom div{flex:1;text-align:center;padding:8px 0;font-size:11px;color:var(--sub)}
+.bottom .on{color:var(--pri);font-weight:600}
+.side{width:230px;border-right:1px solid var(--line);display:flex;flex-direction:column;background:var(--bg);flex:none}
+.col{display:flex;flex-direction:column;flex:1;min-width:0}
+.sel{background:var(--priBg)}
+.cols{display:flex;flex:1;min-height:0}
+.two{display:flex;flex:1;min-height:0}
+.two>.col:first-child{border-right:1px solid var(--line);flex:0 0 260px;background:var(--bg)}
+.legend{background:var(--card);border-radius:10px;padding:12px 16px;max-width:900px;font-size:13px}
+.legend li{margin:3px 0}
+</style>
+</head>
+<body>
+<h1>Issue #50 デザイン案 — cron の会話を分けて、ジョブごとに見る</h1>
+<p class="note">方針: 「会話」と「cron」を<b>トップレベルで分ける</b>。cron は <b>ジョブ一覧 → ジョブ詳細(説明・スケジュール・実行履歴) → 実行(会話)</b> の3階層。実行は通常の会話ビューアをそのまま再利用。これはモックであり実装ではありません。</p>
+
+<div class="legend"><ul>
+<li><b>切り替え</b>: 下部ナビ(Android 縦)/ 左レール(横・PC)に「会話」「cron」を並べる。cron 会話は「会話」一覧から除外。</li>
+<li><b>判定不能な会話</b>は通常一覧に残す(Gateway の session 情報 / cron API で job_id を取れたものだけ cron 扱い)。</li>
+<li><b>バッジ</b>: 「cron」タブに失敗数(赤)/未読数。ジョブ行に最新実行の状態ドット。</li>
+<li><b>戻り先</b>: 実行画面のパンくず「cron › ジョブ名」。通知から開いても戻るで同ジョブ詳細へ。</li>
+</ul></div>
+
+<h2>A. Android 縦 (AQUOS sense6)</h2>
+<p class="note">①会話一覧 → ②cron ジョブ一覧 → ③ジョブ詳細 → ④実行(会話)</p>
+<div class="row">
+
+<figure class="fig"><div class="phone">
+  <div class="appbar">会話<span class="sp"></span>＋</div>
+  <div class="search">🔍 会話を検索</div>
+  <div class="list">
+    <div class="item"><div class="ico">💬</div><div class="m"><div class="t">README の翻訳</div><div class="s">了解です。続けますね…</div></div><div class="r">12:03</div></div>
+    <div class="item"><div class="ico">💬</div><div class="m"><div class="t">Gradle エラー調査</div><div class="s">原因は…</div></div><div class="r">昨日</div></div>
+    <div class="item"><div class="ico">💬</div><div class="m"><div class="t">旅行プラン</div><div class="s">3日目は…</div></div><div class="r">月</div></div>
+  </div>
+  <div class="bottom"><div class="on">💬 会話</div><div>⏰ cron<span class="badge err">2</span></div><div>⚙ 設定</div></div>
+</div><figcaption>① 会話 (cron は含まない)</figcaption></figure>
+
+<figure class="fig"><div class="phone">
+  <div class="appbar">cron<span class="sp"></span>🔍</div>
+  <div class="chips"><span class="chip on">すべて</span><span class="chip">失敗 2</span><span class="chip">実行中</span><span class="chip">停止中</span></div>
+  <div class="list">
+    <div class="item"><div class="ico">⏰</div><div class="m"><div class="t">朝のニュース要約</div><div class="s">毎日 07:00 ・ 実行 142 回</div></div><div class="r"><span class="dot ok"></span>07:00</div></div>
+    <div class="item"><div class="ico">⏰</div><div class="m"><div class="t">週次バックアップ</div><div class="s">毎週日曜 03:00 ・ 実行 31 回</div></div><div class="r"><span class="dot err"></span>失敗</div></div>
+    <div class="item"><div class="ico">⏰</div><div class="m"><div class="t">株価チェック</div><div class="s">平日 */30 分 ・ 実行 880 回</div></div><div class="r"><span class="dot run"></span>実行中</div></div>
+    <div class="item"><div class="ico">⏰</div><div class="m"><div class="t">天気通知</div><div class="s">毎日 06:30 ・ 未判定の会話 0</div></div><div class="r"><span class="dot err"></span>失敗</div></div>
+  </div>
+  <div class="bottom"><div>💬 会話</div><div class="on">⏰ cron<span class="badge err">2</span></div><div>⚙ 設定</div></div>
+</div><figcaption>② cron ジョブ一覧 (ジョブごとにまとめ)</figcaption></figure>
+
+<figure class="fig"><div class="phone">
+  <div class="appbar">‹ 週次バックアップ</div>
+  <div class="card"><b>説明</b><div class="kv">/data を圧縮して NAS に保存し、結果を報告する</div></div>
+  <div class="card"><b>スケジュール</b><div class="kv">毎週日曜 03:00 ・ 次回 12/21(日) 03:00</div><div class="kv">状態: 有効</div></div>
+  <div style="padding:4px 14px;font-weight:600">実行履歴</div>
+  <div class="list">
+    <div class="item"><span class="dot err"></span><div class="m"><div class="t">12/14 03:00</div><div class="s">失敗: NAS に接続できません</div></div>›</div>
+    <div class="item"><span class="dot ok"></span><div class="m"><div class="t">12/07 03:00</div><div class="s">完了: 2.1GB</div></div>›</div>
+    <div class="item"><span class="dot ok"></span><div class="m"><div class="t">11/30 03:00</div><div class="s">完了: 2.0GB</div></div>›</div>
+  </div>
+  <div class="bottom"><div>💬 会話</div><div class="on">⏰ cron</div><div>⚙ 設定</div></div>
+</div><figcaption>③ ジョブ詳細 (説明・スケジュール・実行履歴)</figcaption></figure>
+
+<figure class="fig"><div class="phone">
+  <div class="appbar">‹ 12/14 03:00 の実行 <span class="sp"></span>⋮</div>
+  <div class="crumb">⏰ cron › 週次バックアップ</div>
+  <div class="banner">cron の会話: ✓ 送信・停止は可 / 削除は履歴から削除</div>
+  <div class="msg">/data を圧縮して NAS に保存して。</div>
+  <div class="msg me">tar を実行します…</div>
+  <div class="msg">NAS に接続できませんでした。</div>
+  <div class="input"><div>メッセージ</div><span class="btn">送信</span></div>
+</div><figcaption>④ 実行 = 通常の会話ビュー + パンくず</figcaption></figure>
+</div>
+
+<h2>B. Android 横</h2>
+<p class="note">左レールで切替、ジョブ一覧と詳細を2ペイン化。実行を開くと詳細の右側に会話。</p>
+<div class="row">
+<figure class="fig"><div class="phone land" style="flex-direction:row">
+  <div style="width:56px;background:var(--card);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:14px;align-items:center;padding-top:14px;font-size:20px">💬<span style="color:var(--pri)">⏰</span>⚙</div>
+  <div class="col" style="flex:0 0 230px;border-right:1px solid var(--line)">
+    <div class="appbar">cron</div>
+    <div class="item sel"><div class="m"><div class="t">週次バックアップ</div><div class="s">毎週日曜 03:00</div></div><span class="dot err"></span></div>
+    <div class="item"><div class="m"><div class="t">朝のニュース要約</div><div class="s">毎日 07:00</div></div><span class="dot ok"></span></div>
+    <div class="item"><div class="m"><div class="t">株価チェック</div><div class="s">平日 */30 分</div></div><span class="dot run"></span></div>
+  </div>
+  <div class="col">
+    <div class="appbar">週次バックアップ</div>
+    <div class="kv" style="padding:6px 14px">毎週日曜 03:00 ・ 次回 12/21</div>
+    <div class="item"><span class="dot err"></span><div class="m"><div class="t">12/14 03:00</div><div class="s">失敗: NAS に接続できません</div></div>›</div>
+    <div class="item"><span class="dot ok"></span><div class="m"><div class="t">12/07 03:00</div><div class="s">完了: 2.1GB</div></div>›</div>
+  </div>
+</div><figcaption>横向き: レール + ジョブ一覧 + 詳細</figcaption></figure>
+</div>
+
+<h2>C. PC</h2>
+<p class="note">左サイドバーに「会話 / cron」。cron 選択時は「ジョブ一覧 | 詳細+実行履歴 | 会話」の同一画面。</p>
+<div class="row">
+<figure class="fig"><div class="phone pc">
+  <div class="side">
+    <div class="appbar">Hermes</div>
+    <div class="item"><div class="m">💬 会話</div></div>
+    <div class="item sel"><div class="m">⏰ cron <span class="badge err">2</span></div></div>
+    <div class="item"><div class="m">⚙ 設定</div></div>
+  </div>
+  <div class="col" style="flex:0 0 240px;border-right:1px solid var(--line)">
+    <div class="appbar">cron ジョブ</div>
+    <div class="chips" style="padding-top:8px"><span class="chip on">すべて</span><span class="chip">失敗 2</span></div>
+    <div class="item sel"><div class="m"><div class="t">週次バックアップ</div><div class="s">毎週日曜 03:00</div></div><span class="dot err"></span></div>
+    <div class="item"><div class="m"><div class="t">朝のニュース要約</div><div class="s">毎日 07:00</div></div><span class="dot ok"></span></div>
+    <div class="item"><div class="m"><div class="t">株価チェック</div><div class="s">平日 */30 分</div></div><span class="dot run"></span></div>
+  </div>
+  <div class="col" style="flex:0 0 240px;border-right:1px solid var(--line)">
+    <div class="appbar">週次バックアップ</div>
+    <div class="card"><b>説明</b><div class="kv">/data を圧縮して NAS に保存</div></div>
+    <div class="card"><b>スケジュール</b><div class="kv">毎週日曜 03:00 ・ 有効</div></div>
+    <div class="item sel"><span class="dot err"></span><div class="m"><div class="t">12/14 03:00</div><div class="s">失敗</div></div></div>
+    <div class="item"><span class="dot ok"></span><div class="m"><div class="t">12/07 03:00</div><div class="s">完了</div></div></div>
+  </div>
+  <div class="col">
+    <div class="appbar">12/14 03:00 の実行 <span class="sp"></span>⋮</div>
+    <div class="crumb">⏰ cron › 週次バックアップ</div>
+    <div class="msg">/data を圧縮して NAS に保存して。</div>
+    <div class="msg me">tar を実行します…</div>
+    <div class="msg">NAS に接続できませんでした。</div>
+    <div class="input"><div>メッセージ</div><span class="btn">送信</span></div>
+  </div>
+</div><figcaption>PC: 3ペイン</figcaption></figure>
+</div>
+
+<h2>D. 補足パターン</h2>
+<div class="row">
+<figure class="fig"><div class="phone" style="height:300px">
+  <div class="appbar">会話を検索: "backup"</div>
+  <div class="chips" style="padding-top:8px"><span class="chip on">会話 2</span><span class="chip">cron 5</span></div>
+  <div class="item"><div class="ico">💬</div><div class="m"><div class="t">バックアップ設計</div></div></div>
+  <div class="item"><div class="ico">⏰</div><div class="m"><div class="t"><span class="tag">cron</span>週次バックアップ</div><div class="s">12/14 失敗 ほか4件</div></div></div>
+</div><figcaption>検索: 会話/cron を切替。別枠の件数を表示</figcaption></figure>
+
+<figure class="fig"><div class="phone" style="height:300px">
+  <div class="appbar" style="background:var(--priBg)">🔔 週次バックアップが失敗</div>
+  <div class="card"><div class="kv">通知タップ →</div><b>④実行画面を開く</b><div class="kv">戻る → ③ジョブ詳細 → ②一覧</div></div>
+  <div class="card"><div class="kv">ジョブ不明の cron 会話</div><b>通常の「会話」一覧に残す</b></div>
+</div><figcaption>通知・フォールバック</figcaption></figure>
+</div>
+</body>
+</html>

@@ -196,13 +196,126 @@ pub struct SessionRow {
     pub last_reply: String,
 }
 
+/// The job a conversation id names, if it is a cron run's (see [`SessionRow::cron_job`]).
+pub fn cron_job_of(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix("cron_")?;
+    let digits = |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
+    let (rest, time) = rest.rsplit_once('_')?;
+    let (job, date) = rest.rsplit_once('_')?;
+    (!job.is_empty() && digits(date, 8) && digits(time, 6)).then_some(job)
+}
+
 impl SessionRow {
+    /// The cron job this conversation is a run of, when its id names one (the older
+    /// `cron_<job>_<date>_<time>` form). Current runs have opaque `local-<hash>` ids: which job they
+    /// belong to is only known from the cron run history.
+    pub fn cron_job(&self) -> Option<&str> {
+        cron_job_of(&self.id)
+    }
+
+    /// A cron run, whether or not its id names its job. Rows from another source that cannot be
+    /// placed stay among the conversations.
+    pub fn is_cron(&self) -> bool {
+        self.source.eq_ignore_ascii_case("cron") || self.cron_job().is_some()
+    }
+
     /// Whether what is listed about the conversation holds `query`, which is in lower case.
     pub fn matches(&self, query: &str) -> bool {
         [&self.title, &self.preview, &self.last_reply, &self.cwd, &self.model, &self.source]
             .iter()
             .any(|field| field.to_lowercase().contains(query))
     }
+}
+
+/// One scheduled job, as `cron.manage` lists it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CronJob {
+    pub id: String,
+    pub name: String,
+    /// What the job asks of the agent, cut short by the Gateway.
+    pub prompt: String,
+    pub schedule: String,
+    pub next_run: String,
+    pub last_run: String,
+    /// `ok`, `error` ...; empty before the first run.
+    pub last_status: String,
+    pub last_error: String,
+    /// `scheduled`, `paused` ...
+    pub state: String,
+    pub enabled: bool,
+}
+
+impl CronJob {
+    pub fn failed(&self) -> bool {
+        !self.last_error.is_empty() || matches!(self.last_status.as_str(), "error" | "failed")
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        [&self.name, &self.prompt, &self.schedule, &self.id].iter().any(|field| field.to_lowercase().contains(query))
+    }
+}
+
+/// Decodes a `cron.manage` list. `None` when it is not one (an error included).
+pub fn cron_jobs(result: &Value) -> Option<Vec<CronJob>> {
+    if result.get("success").and_then(Value::as_bool) == Some(false) || result.get("error").is_some_and(|e| !e.is_null()) {
+        return None;
+    }
+    let jobs = result.get("jobs")?.as_array()?;
+    Some(
+        jobs.iter()
+            .filter_map(|job| {
+                let id = text(job, "job_id");
+                (!id.is_empty()).then(|| CronJob {
+                    name: text(job, "name"),
+                    prompt: text(job, "prompt_preview"),
+                    schedule: text(job, "schedule"),
+                    next_run: text(job, "next_run_at"),
+                    last_run: text(job, "last_run_at"),
+                    last_status: text(job, "last_status"),
+                    last_error: text(job, "last_error"),
+                    state: text(job, "state"),
+                    enabled: job.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                    id,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Decodes a job's run history (`GET /api/cron/jobs/{job}/runs`). Script-only outputs have no
+/// conversation to open and are left out. `None` when the reply is not a run list.
+pub fn cron_runs(result: &Value) -> Option<Vec<SessionRow>> {
+    let runs = result.get("runs")?.as_array()?;
+    Some(
+        runs.iter()
+            .filter_map(|row| {
+                let id = [text(row, "session_id"), text(row, "id")].into_iter().find(|id| !id.is_empty())?;
+                if id.starts_with("cron_output:") {
+                    return None;
+                }
+                Some(SessionRow {
+                    title: text(row, "title"),
+                    preview: text(row, "preview"),
+                    messages: row.get("message_count").and_then(Value::as_u64).unwrap_or(0),
+                    running: row
+                        .get("running")
+                        .and_then(Value::as_bool)
+                        .or_else(|| row.get("is_active").and_then(Value::as_bool))
+                        .unwrap_or(false),
+                    last_active: ["last_active_at", "last_active", "started_at"]
+                        .iter()
+                        .find_map(|key| row.get(key).and_then(Value::as_f64))
+                        .unwrap_or(0.0),
+                    pinned: row.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+                    cwd: text(row, "cwd"),
+                    model: text(row, "model"),
+                    source: text(row, "source"),
+                    last_reply: text(row, "last_reply"),
+                    id,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// What a resident conversation is doing now.
@@ -732,6 +845,55 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_cron_run_names_its_job() {
+        let run = |id: &str| SessionRow { id: id.into(), ..Default::default() };
+        assert_eq!(run("cron_ab12cd_20261218_070000").cron_job(), Some("ab12cd"));
+        assert_eq!(run("cron_my_job_1_20261218_070000").cron_job(), Some("my_job_1"));
+        for other in ["20261218_070000_ab", "cron_ab12cd", "cron_20261218_070000", "cron_j_2026_070000", "xcron_j_20261218_070000", "cron_j_20261218_07000x"] {
+            assert_eq!(run(other).cron_job(), None, "{other}");
+        }
+        assert!(run("cron_ab12cd_20261218_070000").is_cron());
+        // Current runs have opaque ids: their source still says they are cron runs.
+        let current = SessionRow { id: "local-abc".into(), source: "cron".into(), ..Default::default() };
+        assert_eq!(current.cron_job(), None);
+        assert!(current.is_cron());
+        assert!(!SessionRow { id: "local-chat".into(), source: "cli".into(), ..Default::default() }.is_cron());
+    }
+
+    #[test]
+    fn a_jobs_runs_are_read_and_script_outputs_are_left_out() {
+        let listed = json!({"limit": 50, "runs": [
+            {"id": "local-abc", "source": "cron", "title": "run", "message_count": 2, "is_active": true, "last_active": 300.0, "cron_job_id": "j1"},
+            {"id": "cron_j1_20261218_070000", "source": "cron", "title": "older", "message_count": 2, "ended_at": 200.0, "started_at": 100.0, "last_active": 200.0},
+            {"id": "cron_output:j1:2026-12-18_07-00-00", "source": "cron_output", "title": "FAILED"},
+            {"title": "no id"},
+        ]});
+        let runs = cron_runs(&listed).unwrap();
+        let ids: Vec<&str> = runs.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["local-abc", "cron_j1_20261218_070000"]);
+        assert!(runs[0].is_cron() && runs[0].running);
+        assert_eq!((runs[0].messages, runs[0].last_active), (2, 300.0));
+        assert_eq!(runs[1].last_active, 200.0);
+        assert_eq!(cron_runs(&json!({})), None);
+    }
+
+    #[test]
+    fn cron_jobs_are_read_and_a_failure_is_not_a_list() {
+        let listed = json!({"success": true, "jobs": [
+            {"job_id": "a1", "name": "morning", "prompt_preview": "digest", "schedule": "daily 07:00", "last_status": "ok", "enabled": true},
+            {"job_id": "b2", "last_status": "error", "last_error": "x", "enabled": false},
+            {"name": "no id"},
+        ]});
+        let jobs = cron_jobs(&listed).unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!((jobs[0].name.as_str(), jobs[0].schedule.as_str(), jobs[0].failed()), ("morning", "daily 07:00", false));
+        assert!(jobs[1].failed() && !jobs[1].enabled);
+        assert!(jobs[0].matches("digest"));
+        assert_eq!(cron_jobs(&json!({"success": false, "error": "no"})), None);
+        assert_eq!(cron_jobs(&json!({})), None);
+    }
 
     #[test]
     fn media_lines_name_pictures_by_absolute_path() {
