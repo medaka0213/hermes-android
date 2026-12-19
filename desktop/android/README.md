@@ -34,6 +34,24 @@ adb shell am start -n io.github.medaka0213.hermes.lite/.HermesActivity
 
 `--bench` などの計測用の出力と、起動・会話を開いたときの時間は logcat のタグ `hermes` に出ます（`adb logcat -s hermes`）。使い終わったら `run-as ... rm -f files/args files/session-token` で消してください。
 
+### 実機 QA 用の一時 Webapp
+
+本番の Gateway を使わず、この PC に使い捨ての Webapp を立てて実機からサインインできます。`qa-webapp.sh` は別の HOME と HERMES_HOME で Gateway を起動するので、メッセージング用のトークンや LLM の認証は引き継ぎません（会話は空から始まります）。
+
+```sh
+export ADB="adb -s <端末のシリアル>"        # 複数端末や別の adb サーバーがあるときだけ
+HERMES_QA_HOST=<この PC の Tailscale アドレス> desktop/android/qa-webapp.sh up
+# 表示された URL（http://127.0.0.1:9130）、ユーザー名 qa、パスワードのファイルを使って端末でサインイン
+desktop/android/qa-webapp.sh status
+desktop/android/qa-webapp.sh down    # 止めて、reverse とパスワードのファイルを消す
+```
+
+- 待ち受けは Tailscale などの個別アドレスにします。`127.0.0.1` だけだとパスワードでのサインインが 403 になります。端末からは `adb reverse` で `127.0.0.1` に届きます。HTTP は `127.0.0.1` だけ許されるので、この経路を使います。
+- パスワードは `~/.cache/hermes-android-qa/password`（0600）にだけ置き、表示しません。端末では手で入力してください。
+- `.qa` の APK は debuggable ではないので、`adb run-as` で引数ファイルやトークンを置く方法は使えません（この README の上の例は debuggable ビルド向け）。サインインは画面から行います。
+- 端末の文字入力は IME の状態に左右されます。日本語入力のままだと `qa` が「くぁ」になり、`:` が `+` になります。英字モードに切り替えてから入力し、`:` は `adb shell input keyevent 75`（Shift なし。Gboard の日本語配列で確認）で送ってください。`input text` の `:` は `+` になります。フィールドのクリアは `input keycombination 113 29` の後に `keyevent 67`。サインインは「サインイン」を押します（Enter では送信されません）。
+- 戻るキーを押すとサインイン画面から外れてランチャーに戻るので、サインイン中は戻るキーを使わないでください。
+
 ## 画面と操作
 
 - 幅が 640 dp より狭い（縦持ち）ときは一覧と会話を 1 画面ずつ出し、会話の左上「‹ 一覧」か戻るキーで一覧へ戻ります。一覧では前のスクロール位置と選択が残ります。一覧で戻るとアプリを閉じます
