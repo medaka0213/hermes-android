@@ -883,9 +883,10 @@ impl App {
             self.note(&session, STEER_UNCONFIRMED.into());
         }
         self.chat.responding = None;
+        let in_flight = self.chat.encoding.is_some() || self.chat.attaching.is_some();
         self.chat.attaching = None;
         self.chat.encoding = None;
-        let dropped_images = self.chat.has_attachments() || !self.chat.attach_queue.is_empty() || self.chat.pending_picks > 0;
+        let dropped_images = in_flight || self.chat.has_attachments() || !self.chat.attach_queue.is_empty() || self.chat.pending_picks > 0;
         self.chat.attachments.clear();
         self.chat.attach_queue.clear();
         self.chat.pending_picks = 0;
@@ -2439,6 +2440,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_last_read_still_encodes_the_picture_already_read() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        t.app.chat.pick_id = Some(4);
+        t.app.chat.pick_scope = Some(images::ImageScope { session: "s".into(), profile: t.app.profiles.chosen.clone(), account: t.app.context.clone() });
+        let _ = t.app.update(Msg::Picked(Picked::Expect { id: 4, count: 2 }));
+        let _ = t.app.update(Msg::Picked(Picked::File { id: 4, name: "a.png".into(), bytes: vec![1, 2, 3] }));
+        assert!(t.app.chat.encoding.is_none(), "the second read has not arrived");
+        let _ = t.app.update(Msg::Picked(Picked::Failed { id: 4 }));
+        assert!(t.app.chat.encoding.is_some(), "the picture already read is encoded");
+        assert!(t.app.chat.attach_queue.is_empty());
+    }
+
+    #[test]
     fn enter_does_not_steer_while_a_picture_is_encoding() {
         let mut t = Bench::new();
         t.open();
@@ -2462,6 +2478,10 @@ mod tests {
         t.app.chat.attachments.push(images::Attachment { path: "/tmp/a.png".into(), name: "a.png".into(), thumb: picture().thumb });
         t.app.chat_disconnected();
         assert!(t.app.chat.attachments.is_empty());
+        assert_eq!(t.app.chat.notice.as_deref(), Some("接続が切れたため、添付画像は外れました。もう一度選んでください"));
+        t.app.chat.notice = None;
+        t.app.chat.encoding = Some(1);
+        t.app.chat_disconnected();
         assert_eq!(t.app.chat.notice.as_deref(), Some("接続が切れたため、添付画像は外れました。もう一度選んでください"));
     }
 }

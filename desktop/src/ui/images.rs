@@ -218,7 +218,11 @@ impl App {
         }
         match picked {
             Picked::Expect { .. } => return Task::none(),
-            Picked::Failed { .. } => self.chat.notice = Some("画像を添付できませんでした".into()),
+            Picked::Failed { .. } => {
+                self.chat.notice = Some("画像を添付できませんでした".into());
+                // The last read of this launch may have failed after earlier pictures were queued.
+                return self.pump_images();
+            }
             Picked::File { name, bytes, .. } => {
                 let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else { return Task::none() };
                 if self.chat.attach_queue.len() >= ATTACH_QUEUE {
