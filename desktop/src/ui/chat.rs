@@ -1220,8 +1220,15 @@ impl App {
         } else {
             column![].into()
         };
+        // The picker is only drawn with the panel; a response that landed while the
+        // controls were collapsed must not float over the collapsed composer.
+        let picker = if self.chat.controls_open {
+            self.picker_view()
+        } else {
+            column![].into()
+        };
         let above: Vec<Element<'_, Msg>> = std::iter::once(panel)
-            .chain([self.picker_view(), self.attachment_bar()])
+            .chain([picker, self.attachment_bar()])
             .chain([self.clip_view(), self.command_view()].into_iter().flatten())
             .collect();
         let commands: Element<'_, Msg> = Column::with_children(above).spacing(6).into();
@@ -1363,6 +1370,34 @@ mod tests {
 
         let _ = t.app.update(Msg::ToggleControls);
         assert!(t.app.chat.controls_open);
+    }
+
+    #[test]
+    fn a_pending_picker_response_does_not_reopen_collapsed_controls() {
+        let mut t = Bench::new();
+        t.open();
+        t.app.opening = false;
+        let _ = t.app.update(Msg::ToggleControls);
+        assert!(t.app.chat.controls_open);
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::Models));
+        let (id, _) = t.call("model.options");
+        let _ = t.app.update(Msg::ToggleControls);
+        assert!(!t.app.chat.controls_open, "the controls collapse before the answer");
+
+        t.answer(id, Reply::Value(json!({
+            "model": "anthropic/claude-opus-4-6",
+            "providers": [{"name": "Anthropic", "authenticated": true, "models": ["claude-opus-4-6"]}]
+        })));
+        assert!(!t.app.chat.controls_open);
+        assert!(
+            matches!(t.app.chat.picker, super::controls::Picker::Closed),
+            "a late answer must not reopen the list"
+        );
+        assert_eq!(
+            t.app.chat.live.as_ref().unwrap().model,
+            "anthropic/claude-opus-4-6",
+            "the active model still applies"
+        );
     }
 
     #[test]
@@ -2241,6 +2276,7 @@ mod tests {
         t.app.opening = false;
         t.event(1, "session.info", json!({"model": "anthropic/claude-sonnet-4-6", "reasoning_effort": "medium", "cwd": "/work/alpha", "branch": "main"}));
         assert_eq!(t.app.chat.live.as_ref().unwrap().model, "anthropic/claude-sonnet-4-6");
+        let _ = t.app.update(Msg::ToggleControls);
         let _ = t.app.update(Msg::Control(controls::ControlMsg::Models));
         let (id, params) = t.call("model.options");
         assert_eq!(params["session_id"], "s");

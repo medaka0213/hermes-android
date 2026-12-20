@@ -115,6 +115,10 @@ impl App {
             return;
         }
         self.chat.notice = None;
+        if !self.chat.controls_open {
+            // The panel is closed: keep the active model but don't reopen the list.
+            return;
+        }
         self.chat.picker = Picker::Models(choices);
     }
 
@@ -152,8 +156,10 @@ impl App {
             return;
         };
         if applied.confirm_required {
-            let message = if applied.confirm_message.is_empty() { model.clone() } else { applied.confirm_message };
-            self.chat.picker = Picker::Confirm { model, message };
+            if self.chat.controls_open {
+                let message = if applied.confirm_message.is_empty() { model.clone() } else { applied.confirm_message };
+                self.chat.picker = Picker::Confirm { model, message };
+            }
             return;
         }
         let value = if applied.value.is_empty() { model } else { applied.value };
@@ -229,6 +235,10 @@ impl App {
             return;
         }
         self.chat.notice = None;
+        if !self.chat.controls_open {
+            // The panel is closed: don't reopen the folder list.
+            return;
+        }
         self.chat.pending_folders = folders.clone();
         self.chat.picker = Picker::Folders(folders);
     }
