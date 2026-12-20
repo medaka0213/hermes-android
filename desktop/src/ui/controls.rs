@@ -115,6 +115,10 @@ impl App {
             return;
         }
         self.chat.notice = None;
+        if !self.chat.controls_open {
+            // The panel is closed: keep the active model but don't reopen the list.
+            return;
+        }
         self.chat.picker = Picker::Models(choices);
     }
 
@@ -152,8 +156,10 @@ impl App {
             return;
         };
         if applied.confirm_required {
-            let message = if applied.confirm_message.is_empty() { model.clone() } else { applied.confirm_message };
-            self.chat.picker = Picker::Confirm { model, message };
+            if self.chat.controls_open {
+                let message = if applied.confirm_message.is_empty() { model.clone() } else { applied.confirm_message };
+                self.chat.picker = Picker::Confirm { model, message };
+            }
             return;
         }
         let value = if applied.value.is_empty() { model } else { applied.value };
@@ -229,6 +235,10 @@ impl App {
             return;
         }
         self.chat.notice = None;
+        if !self.chat.controls_open {
+            // The panel is closed: don't reopen the folder list.
+            return;
+        }
         self.chat.pending_folders = folders.clone();
         self.chat.picker = Picker::Folders(folders);
     }
@@ -267,7 +277,9 @@ impl App {
         self.chat.notice = Some(format!("作業フォルダー：{}", controls::short_path(&path)));
     }
 
-    pub(super) fn control_bar(&self) -> Element<'_, Msg> {
+    /// The model, the effort, the working folder and the image button, shown when the composer's
+    /// controls are expanded. The toggle that opens and collapses them sits beside the input.
+    pub(super) fn controls_panel(&self) -> Element<'_, Msg> {
         let Some(live) = &self.chat.live else { return column![].into() };
         let free = self.controls_free(false);
         let model = match self.chat.control_busy {
@@ -287,11 +299,25 @@ impl App {
         let model = self.command(model, model_msg, false);
         let effort = self.command(effort, effort_msg, false);
         let folder = self.command(folder, folder_msg, false);
+        let attach = self.image_attach_button();
         if self.narrow() {
-            column![model, effort, folder].spacing(4).width(Fill).into()
+            column![model, effort, folder, attach].spacing(4).width(Fill).into()
         } else {
-            row![model, effort, folder].spacing(8).into()
+            row![model, effort, folder, attach].spacing(8).into()
         }
+    }
+
+    /// The image button, with the same idle and busy rules as the composer's send path.
+    fn image_attach_button(&self) -> Element<'_, Msg> {
+        let live = self.chat.live.as_ref();
+        let waiting = live.is_some_and(|l| l.waiting());
+        let steering = self.selected.as_ref().is_some_and(|s| self.chat.steering.contains(s));
+        let busy_image = self.chat.image_busy();
+        let idle = self.gateway.is_some() && live.is_some()
+            && self.chat.sending.is_none() && !steering && !waiting && !busy_image;
+        let can_attach = idle && !self.chat.answering() && self.opts.pick_images.is_some();
+        let label = if busy_image { "画像を添付中…" } else { "画像" };
+        self.command(label, can_attach.then_some(Msg::ImageOp(super::images::ImageMsg::Pick)), false)
     }
 
     pub(super) fn picker_view(&self) -> Element<'_, Msg> {
