@@ -46,7 +46,7 @@ pub(super) struct Chat {
     /// The receipt of the last prompt sent: it is shown as a row, not as queued too.
     sent: Option<String>,
     /// Conversations whose running turn is being steered.
-    steering: HashSet<String>,
+    pub(super) steering: HashSet<String>,
     stopping: bool,
     /// The selection a conversation is being made for.
     creating: Option<u64>,
@@ -103,6 +103,9 @@ pub(super) struct Chat {
     pub(super) pending_folders: Vec<hermes_core::controls::Folder>,
     /// The todo card is open.
     pub(super) todos_open: bool,
+    /// The model, effort, folder and image controls are expanded. Collapsed by default, so the
+    /// composer keeps the input and the send button in view on a phone.
+    pub(super) controls_open: bool,
     /// Subagents seen live, filed under the call that spawned them.
     delegated: HashMap<String, Vec<Subagent>>,
     delegated_order: VecDeque<String>,
@@ -1209,10 +1212,16 @@ impl App {
             };
             self.command(label, (idle && (has_text || files)).then_some(Msg::Submit), true)
         };
-        // Controls, the picker and attached pictures sit in this first place, so the editor below
-        // stays the third child and keeps its focus.
-        let above: Vec<Element<'_, Msg>> = [self.control_bar(), self.picker_view(), self.attachment_bar()]
-            .into_iter()
+        // The controls sit in their own collapsible panel, collapsed by default, so the composer
+        // keeps the input and the send button in view. The picker and attached pictures stay above
+        // the editor.
+        let panel = if self.chat.controls_open {
+            self.controls_panel()
+        } else {
+            column![].into()
+        };
+        let above: Vec<Element<'_, Msg>> = std::iter::once(panel)
+            .chain([self.picker_view(), self.attachment_bar()])
             .chain([self.clip_view(), self.command_view()].into_iter().flatten())
             .collect();
         let commands: Element<'_, Msg> = Column::with_children(above).spacing(6).into();
@@ -1233,20 +1242,25 @@ impl App {
             (_, Some(note)) => text(note.as_str()).size(12).style(text::secondary).into(),
             (_, None) => Column::new().into(),
         };
-        let line = row![self.editor(placeholder), primary].spacing(8).align_y(iced::Alignment::End);
-        let attach_label = if busy_image { "画像を添付中…" } else { "画像" };
-        let can_attach = idle && !answering && self.opts.pick_images.is_some();
-        let attach = self.command(attach_label, can_attach.then_some(Msg::ImageOp(super::images::ImageMsg::Pick)), false);
-        let more: Element<'_, Msg> = if answering && running {
+        // The toggle stays beside the input: "+" while the controls are collapsed, "−" while they
+        // are expanded. It shows only that sign, so the composer does not grow just to reach it.
+        let toggle = self.command(
+            if self.chat.controls_open { "−" } else { "+" },
+            Some(Msg::ToggleControls),
+            false,
+        );
+        let line = row![toggle, self.editor(placeholder), primary].spacing(8).align_y(iced::Alignment::Center);
+        let more: Element<Msg> = if answering && running {
             container(self.command(stop_label, stop, false)).align_right(Fill).into()
         } else if running && has_text && !files {
             let queue = self.command("予約", idle.then_some(Msg::Queue), false);
             let stop = self.command(stop_label, stop, false);
-            container(row![attach, queue, stop].spacing(8)).align_right(Fill).into()
+            container(row![queue, stop].spacing(8)).align_right(Fill).into()
         } else if running && files {
-            container(row![attach, self.command(stop_label, stop, false)].spacing(8)).align_right(Fill).into()
+            container(self.command(stop_label, stop, false)).align_right(Fill).into()
         } else {
-            container(attach).align_left(Fill).into()
+            // Idle: the image button lives in the controls panel, so this row stays empty.
+            container(column![]).into()
         };
         container(column![commands, note, line, more].spacing(4)).padding([6, 10]).width(Fill).into()
     }
@@ -1330,6 +1344,25 @@ mod tests {
 
     fn receipt(status: &str) -> Reply {
         Reply::Value(json!({"admission_id": "a", "status": status}))
+    }
+
+    #[test]
+    fn the_composer_controls_start_collapsed_and_the_toggle_opens_them() {
+        let mut t = Bench::new();
+        t.open();
+        assert!(!t.app.chat.controls_open, "the controls start collapsed");
+
+        let _ = t.app.update(Msg::ToggleControls);
+        assert!(t.app.chat.controls_open);
+
+        // A picker left open would float over the now-empty controls row, so collapsing closes it.
+        t.app.chat.picker = super::controls::Picker::Models(vec![]);
+        let _ = t.app.update(Msg::ToggleControls);
+        assert!(!t.app.chat.controls_open);
+        assert!(matches!(t.app.chat.picker, super::controls::Picker::Closed));
+
+        let _ = t.app.update(Msg::ToggleControls);
+        assert!(t.app.chat.controls_open);
     }
 
     #[test]

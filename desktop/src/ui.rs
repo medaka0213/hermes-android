@@ -566,6 +566,8 @@ pub enum Msg {
     ImageOp(images::ImageMsg),
     /// The model, the effort, the working directory, or the todo list.
     Control(controls::ControlMsg),
+    /// Shows or hides the composer's model, effort, folder and image controls.
+    ToggleControls,
 }
 
 fn scroller_id() -> iced::widget::Id {
@@ -1436,6 +1438,14 @@ impl App {
             Msg::Picked(picked) => return self.on_picked(picked),
             Msg::ImageOp(msg) => return self.on_image(msg),
             Msg::Control(msg) => return self.on_control(msg),
+            Msg::ToggleControls => {
+                self.chat.controls_open = !self.chat.controls_open;
+                if !self.chat.controls_open {
+                    // A picker left open would float over the now-empty controls row.
+                    self.chat.picker = controls::Picker::Closed;
+                    self.chat.pending_folders.clear();
+                }
+            }
             // One asked for by an account or profile since left is for nobody.
             Msg::Image { epoch, .. } if epoch != self.image_epoch => {}
             Msg::Image { path, result, .. } => {
