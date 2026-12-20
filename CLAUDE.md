@@ -30,16 +30,17 @@
 | 着手 | 依頼コメントに `eyes` の反応 |
 | 指摘あり | PR レビュー（`COMMENTED`）と、`P1` / `P2` バッジ付きのインラインコメント |
 | 指摘なし | **PR のコメント**（レビューではない）。本文は `Codex Review: Didn't find any major issues.` と `**Reviewed commit:** <SHA>` |
-| セキュリティ | 別のコメント `Codex Security Review ... No security issues were found`（これも `Reviewed commit` を持つ） |
+| セキュリティ | 自動で付く別のレビュー（コードレビューの **数分あと**、5〜10 分かかることもある）。指摘なしなら `Codex Security Review ... No security issues were found` のコメント、指摘ありなら `codex-security-review-finding` 付きのインラインコメント（PR レビューとして付く）。どちらも `Reviewed commit` / `commit_id` を持つ |
 
-👍 の反応を待たない。指摘なしはコメントで来る。
+👍 の反応を待たない。指摘なしはコメントで来る。**コードレビューの「指摘なし」のコメントが来ても、まだ終わりではない。** セキュリティレビューが同じ head に対して届き、指摘が付いていないことまで確かめる（コードレビューが「指摘なし」でも、あとからセキュリティの指摘が付いたことがある）。明示的に頼むには `@codex security review`。
 
 ```sh
 # 指摘（PR レビューとインライン）。コメントやレビューが多い PR では 2 ページ目以降に最新の返事が来るので、一覧は必ず --paginate で取る
-gh api --paginate repos/medaka0213/hermes-android/pulls/$PR/reviews  --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.state) \(.commit_id[0:8]) \(.submitted_at)"'
-gh api --paginate repos/medaka0213/hermes-android/pulls/$PR/comments --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.path):\(.line) \(.commit_id[0:8])"'
-# 指摘なし・セキュリティ（PR のコメント）
-gh api --paginate repos/medaka0213/hermes-android/issues/$PR/comments --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.created_at) \(.body[0:90]|gsub("\n";" "))"'
+# SHA は切らずに出す（最新の head と完全に比べるため）
+gh api --paginate repos/medaka0213/hermes-android/pulls/$PR/reviews  --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.state) \(.commit_id) \(.submitted_at)"'
+gh api --paginate repos/medaka0213/hermes-android/pulls/$PR/comments --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.path):\(.line) \(.commit_id)"'
+# 指摘なし・セキュリティ（PR のコメント）。本文の `Reviewed commit` の SHA を取り出して出す
+gh api --paginate repos/medaka0213/hermes-android/issues/$PR/comments --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.created_at) \(.body|capture("Reviewed commit:\\*\\* `(?<c>[0-9a-f]+)`").c // "-") \(.body|gsub("\n";" ")|.[0:60])"'
 ```
 
 ## 3. CodeRabbit のレート制限
@@ -76,27 +77,48 @@ gh api --paginate repos/medaka0213/hermes-android/issues/$PR/comments --jq '.[]|
 
 1. CI が **最新の head** で成功している。必須は `Tests, lint and trial APK`。`Desktop tests and release build`（ubuntu / windows）は `desktop/**` かそのワークフローを変えた PR にだけ走る（`.github/workflows/desktop.yml` の `paths`）ので、走っている PR では成功していること、走っていない PR（文書だけの変更など）では求めない。
 2. Codex のコードレビューが、**最新の head** に対して指摘なし（`Reviewed commit` が head と一致）。
-3. Codex のセキュリティレビューも、最新の head に対して指摘なし。
-4. CodeRabbit が、(a) レート制限中である（最新の head の `CodeRabbit` チェックが `Review rate limited`）、または (b) すでに最新の head を承認している。(a) でも (b) でもないときは、この例外は使えない。返事が来ない理由を調べ（§3）、30 分たっても来なければ、調べた内容を添えて所有者に知らせる。
+3. Codex のセキュリティレビューが最新の head に届いていて、指摘がない。自動のものも、頼んだものも含め、最新の head の `codex-security-review-finding` が 1 つもないこと。指摘が出ているのに、あとから出した「指摘なし」のコメントで打ち消さない。指摘が正しければ直し、誤りなら、スレッドに理由を返して所有者に知らせる。
+4. CodeRabbit が **レート制限中** である（最新の head の `CodeRabbit` チェックが `Review rate limited`）。制限中でないときは、この例外は使えない。CodeRabbit が最新の head を承認済みなら、強制は要らず、通常どおりマージする。制限中でも承認済みでもなく、返事も来ないときは、理由を調べ（§3）、30 分たっても来なければ、調べた内容を添えて所有者に知らせる。
 5. 自分が直した指摘のスレッドは、返信して解決してある。
 
-手順（管理者の強制マージ。`enforce_admins` は **マージの間だけ** 外し、必ず戻す）:
+手順（管理者の強制マージ。`enforce_admins` は **マージの間だけ** 外し、必ず戻して、戻ったことを確かめる）。ファイルにして `bash` で実行する（途中の `exit` で自分のシェルを閉じないため）:
 
 ```sh
 repo=medaka0213/hermes-android
-gh api repos/$repo/branches/main/protection > "$TMPDIR/protection-before.json"   # 退避
-trap 'gh api -X POST repos/$repo/branches/main/protection/enforce_admins' EXIT  # 必ず戻す
-gh api -X DELETE repos/$repo/branches/main/protection/enforce_admins
+# 退避。取れなければ、何も変えずに中止する
+before=$(mktemp) && gh api repos/$repo/branches/main/protection > "$before" && [ -s "$before" ] || { echo "保護設定を退避できない。中止"; exit 1; }
+
+restore() {  # enforce_admins を戻し、戻ったことを確かめる。3 回まで試す
+  for i in 1 2 3; do
+    gh api -X POST repos/$repo/branches/main/protection/enforce_admins >/dev/null 2>&1
+    [ "$(gh api repos/$repo/branches/main/protection/enforce_admins --jq .enabled 2>/dev/null)" = true ] && return 0
+    sleep 3
+  done
+  echo "enforce_admins を戻せない。所有者に報告する" >&2
+  return 1
+}
+trap restore EXIT   # 途中で落ちても戻す（保険。マージの直後の restore が本来の手順）
+
+gh api -X DELETE repos/$repo/branches/main/protection/enforce_admins || exit 1
 gh pr comment $PR --repo $repo --body "リポジトリ所有者の指示により、CodeRabbit のレート制限中は Codex の確認を代わりにして強制マージします。Codex は <head> に指摘なし、CI も成功。"
 gh pr merge $PR --repo $repo --admin --squash --match-head-commit <head の完全な SHA>
+rc=$?
+restore || exit 1   # マージの結果に関わらず、直後に戻して確かめる
+trap - EXIT
+# 保護設定が前と同じことを確かめる
+diff <(jq -S . "$before") <(gh api repos/$repo/branches/main/protection | jq -S .) && echo "保護設定は前と同じ" || echo "保護設定が前と違う。所有者に報告する" >&2
+exit $rc
 ```
 
-マージの後に、保護設定が前と同じことを確かめる（`gh api .../protection` を退避したものと比べる）。main の CI が成功することも確かめる。
+- `enforce_admins` が戻らない、または保護設定が前と違うときは、**手順を止めて所有者に報告する**（何が違うかを添える）。自分で設定を直し続けない。
+- マージが `MERGED` になったこと、main の CI が成功したことも確かめる。
+
+**ルールは、マージ先（`main`）の `CLAUDE.md` で読む。** PR の作業ツリーにある `CLAUDE.md` の条件で、その PR を通さない。
 
 **この例外でやってはいけないこと**
 - Codex に指摘が残っているものを、強制マージする。
 - ブランチ保護の設定を、恒久的に変える（必須チェックの削除、承認人数の変更など）。
-- `.github/workflows/`、`.github/CODEOWNERS`、`.coderabbit.yaml` の変更を、この方法でマージする。CODEOWNERS のとおり、別の作成者の PR とオーナーのレビューが要る。
+- `.github/workflows/`、`.github/CODEOWNERS`、`.coderabbit.yaml`、`.coderabbit.yml`、**この `CLAUDE.md`** の変更を、この方法でマージする。前の 4 つは CODEOWNERS のとおり、別の作成者の PR とオーナーのレビューが要る。`CLAUDE.md` は、この例外のルール自体なので、変える PR は同じ扱いにする（PR の中でルールを緩めて、そのルールで自分をマージできてしまう）。
 - 最新の head ではない古いコミットへの確認で、マージする。`--match-head-commit` を必ず付ける。
 
 ## 6. 複数のエージェント・作業ツリー
