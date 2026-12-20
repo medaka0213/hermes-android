@@ -4,6 +4,9 @@
 # 本番の Gateway とは別の HOME / HERMES_HOME で動かす。hermes には env -i で必要な
 # 環境変数だけを渡すので、この shell の認証情報（トークン等）は引き継がない。
 # 端末からは `adb reverse` で http://127.0.0.1:PORT に接続する（HTTP は 127.0.0.1 だけ許される）。
+# adb reverse の PC 側は loopback に届く。Gateway は特定アドレス（Tailscale 等）で待ち受けると、同じポートの
+# 127.0.0.1 にも（同じサインインのもとで）待ち受ける（loopback companion）ので、中継は要らない。
+# up / status は、その 127.0.0.1:PORT が待ち受けていてサインインできることを確かめる。
 #
 #   qa-webapp.sh up       起動。初回は使い捨てパスワードを作り、ログインを確かめる
 #   qa-webapp.sh status   待ち受け・gateway の状態・端末の reverse を表示する
@@ -26,6 +29,7 @@ PORT="${HERMES_QA_PORT:-9130}"
 HOST="${HERMES_QA_HOST:-}"
 ADB="${ADB:-adb}"
 PW_FILE="$DIR/password"
+PW_TMP="$PW_FILE.new"   # 設定が済むまでのパスワード（済んだら PW_FILE へ移す）
 PID_FILE="$QA_HERMES_HOME/gateway.pid"
 QA_USER=qa
 
@@ -71,27 +75,38 @@ stop_gateway() {
   die "gateway (pid $pid) が止まりません。状態は消していません（手で確認してください）"
 }
 
-# start_gateway ADDR: 待ち受けアドレスを指定して起動する
+# ADDR:PORT で待ち受けているか
+listening() {
+  ss -H -ltn 2>/dev/null | awk -v want="$1:$PORT" '$4 == want { found = 1 } END { exit !found }'
+}
+
+# start_gateway ADDR: 待ち受けアドレスを指定して起動する。ADDR が loopback 以外のときは、端末の reverse が
+# 届く 127.0.0.1:PORT（loopback companion）も待ち受けるまで待つ
 start_gateway() {
-  local addr="$1"
+  local addr="$1" want a ok
+  want="$addr"
+  [ "$addr" = 127.0.0.1 ] || want="$addr 127.0.0.1"
   if ! run_hermes webapp --host "$addr" --port "$PORT" --no-open --skip-build >"$DIR/start.log" 2>&1; then
     tail -n 20 "$DIR/start.log" >&2
     stop_gateway
     die "起動に失敗しました（ログ: $DIR/start.log）"
   fi
   for _ in $(seq 30); do
-    if ss -ltn 2>/dev/null | grep -q "${addr}:${PORT} "; then return 0; fi
+    ok=1
+    for a in $want; do listening "$a" || ok=0; done
+    [ "$ok" = 1 ] && return 0
     sleep 1
   done
-  die "${addr}:${PORT} で待ち受けしませんでした（ログ: $DIR/start.log）"
+  for a in $want; do
+    listening "$a" || die "${a}:${PORT} で待ち受けしませんでした（ログ: $DIR/start.log）"
+  done
 }
 
-# サインインを確かめる。端末の reverse が使う 127.0.0.1 と、この PC の待ち受けアドレスの両方を見る。
-# 200 以外は失敗にする。パスワードも応答本文も表示しない
-check_login() {
-  local host code
-  for host in 127.0.0.1 "$HOST"; do
-    code="$(python3 - "$host" "$PORT" "$PW_FILE" "$QA_USER" <<'PY'
+# login_code HOST: HOST:PORT の password-login が返した HTTP ステータスだけを表示する（つながらなければ 0）。
+# パスワードも応答本文も表示しない。パスワードを送るので、proxy の環境変数は引き継がず（env -i）、
+# urllib にも proxy を使わせない（ProxyHandler）
+login_code() {
+  env -i PATH="$PATH" python3 - "$1" "$PORT" "$PW_FILE" "$QA_USER" <<'PY'
 import json, sys, urllib.request, urllib.error
 host, port, pw_file, user = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 pw = open(pw_file).read().strip()
@@ -108,30 +123,41 @@ except urllib.error.HTTPError as e:
 except Exception:
     print(0)
 PY
-)"
-    [ "$code" = "200" ] || die "サインインを確かめられませんでした（$host: HTTP $code）"
+}
+
+# サインインを確かめる。端末の reverse が使う 127.0.0.1 と、この PC の待ち受けアドレスの両方を見て、200 以外は失敗にする
+check_login() {
+  local host code
+  for host in 127.0.0.1 "$HOST"; do
+    code="$(login_code "$host")"
+    [ "$code" = "200" ] || die "サインインを確かめられませんでした（$host:$PORT, HTTP $code）"
     echo "password-login ($host): 200"
   done
 }
 
+# 初回: パスワードを作って Hermes に設定する。生成と設定が両方済んでから $PW_FILE に移すので、途中で
+# 失敗・中断しても「ファイルはあるが未設定」にはならず、次の up でやり直せる
+setup_password() {
+  # 認証なしでは非 loopback に待ち受けできないので、初回だけ 127.0.0.1 で設定を作ってパスワードを入れる
+  (umask 077; python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(20)), end="")' >"$PW_TMP")
+  if ! ( start_gateway 127.0.0.1 && run_hermes webapp password --username "$QA_USER" --password-stdin <"$PW_TMP" >/dev/null 2>&1 ); then
+    stop_gateway
+    die "初回のパスワード設定に失敗しました（次の up でやり直します）"
+  fi
+  stop_gateway
+  mv "$PW_TMP" "$PW_FILE"
+}
+
 cmd_up() {
+  # どこで失敗・中断しても、未設定のパスワードの一時ファイルは残さない
+  trap 'rm -f "$PW_TMP"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   pick_host
   mkdir -p "$QA_HOME"
   chmod 700 "$DIR" "$QA_HOME"
   stop_gateway
-  if [ ! -f "$PW_FILE" ]; then
-    # 認証なしでは非 loopback に待ち受けできないので、初回だけ 127.0.0.1 で設定を作ってパスワードを入れる。
-    # 一時ファイルに書き、設定が済んでから本来の場所へ移す（途中で失敗しても次の up でやり直せる）
-    local tmp="$PW_FILE.new"
-    (umask 077; python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(20)), end="")' >"$tmp")
-    if ! ( start_gateway 127.0.0.1 && run_hermes webapp password --username "$QA_USER" --password-stdin <"$tmp" >/dev/null 2>&1 ); then
-      stop_gateway
-      rm -f "$tmp"
-      die "初回のパスワード設定に失敗しました（次の up でやり直します）"
-    fi
-    stop_gateway
-    mv "$tmp" "$PW_FILE"
-  fi
+  [ -f "$PW_FILE" ] || setup_password
   start_gateway "$HOST"
   check_login
   $ADB reverse "tcp:$PORT" "tcp:$PORT" >/dev/null || die "adb reverse に失敗しました（端末の接続を確認）"
@@ -149,6 +175,15 @@ cmd_status() {
   pid="$(qa_pid)"
   if [ -n "$pid" ]; then echo "gateway: running (pid $pid)"; else echo "gateway: not running"; fi
   ss -ltn 2>/dev/null | grep -E ":${PORT} " || echo "listen: none on :$PORT"
+  # 端末の adb reverse は PC の 127.0.0.1:PORT に届く。待ち受けとサインインを確かめる
+  if listening 127.0.0.1; then
+    echo "device path: 127.0.0.1:$PORT listening"
+    if [ -n "$pid" ] && [ -f "$PW_FILE" ]; then
+      echo "device path: password-login HTTP $(login_code 127.0.0.1)"
+    fi
+  else
+    echo "device path: 127.0.0.1:$PORT NOT listening (端末から届きません)"
+  fi
   $ADB reverse --list 2>/dev/null | grep -E "tcp:$PORT" || echo "adb reverse: none"
 }
 
