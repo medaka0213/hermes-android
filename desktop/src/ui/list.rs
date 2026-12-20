@@ -177,6 +177,9 @@ pub(super) struct List {
     jobs_error: Option<String>,
     /// Each cron job's runs, as the Gateway's run history lists them (`local-<hash>` runs too).
     runs: HashMap<String, Vec<SessionRow>>,
+    /// The job a run was once named by a run history. The history lists only the latest runs and
+    /// is replaced at each read, so a run that falls out of it keeps its job here.
+    run_jobs: HashMap<String, String>,
     /// Jobs whose run history is on its way.
     runs_pending: HashSet<String>,
     /// Jobs whose run history could not be read.
@@ -339,6 +342,9 @@ impl App {
             return;
         };
         self.list.runs_failed.remove(&job);
+        for run in &runs {
+            self.list.run_jobs.insert(run.id.clone(), job.clone());
+        }
         self.list.runs.insert(job.clone(), runs);
         let named = self.list.reveal.as_deref().is_some_and(|id| self.list.runs.get(&job).is_some_and(|runs| runs.iter().any(|r| r.id == id)));
         if named {
@@ -351,10 +357,11 @@ impl App {
         self.check_unread();
     }
 
-    /// A cron run: its own source says so, or a run history names the job it belongs to. Such a
-    /// row is kept out of the conversations even when session.list does not mark it as cron.
+    /// A cron run: its own source says so, or a run history named the job it belongs to (and the
+    /// name is kept). Such a row is kept out of the conversations even when session.list does not
+    /// mark it as cron.
     fn is_cron_run(&self, row: &SessionRow) -> bool {
-        row.is_cron() || self.list.runs.values().any(|runs| runs.iter().any(|r| r.id == row.id))
+        row.is_cron() || self.list.run_jobs.contains_key(&row.id)
     }
 
     /// The listed conversation with this id, among the conversations or a cron job's runs.
@@ -371,7 +378,7 @@ impl App {
                 rows.push(self.sessions.iter().find(|s| s.id == run.id).unwrap_or(run));
             }
         }
-        for row in self.sessions.iter().filter(|s| s.is_cron()) {
+        for row in self.sessions.iter().filter(|s| self.is_cron_run(s)) {
             if seen.insert(&row.id) {
                 rows.push(row);
             }
@@ -386,7 +393,7 @@ impl App {
         self.list.reveal = None;
         let job = transcript::cron_job_of(id)
             .map(str::to_string)
-            .or_else(|| self.list.runs.iter().find(|(_, runs)| runs.iter().any(|r| r.id == id)).map(|(job, _)| job.clone()));
+            .or_else(|| self.list.run_jobs.get(id).cloned());
         if let Some(job) = job {
             (self.list.tab, self.list.job) = (Tab::Cron, Some(job));
         } else if let Some(row) = self.listed_row(id) {
@@ -715,6 +722,7 @@ impl App {
     /// Takes a conversation that is no more out of the list, and closes it if it is open.
     fn remove_conversation(&mut self, session: &str) {
         self.sessions.retain(|s| s.id != session);
+        self.list.run_jobs.remove(session);
         for runs in self.list.runs.values_mut() {
             runs.retain(|r| r.id != session);
         }
@@ -1008,7 +1016,7 @@ impl App {
             if marked > 0 {
                 detail = detail.push(text(format!("● 要確認 {marked}")).size(11));
             }
-            let last = job.runs.first().map_or(0.0, |r| r.last_active);
+            let last = job.latest().unwrap_or(0.0);
             let when = ago(last, now);
             let runs = format!("実行 {} 回", job.runs.len());
             let about = if when.is_empty() { runs } else { format!("最新 {when} · {runs}") };
@@ -1056,11 +1064,12 @@ impl App {
                 views[at].runs.push(row);
             }
         }
-        for row in self.sessions.iter().filter(|s| s.is_cron()) {
+        for row in self.sessions.iter().filter(|s| self.is_cron_run(s)) {
             if seen.contains(row.id.as_str()) {
                 continue;
             }
-            if let Some(job) = row.cron_job() {
+            // The id names the job, or a run history once did (and it has since dropped the run).
+            if let Some(job) = row.cron_job().or_else(|| self.list.run_jobs.get(&row.id).map(String::as_str)) {
                 let at = match views.iter().position(|v| v.id == job) {
                     Some(at) => at,
                     None => {
@@ -1091,7 +1100,7 @@ impl App {
         }
         // A job that has run goes before one that has not; stable within each.
         views.sort_by(|a, b| {
-            let last = |v: &JobView<'_>| v.runs.first().map_or(f64::MIN, |r| r.last_active);
+            let last = |v: &JobView<'_>| v.latest().unwrap_or(f64::MIN);
             last(b).total_cmp(&last(a))
         });
         views
@@ -1169,6 +1178,11 @@ struct JobView<'a> {
 }
 
 impl JobView<'_> {
+    /// When its newest run was active. The runs are listed pinned first, so the first is not it.
+    fn latest(&self) -> Option<f64> {
+        self.runs.iter().map(|r| r.last_active).reduce(f64::max)
+    }
+
     /// Its last run failed.
     fn failed(&self) -> bool {
         self.info.is_some_and(CronJob::failed)
@@ -1423,6 +1437,46 @@ mod tests {
         assert_eq!((t.app.list.tab, t.app.list.job.as_deref()), (Tab::Cron, Some("j2")));
         let _ = t.app.update(Msg::Select("a".into()));
         assert_eq!(t.app.list.tab, Tab::Chats);
+    }
+
+    #[test]
+    fn a_run_a_history_named_stays_a_run_after_the_history_drops_it_and_a_pin_does_not_hide_the_newest() {
+        let mut t = Bench::new();
+        t.changed();
+        t.read(vec![listed("a", "morning", 200.0), listed("local-old", "old run", 100.0)]);
+        assert_eq!(t.ids(), ["a", "local-old"], "nothing says it is a run yet");
+        t.app.on_cron_runs("j1".into(), Ok(json!({"runs": [
+            {"id": "local-old", "source": "cron", "title": "old run", "message_count": 1, "last_active": 100.0, "pinned": true},
+            {"id": "local-new", "source": "cron", "title": "new run", "message_count": 1, "last_active": 300.0},
+        ]})));
+        assert_eq!(t.ids(), ["a"], "named by the history");
+        // The next read of the history no longer lists the old run (its limit), or fails.
+        t.app.on_cron_runs("j1".into(), Ok(json!({"runs": [
+            {"id": "local-new", "source": "cron", "title": "new run", "message_count": 1, "last_active": 300.0},
+        ]})));
+        t.app.on_cron_runs("j1".into(), Err("unreachable".into()));
+        assert_eq!(t.ids(), ["a"], "it does not return among the conversations");
+        let jobs = t.app.cron_jobs();
+        let named: Vec<(&str, usize)> = jobs.iter().map(|j| (j.id.as_str(), j.runs.len())).collect();
+        assert_eq!(named, [("j1", 2)], "and it stays under its job");
+        drop(jobs);
+    }
+
+    #[test]
+    fn a_job_is_as_recent_as_its_newest_run_whichever_run_is_pinned() {
+        let mut t = Bench::new();
+        t.changed();
+        t.read(vec![
+            SessionRow { id: "cron_j1_20261217_070000".into(), title: "pinned old".into(), last_active: 100.0, pinned: true, ..Default::default() },
+            listed("cron_j1_20261218_070000", "new", 300.0),
+            listed("cron_j2_20261218_030000", "middle", 200.0),
+        ]);
+        t.send(ListMsg::Tab(Tab::Cron));
+        let jobs = t.app.cron_jobs();
+        assert_eq!(jobs[0].runs[0].id, "cron_j1_20261217_070000", "inside a job, the pinned run comes first");
+        assert_eq!(jobs[0].latest(), Some(300.0));
+        let named: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(named, ["j1", "j2"], "between jobs, the newest run decides");
     }
 
     #[test]
