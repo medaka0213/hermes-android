@@ -354,6 +354,9 @@ fn text(value: &Value, key: &str) -> String {
 /// Gateway's machine to a picture. Links and other files are not ones.
 fn media_line(line: &str) -> Option<&str> {
     let path = line.trim_end_matches('\r').strip_prefix("MEDIA:")?;
+    // The Gateway's own MEDIA tags allow whitespace after the colon; replies from other
+    // agents commonly use `MEDIA: /path`, so accept both that and the glued form.
+    let path = path.trim_start_matches([' ', '\t']);
     let drive = path.as_bytes().get(1) == Some(&b':') && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
     let absolute = path.starts_with('/') || (drive && matches!(path.as_bytes().get(2), Some(b'\\' | b'/')));
     let picture = [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|kind| {
@@ -897,8 +900,8 @@ mod tests {
 
     #[test]
     fn media_lines_name_pictures_by_absolute_path() {
-        let text = "できました。\nMEDIA:/home/a/cache/図.PNG\r\nMEDIA:C:\\x\\y_1.jpg\nMEDIA:cache/a.png\nMEDIA:/etc/passwd\n  MEDIA:/a.png";
-        assert_eq!(media(text), ["/home/a/cache/図.PNG", "C:\\x\\y_1.jpg"]);
+        let text = "できました。\nMEDIA:/home/a/cache/図.PNG\r\nMEDIA:C:\\x\\y_1.jpg\nMEDIA:cache/a.png\nMEDIA:/etc/passwd\n  MEDIA:/a.png\nMEDIA: /home/a/cache/space.png";
+        assert_eq!(media(text), ["/home/a/cache/図.PNG", "C:\\x\\y_1.jpg", "/home/a/cache/space.png"]);
         assert!(without_media(text).contains("［画像: `図.PNG`］\n［画像: `y_1.jpg`］\nMEDIA:cache/a.png"));
         assert_eq!(media("ふつうの文"), Vec::<&str>::new());
     }
