@@ -35,11 +35,11 @@
 👍 の反応を待たない。指摘なしはコメントで来る。
 
 ```sh
-# 指摘（PR レビューとインライン）
-gh api repos/medaka0213/hermes-android/pulls/$PR/reviews  --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.state) \(.commit_id[0:8]) \(.submitted_at)"'
-gh api repos/medaka0213/hermes-android/pulls/$PR/comments --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.path):\(.line) \(.commit_id[0:8])"'
+# 指摘（PR レビューとインライン）。コメントやレビューが多い PR では 2 ページ目以降に最新の返事が来るので、一覧は必ず --paginate で取る
+gh api --paginate repos/medaka0213/hermes-android/pulls/$PR/reviews  --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.state) \(.commit_id[0:8]) \(.submitted_at)"'
+gh api --paginate repos/medaka0213/hermes-android/pulls/$PR/comments --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.path):\(.line) \(.commit_id[0:8])"'
 # 指摘なし・セキュリティ（PR のコメント）
-gh api repos/medaka0213/hermes-android/issues/$PR/comments --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.created_at) \(.body[0:90]|gsub("\n";" "))"'
+gh api --paginate repos/medaka0213/hermes-android/issues/$PR/comments --jq '.[]|select(.user.login=="chatgpt-codex-connector[bot]")|"\(.created_at) \(.body[0:90]|gsub("\n";" "))"'
 ```
 
 ## 3. CodeRabbit のレート制限
@@ -74,7 +74,7 @@ gh api repos/medaka0213/hermes-android/issues/$PR/comments --jq '.[]|select(.use
 
 **リポジトリ所有者の指示（2026-12-20）: CodeRabbit がレート制限中は、Codex の確認を代わりにして、強制マージしてよい。** 条件は次のすべて。
 
-1. CI が **最新の head** で成功している（必須は `Tests, lint and trial APK`。`Desktop tests and release build` の 2 つも成功していること）。
+1. CI が **最新の head** で成功している。必須は `Tests, lint and trial APK`。`Desktop tests and release build`（ubuntu / windows）は `desktop/**` かそのワークフローを変えた PR にだけ走る（`.github/workflows/desktop.yml` の `paths`）ので、走っている PR では成功していること、走っていない PR（文書だけの変更など）では求めない。
 2. Codex のコードレビューが、**最新の head** に対して指摘なし（`Reviewed commit` が head と一致）。
 3. Codex のセキュリティレビューも、最新の head に対して指摘なし。
 4. CodeRabbit が、(a) レート制限中である（最新の head の `CodeRabbit` チェックが `Review rate limited`）、または (b) すでに最新の head を承認している。(a) でも (b) でもないときは、この例外は使えない。返事が来ない理由を調べ（§3）、30 分たっても来なければ、調べた内容を添えて所有者に知らせる。
