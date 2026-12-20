@@ -27,6 +27,15 @@ struct Mark {
     failed: u64,
 }
 
+/// A conversation just left.
+#[derive(Debug, Clone, Copy)]
+struct Left {
+    /// The number of the first list read sent after.
+    first: u64,
+    /// The count of leaves when it was left: a run history read stamped with this or more was sent after.
+    tick: u64,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Marks {
     path: Option<PathBuf>,
@@ -35,9 +44,10 @@ pub(super) struct Marks {
     scope: String,
     /// The conversation on screen.
     viewing: Option<String>,
-    /// Just off screen: what a list read sent from then on says they hold was on screen. By the
-    /// number of the first such read.
-    left: HashMap<String, u64>,
+    /// Just off screen: what a read sent from then on says they hold was on screen.
+    left: HashMap<String, Left>,
+    /// Counts the times one was left, to tell which reads were sent after.
+    ticks: u64,
     /// Looked into for a failure at this many messages.
     checked: HashMap<String, u64>,
     dirty: bool,
@@ -90,50 +100,76 @@ impl Marks {
         }
     }
 
-    /// The list was read, by the read numbered `request`.
+    /// The list was read, by the read numbered `request`, and held `rows` (the tests').
+    #[cfg(test)]
     pub fn listed(&mut self, rows: &[SessionRow], request: u64) {
-        self.note(rows, Some(request));
+        self.listed_with(rows, &[], request);
     }
 
-    /// Rows that another read brought than the list's (a cron job's run history). They say nothing
-    /// of what the list read in flight will hold, so what was just left stays owed to that read,
-    /// and the rows the list has not listed are not pruned. Before the first list there is nothing
-    /// to compare with: these rows are noted along with it.
-    pub fn listed_apart(&mut self, rows: &[SessionRow]) {
-        if self.all.contains_key(&self.scope) {
-            self.note(rows, None);
-        }
-    }
-
-    /// Notes the rows; `request` is the number of the list read that brought them, if the list did.
-    fn note(&mut self, rows: &[SessionRow], request: Option<u64>) {
+    /// The list was read, by the read numbered `request`, and held `rows`. `apart` are rows that
+    /// only a cron job's run history names, as last read: they are noted with the list (the first
+    /// list holds no news for them either), but only their own history can say what of them was
+    /// seen, so they use up nothing of what is owed to this read.
+    pub fn listed_with(&mut self, rows: &[SessionRow], apart: &[SessionRow], request: u64) {
         // The first list of a server, account or profile holds no news.
-        let first = request.is_some() && !self.all.contains_key(&self.scope);
-        let marks = self.all.entry(self.scope.clone()).or_default();
+        let first = !self.all.contains_key(&self.scope);
         for row in rows {
-            let just_left = request.is_some_and(|request| self.left.get(&row.id).is_some_and(|&first| request >= first));
-            let seen = self.viewing.as_deref() == Some(&row.id) || (just_left && !row.running);
-            let known = marks.get(&row.id).copied();
-            let mark = match known {
-                Some(_) | None if seen => Mark { read: row.messages, failed: 0 },
-                Some(known) => known,
-                // One that runs has nothing to read yet; its reply is news when it is done.
-                None if first && !row.running => Mark { read: row.messages, failed: 0 },
-                None => Mark::default(),
-            };
-            if known != Some(mark) {
-                marks.insert(row.id.clone(), mark);
-                self.dirty = true;
-            }
+            let just_left = self.left.get(&row.id).is_some_and(|left| request >= left.first);
+            self.note(row, first, just_left);
         }
-        let Some(request) = request else { return };
-        self.left.retain(|_, &mut first| request < first);
+        for row in apart {
+            self.note(row, first, false);
+        }
+        // What this read listed is settled; a run only a history names stays owed to its history.
+        let covered: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        self.left.retain(|id, left| request < left.first || !covered.contains(id.as_str()));
+        let marks = self.all.entry(self.scope.clone()).or_default();
         if marks.len() > KEPT {
-            let listed: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+            let listed: HashSet<&str> = rows.iter().chain(apart).map(|r| r.id.as_str()).collect();
             marks.retain(|id, _| listed.contains(id.as_str()));
             self.dirty = true;
         }
         self.dirty |= first;
+    }
+
+    /// A cron job's run history was read, and held these runs that the list does not hold. `sent`
+    /// is what `stamp` said when it was asked for: a run just left is seen only by a history asked
+    /// for after. Before the first list there is nothing to compare with; the runs are noted with it.
+    pub fn listed_apart(&mut self, rows: &[SessionRow], sent: u64) {
+        if !self.all.contains_key(&self.scope) {
+            return;
+        }
+        for row in rows {
+            let just_left = self.left.get(&row.id).is_some_and(|left| sent >= left.tick);
+            self.note(row, false, just_left);
+            if just_left {
+                self.left.remove(&row.id);
+            }
+        }
+    }
+
+    /// What to send along with a run history read, for `listed_apart`.
+    pub fn stamp(&self) -> u64 {
+        self.ticks
+    }
+
+    /// Notes one row: `first` when it comes with the first list; `just_left` when what it holds
+    /// was on screen.
+    fn note(&mut self, row: &SessionRow, first: bool, just_left: bool) {
+        let seen = self.viewing.as_deref() == Some(&row.id) || (just_left && !row.running);
+        let marks = self.all.entry(self.scope.clone()).or_default();
+        let known = marks.get(&row.id).copied();
+        let mark = match known {
+            Some(_) | None if seen => Mark { read: row.messages, failed: 0 },
+            Some(known) => known,
+            // One that runs has nothing to read yet; its reply is news when it is done.
+            None if first && !row.running => Mark { read: row.messages, failed: 0 },
+            None => Mark::default(),
+        };
+        if known != Some(mark) {
+            marks.insert(row.id.clone(), mark);
+            self.dirty = true;
+        }
     }
 
     /// The conversation on screen is now `now`; `running` says whether a turn runs in one, and
@@ -145,7 +181,8 @@ impl Marks {
         }
         let mut left = false;
         if let Some(before) = self.viewing.take().filter(|before| !running(before)) {
-            self.left.insert(before, next);
+            self.ticks += 1;
+            self.left.insert(before, Left { first: next, tick: self.ticks });
             left = true;
         }
         let Some(now) = now else { return left };
@@ -263,21 +300,39 @@ mod tests {
     }
 
     #[test]
-    fn rows_from_another_read_leave_what_the_list_is_owed_alone() {
+    fn a_run_history_does_not_use_up_what_the_list_is_owed_and_the_list_does_not_use_up_what_its_history_is() {
         let mut marks = Marks::default();
         marks.scope("server#me".into());
         let idle = |_: &str| false;
-        // Before the first list there is nothing to compare with: the rows are noted with it.
-        marks.listed_apart(&[row("h", 3, false)]);
-        marks.listed(&[row("a", 2, false), row("h", 3, false)], 1);
-        assert_eq!(marks.badge(&row("h", 3, false)), None, "the first list still holds no news");
-        // Viewed 4 messages of "a", left it, and the list read numbered 3 is still in flight.
+        // Before the first list there is nothing to compare with: the runs are noted with it.
+        marks.listed_apart(&[row("h", 3, false)], 0);
+        marks.listed_with(&[row("a", 2, false)], &[row("h", 3, false)], 1);
+        assert_eq!(marks.badge(&row("h", 3, false)), None, "the first list holds no news, runs of a history included");
+
+        // "a" was on screen with 4 messages and left; the list read numbered 3 is still in flight.
         marks.viewing(Some("a"), &[row("a", 2, false)], idle, 3);
         marks.viewing(None, &[row("a", 2, false)], idle, 3);
-        // A run history arrives first: it must not use up the mark of the one just left.
-        marks.listed_apart(&[row("h2", 1, false)]);
-        assert_eq!(marks.badge(&row("h2", 1, false)), Some(Badge::Unread), "a run only the history names is news");
+        // A history arrives first: it must not use up the mark of the one just left.
+        marks.listed_apart(&[row("h2", 1, false)], marks.stamp());
+        assert_eq!(marks.badge(&row("h2", 1, false)), Some(Badge::Unread), "a run only a history names is news");
         marks.listed(&[row("a", 4, false)], 3);
         assert_eq!(marks.badge(&row("a", 4, false)), None, "what came while it was on screen was seen");
+
+        // A run only a history names: seen 4 messages, left it; the history says 2 so far.
+        marks.viewing(Some("h"), &[row("h", 2, false)], idle, 4);
+        marks.viewing(None, &[row("h", 2, false)], idle, 4);
+        let sent = marks.stamp();
+        // A list read comes back first, with that stale run: it cannot say what the run holds now.
+        marks.listed_with(&[row("a", 4, false)], &[row("h", 2, false)], 4);
+        // The history asked for after leaving says 4: all of it was on screen.
+        marks.listed_apart(&[row("h", 4, false)], sent);
+        assert_eq!(marks.badge(&row("h", 4, false)), None);
+
+        // A history asked for before it was left tells of what was not seen yet.
+        marks.viewing(Some("h"), &[row("h", 4, false)], idle, 5);
+        let before = marks.stamp();
+        marks.viewing(None, &[row("h", 4, false)], idle, 5);
+        marks.listed_apart(&[row("h", 6, false)], before);
+        assert_eq!(marks.badge(&row("h", 6, false)), Some(Badge::Unread));
     }
 }

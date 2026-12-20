@@ -534,7 +534,7 @@ pub enum Msg {
     /// The list's search, filters and actions.
     List(list::ListMsg),
     /// One cron job's runs, as read over HTTP for that job and account.
-    CronRuns { job: String, result: Result<serde_json::Value, String>, epoch: u64 },
+    CronRuns { job: String, result: Result<serde_json::Value, String>, epoch: u64, sent: u64 },
     /// The settings.
     Settings(settings::SettingsMsg),
     /// The system went dark or light.
@@ -1176,6 +1176,7 @@ impl App {
             .collect();
         rows.splice(0..0, unlisted);
         self.sessions = rows;
+        self.settle_reveal();
         self.check_unread();
         self.drop_actions_of_the_gone();
         if let Some(thread) = &mut self.thread {
@@ -1256,8 +1257,8 @@ impl App {
 
     /// Records what the list says is new, and asks whether the unread ones ended in failure.
     fn check_unread(&mut self) {
-        let rows = self.tracked_rows();
-        self.marks.listed(&rows, self.list.requested);
+        let apart = self.history_only_rows();
+        self.marks.listed_with(&self.sessions, &apart, self.list.requested);
         self.check_more();
     }
 
@@ -1476,7 +1477,7 @@ impl App {
             Msg::Command(msg) => return self.command_update(msg),
             Msg::List(msg) => return self.list_update(msg),
             Msg::CronRuns { epoch, .. } if epoch != self.image_epoch => {}
-            Msg::CronRuns { job, result, .. } => self.on_cron_runs(job, result),
+            Msg::CronRuns { job, result, sent, .. } => self.on_cron_runs_sent(job, result, sent),
             Msg::Notify(msg) => self.notice_update(msg),
             Msg::Settings(msg) => return self.settings_update(msg),
             Msg::SystemTheme(mode) => self.system_theme(mode),

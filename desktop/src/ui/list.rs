@@ -326,12 +326,21 @@ impl App {
         }
         let asked = job.to_string();
         let epoch = self.image_epoch;
+        let sent = self.marks.stamp();
         Task::perform(async move { net::api_json(&endpoint, &auth, &target).await }, move |result| {
-            Msg::CronRuns { job: asked.clone(), result, epoch }
+            Msg::CronRuns { job: asked.clone(), result, epoch, sent }
         })
     }
 
+    /// A run history read now (the tests').
+    #[cfg(test)]
     pub(super) fn on_cron_runs(&mut self, job: String, result: Result<Value, String>) {
+        let sent = self.marks.stamp();
+        self.on_cron_runs_sent(job, result, sent);
+    }
+
+    /// A run history was read; `sent` is the marks' stamp when it was asked for.
+    pub(super) fn on_cron_runs_sent(&mut self, job: String, result: Result<Value, String>, sent: u64) {
         self.list.runs_pending.remove(&job);
         let runs = match result {
             Ok(value) => transcript::cron_runs(&value),
@@ -357,8 +366,23 @@ impl App {
             self.list.acting = None;
         }
         // The runs the history names are read and checked like the listed conversations.
-        self.marks.listed_apart(&apart);
+        self.marks.listed_apart(&apart, sent);
         self.check_more();
+    }
+
+    /// A run opened before the list was read waits for the list. If the list holds it as a cron
+    /// run, it belongs under the cron jobs (under the unknown job until a history names it);
+    /// otherwise it is a conversation.
+    pub(super) fn settle_reveal(&mut self) {
+        let Some(id) = self.list.reveal.clone() else { return };
+        let Some(row) = self.sessions.iter().find(|s| s.id == id) else { return };
+        if self.is_cron_run(row) {
+            self.list.tab = Tab::Cron;
+            self.list.job.get_or_insert_with(String::new);
+        } else {
+            self.list.tab = Tab::Chats;
+            self.list.reveal = None;
+        }
     }
 
     /// A new conversation starts among the conversations, not under the cron jobs.
@@ -430,9 +454,16 @@ impl App {
     /// The rows the read marks and the failure checks go by: the listed conversations, and the
     /// cron runs that only a job's run history names, each once (a listed row wins).
     pub(super) fn tracked_rows(&self) -> Vec<SessionRow> {
-        let listed: HashSet<&str> = self.sessions.iter().map(|s| s.id.as_str()).collect();
         let mut rows = self.sessions.clone();
+        rows.extend(self.history_only_rows());
+        rows
+    }
+
+    /// The cron runs that only a job's run history names, as last read, each once.
+    pub(super) fn history_only_rows(&self) -> Vec<SessionRow> {
+        let listed: HashSet<&str> = self.sessions.iter().map(|s| s.id.as_str()).collect();
         let mut added: HashSet<&str> = HashSet::new();
+        let mut rows = Vec::new();
         for run in self.list.runs.values().flatten() {
             if !listed.contains(run.id.as_str()) && added.insert(run.id.as_str()) {
                 rows.push(run.clone());
@@ -1487,6 +1518,29 @@ mod tests {
         assert_eq!(jobs[0].latest(), Some(300.0));
         let named: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
         assert_eq!(named, ["j1", "j2"], "between jobs, the newest run decides");
+    }
+
+    #[test]
+    fn a_run_opened_before_the_list_is_read_is_placed_when_the_list_arrives() {
+        let mut t = Bench::new();
+        let _ = t.app.update(Msg::Select("local-early".into()));
+        assert_eq!(t.app.list.reveal.as_deref(), Some("local-early"));
+        // The list tells it is a cron run, but no history names its job (a deleted job, say).
+        let early = SessionRow { id: "local-early".into(), title: "early".into(), source: "cron".into(), last_active: 50.0, ..Default::default() };
+        t.changed();
+        t.read(vec![listed("a", "morning", 200.0), early]);
+        assert_eq!((t.app.list.tab, t.app.list.job.as_deref()), (Tab::Cron, Some("")), "under the unknown job");
+        assert_eq!(t.app.list.reveal.as_deref(), Some("local-early"), "a history may still name it");
+        let jobs = t.app.cron_jobs();
+        assert!(jobs.iter().any(|j| j.id.is_empty() && j.runs.iter().any(|r| r.id == "local-early")));
+        drop(jobs);
+
+        // One that is a plain conversation lands on the conversations.
+        let mut t = Bench::new();
+        let _ = t.app.update(Msg::Select("late".into()));
+        t.changed();
+        t.read(vec![listed("a", "morning", 200.0), listed("late", "late one", 150.0)]);
+        assert_eq!((t.app.list.tab, t.app.list.reveal.as_deref()), (Tab::Chats, None));
     }
 
     #[test]
