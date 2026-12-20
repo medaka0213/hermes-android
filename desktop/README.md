@@ -106,3 +106,16 @@ target/release/hermes-desktop --url http://127.0.0.1:9120 --token-file "$HERMES_
 - このクライアントが 1 回に受け取るのは最新 1 ページ（長い会話で約 8 KB）です。
 - 起動から会話一覧の描画までは 80〜91 ms（接続 54〜64 ms を含む）でした。
 - 既存の画面は Electron ではなく Chromium（Playwright）で測っています。issue の UI Automation による実測（301 件の会話で約 1 秒）はアプリの起動状態や計測の手間も含むので、この表の値とは直接比べていません。
+
+### リリースビルドの実機確認（2026-12-20、win-east02）
+
+`v0.8.0-trial` の Windows / Linux リリースビルドを、win-east02 の Windows 11 と WSL2 Ubuntu 26.04（X11）で確認しました。会話切替は各条件 42 回（各会話 21 回、キャッシュありは初回 miss + 20 hit）で、長い会話のキャッシュあり p95 は Windows 37.4 ms / Linux 31.4 ms、短い会話は 38.6 ms / 31.9 ms でした。起動から一覧の描画までは通常 Windows 135〜181 ms、Linux 76〜152 ms です。
+
+| 指標 | 目標 | Windows | Linux |
+| --- | --- | --- | --- |
+| 長い会話の表示安定後メモリ | 200 MiB 以下（Windows） | 9.21 MiB（スクロール後最大 10.35 MiB） | 参考: 21.25 MiB（最大 24.64 MiB、RSS 30.67 MiB） |
+| キャッシュ済み切替 p95 | 300 ms 以内 | 37.4 ms / 38.6 ms | 31.4 ms / 31.9 ms |
+| 起動から一覧描画まで | 3 秒以内 | 135〜181 ms（通常） | 76〜152 ms |
+| アイドル CPU（マシン全体） | 0.1% 以下 | 0.0082% | 0.0375% |
+
+メモリ・CPU・I/O・利用可能 RAM の 1 秒ごとのプロファイル、指標の定義、スクロール中のピーク、制約と改善案は [docs/device-checks/desktop-rust-win-linux-2026-12-20.md](../docs/device-checks/desktop-rust-win-linux-2026-12-20.md) にあります。
