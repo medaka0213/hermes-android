@@ -816,6 +816,7 @@ impl App {
         let kind = if self.opts.touch { "mobile" } else { "desktop" };
         let params = json!({"source": "gui", "request_id": request_id, "client": {"name": "hermes-lite", "kind": kind}});
         self.close_actions();
+        self.show_chats();
         self.leave_conversation();
         if let Some(previous) = self.thread.take() {
             self.history.put(previous);

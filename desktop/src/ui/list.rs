@@ -345,6 +345,9 @@ impl App {
         for run in &runs {
             self.list.run_jobs.insert(run.id.clone(), job.clone());
         }
+        // The listed rows are the list read's to note (a cached row would use up what the read in
+        // flight is owed); the runs only this history names are noted here.
+        let apart: Vec<SessionRow> = runs.iter().filter(|r| !self.sessions.iter().any(|s| s.id == r.id)).cloned().collect();
         self.list.runs.insert(job.clone(), runs);
         let named = self.list.reveal.as_deref().is_some_and(|id| self.list.runs.get(&job).is_some_and(|runs| runs.iter().any(|r| r.id == id)));
         if named {
@@ -354,7 +357,14 @@ impl App {
             self.list.acting = None;
         }
         // The runs the history names are read and checked like the listed conversations.
-        self.check_unread();
+        self.marks.listed_apart(&apart);
+        self.check_more();
+    }
+
+    /// A new conversation starts among the conversations, not under the cron jobs.
+    pub(super) fn show_chats(&mut self) {
+        self.list.tab = Tab::Chats;
+        self.list.reveal = None;
     }
 
     /// A cron run: its own source says so, or a run history named the job it belongs to (and the
@@ -1477,6 +1487,16 @@ mod tests {
         assert_eq!(jobs[0].latest(), Some(300.0));
         let named: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
         assert_eq!(named, ["j1", "j2"], "between jobs, the newest run decides");
+    }
+
+    #[test]
+    fn a_new_conversation_from_the_cron_tab_is_shown_among_the_conversations() {
+        let mut t = Bench::new();
+        t.send(ListMsg::Tab(Tab::Cron));
+        assert_eq!(t.app.list.tab, Tab::Cron);
+        let _ = t.app.update(Msg::NewChat);
+        assert_eq!(t.app.list.tab, Tab::Chats, "the list behind the new conversation is the conversations");
+        assert_eq!(t.app.list.reveal, None);
     }
 
     #[test]

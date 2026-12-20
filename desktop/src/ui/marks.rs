@@ -92,11 +92,26 @@ impl Marks {
 
     /// The list was read, by the read numbered `request`.
     pub fn listed(&mut self, rows: &[SessionRow], request: u64) {
+        self.note(rows, Some(request));
+    }
+
+    /// Rows that another read brought than the list's (a cron job's run history). They say nothing
+    /// of what the list read in flight will hold, so what was just left stays owed to that read,
+    /// and the rows the list has not listed are not pruned. Before the first list there is nothing
+    /// to compare with: these rows are noted along with it.
+    pub fn listed_apart(&mut self, rows: &[SessionRow]) {
+        if self.all.contains_key(&self.scope) {
+            self.note(rows, None);
+        }
+    }
+
+    /// Notes the rows; `request` is the number of the list read that brought them, if the list did.
+    fn note(&mut self, rows: &[SessionRow], request: Option<u64>) {
         // The first list of a server, account or profile holds no news.
-        let first = !self.all.contains_key(&self.scope);
+        let first = request.is_some() && !self.all.contains_key(&self.scope);
         let marks = self.all.entry(self.scope.clone()).or_default();
         for row in rows {
-            let just_left = self.left.get(&row.id).is_some_and(|&first| request >= first);
+            let just_left = request.is_some_and(|request| self.left.get(&row.id).is_some_and(|&first| request >= first));
             let seen = self.viewing.as_deref() == Some(&row.id) || (just_left && !row.running);
             let known = marks.get(&row.id).copied();
             let mark = match known {
@@ -111,6 +126,7 @@ impl Marks {
                 self.dirty = true;
             }
         }
+        let Some(request) = request else { return };
         self.left.retain(|_, &mut first| request < first);
         if marks.len() > KEPT {
             let listed: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
@@ -244,5 +260,24 @@ mod tests {
         again.listed(&[row("c", 2, false)], 1);
         assert_eq!(again.badge(&row("c", 2, false)), None);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rows_from_another_read_leave_what_the_list_is_owed_alone() {
+        let mut marks = Marks::default();
+        marks.scope("server#me".into());
+        let idle = |_: &str| false;
+        // Before the first list there is nothing to compare with: the rows are noted with it.
+        marks.listed_apart(&[row("h", 3, false)]);
+        marks.listed(&[row("a", 2, false), row("h", 3, false)], 1);
+        assert_eq!(marks.badge(&row("h", 3, false)), None, "the first list still holds no news");
+        // Viewed 4 messages of "a", left it, and the list read numbered 3 is still in flight.
+        marks.viewing(Some("a"), &[row("a", 2, false)], idle, 3);
+        marks.viewing(None, &[row("a", 2, false)], idle, 3);
+        // A run history arrives first: it must not use up the mark of the one just left.
+        marks.listed_apart(&[row("h2", 1, false)]);
+        assert_eq!(marks.badge(&row("h2", 1, false)), Some(Badge::Unread), "a run only the history names is news");
+        marks.listed(&[row("a", 4, false)], 3);
+        assert_eq!(marks.badge(&row("a", 4, false)), None, "what came while it was on screen was seen");
     }
 }
