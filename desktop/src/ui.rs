@@ -296,6 +296,8 @@ enum Call {
     Respond { session: String, prompt: String, typed: Option<String> },
     /// What the listed conversations are doing.
     Activities,
+    /// The scheduled jobs, for the cron tab.
+    Jobs,
     Profiles,
     /// A subscription still on its way for the profile left: it ends where it began.
     Leaving { profile: Option<String> },
@@ -531,6 +533,8 @@ pub enum Msg {
     Composing(String),
     /// The list's search, filters and actions.
     List(list::ListMsg),
+    /// One cron job's runs, as read over HTTP for that job and account.
+    CronRuns { job: String, result: Result<serde_json::Value, String>, epoch: u64, sent: u64 },
     /// The settings.
     Settings(settings::SettingsMsg),
     /// The system went dark or light.
@@ -1135,6 +1139,7 @@ impl App {
         // What the conversations are doing is asked for only where the list is watched (see polling).
         if self.polling() {
             self.read_activities();
+            self.refresh_cron();
         }
         self.list_error = None;
         // Running conversations are not among the saved ones until they end: both are read.
@@ -1171,6 +1176,7 @@ impl App {
             .collect();
         rows.splice(0..0, unlisted);
         self.sessions = rows;
+        self.settle_reveal();
         self.check_unread();
         self.drop_actions_of_the_gone();
         if let Some(thread) = &mut self.thread {
@@ -1195,7 +1201,9 @@ impl App {
             .on_screen()
             .filter(|id| settled && self.thread.as_ref().is_some_and(|t| t.loaded && t.session_id == *id))
             .map(str::to_string);
-        let (live, chat, sessions) = (self.chat.live.as_ref(), &self.chat, &self.sessions);
+        let (live, chat) = (self.chat.live.as_ref(), &self.chat);
+        let rows = self.tracked_rows();
+        let sessions = &rows;
         let next = self.list.requested + 1;
         // One left while its turn runs still has its reply to come.
         let running = |id: &str| {
@@ -1249,14 +1257,16 @@ impl App {
 
     /// Records what the list says is new, and asks whether the unread ones ended in failure.
     fn check_unread(&mut self) {
-        self.marks.listed(&self.sessions, self.list.requested);
+        let apart = self.history_only_rows();
+        self.marks.listed_with(&self.sessions, &apart, self.list.requested);
         self.check_more();
     }
 
     /// Looks into as many more of the unread conversations as may be asked about at once.
     fn check_more(&mut self) {
         let asked = self.calls.values().filter(|c| matches!(c, Call::Check { .. })).count();
-        for (session, count) in self.marks.to_check(&self.sessions, CHECKS.saturating_sub(asked)) {
+        let rows = self.tracked_rows();
+        for (session, count) in self.marks.to_check(&rows, CHECKS.saturating_sub(asked)) {
             let call = Call::Check { session: session.clone(), count, again: false };
             self.call("session.events.since", json!({"session_id": session}), Decode::Value, call);
         }
@@ -1466,6 +1476,8 @@ impl App {
             }
             Msg::Command(msg) => return self.command_update(msg),
             Msg::List(msg) => return self.list_update(msg),
+            Msg::CronRuns { epoch, .. } if epoch != self.image_epoch => {}
+            Msg::CronRuns { job, result, sent, .. } => self.on_cron_runs_sent(job, result, sent),
             Msg::Notify(msg) => self.notice_update(msg),
             Msg::Settings(msg) => return self.settings_update(msg),
             Msg::SystemTheme(mode) => self.system_theme(mode),
@@ -1698,6 +1710,7 @@ impl App {
                 self.list_error = Some(reason);
             }
             (Call::Activities, reply) => self.on_activities(reply),
+            (Call::Jobs, reply) => return self.on_jobs(reply),
             (Call::Profiles, reply) => return self.on_profiles(reply),
             (Call::Leaving { profile }, reply) => self.on_left(profile, reply),
             (Call::Check { session, count, again }, reply) => self.on_checked(session, count, again, reply),
@@ -1820,6 +1833,7 @@ impl App {
     }
 
     fn select(&mut self, id: String) -> Task<Msg> {
+        self.reveal_in_list(&id);
         let returning = self.narrow() && self.pane == Pane::List;
         self.pane = Pane::Thread;
         // Shown, or on its way: nothing to do. A first read that failed is tried again.
@@ -1848,7 +1862,7 @@ impl App {
         self.selected = Some(id.clone());
         self.open_seq += 1;
         self.thread_epoch += 1;
-        let title = self.sessions.iter().find(|s| s.id == id).map(|s| s.title.clone()).unwrap_or_default();
+        let title = self.listed_row(&id).map(|s| s.title.clone()).unwrap_or_default();
         let snap = operation::snap_to(scroller_id(), scrollable::RelativeOffset::START);
         self.window.from_bottom = 0.0;
         self.window.from_top = f32::MAX;

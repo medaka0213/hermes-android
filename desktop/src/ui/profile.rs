@@ -132,6 +132,7 @@ impl App {
                 Call::LiveSessions
                     | Call::Sessions(_)
                     | Call::Activities
+                    | Call::Jobs
                     | Call::Profiles
                     | Call::Check { .. }
                     | Call::Latest { .. }
