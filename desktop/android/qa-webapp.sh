@@ -86,10 +86,12 @@ start_gateway() {
   die "${addr}:${PORT} で待ち受けしませんでした（ログ: $DIR/start.log）"
 }
 
-# サインインを確かめる。200 以外は失敗にする。パスワードも応答本文も表示しない
+# サインインを確かめる。端末の reverse が使う 127.0.0.1 と、この PC の待ち受けアドレスの両方を見る。
+# 200 以外は失敗にする。パスワードも応答本文も表示しない
 check_login() {
-  local code
-  code="$(python3 - "$HOST" "$PORT" "$PW_FILE" "$QA_USER" <<'PY'
+  local host code
+  for host in 127.0.0.1 "$HOST"; do
+    code="$(python3 - "$host" "$PORT" "$PW_FILE" "$QA_USER" <<'PY'
 import json, sys, urllib.request, urllib.error
 host, port, pw_file, user = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 pw = open(pw_file).read().strip()
@@ -97,16 +99,19 @@ req = urllib.request.Request(
     f"http://{host}:{port}/auth/password-login",
     data=json.dumps({"provider": "basic", "username": user, "password": pw}).encode(),
     headers={"content-type": "application/json"})
+# 環境変数の proxy を通さず、直接つなぐ
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 try:
-    print(urllib.request.urlopen(req, timeout=10).status)
+    print(opener.open(req, timeout=10).status)
 except urllib.error.HTTPError as e:
     print(e.code)
 except Exception:
     print(0)
 PY
 )"
-  [ "$code" = "200" ] || die "サインインを確かめられませんでした（HTTP $code）"
-  echo "password-login: 200"
+    [ "$code" = "200" ] || die "サインインを確かめられませんでした（$host: HTTP $code）"
+    echo "password-login ($host): 200"
+  done
 }
 
 cmd_up() {
@@ -115,15 +120,17 @@ cmd_up() {
   chmod 700 "$DIR" "$QA_HOME"
   stop_gateway
   if [ ! -f "$PW_FILE" ]; then
-    # 認証なしでは非 loopback に待ち受けできないので、初回だけ 127.0.0.1 で設定を作ってパスワードを入れる
-    (umask 077; python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(20)), end="")' >"$PW_FILE")
-    start_gateway 127.0.0.1
-    if ! run_hermes webapp password --username "$QA_USER" --password-stdin <"$PW_FILE" >/dev/null 2>&1; then
+    # 認証なしでは非 loopback に待ち受けできないので、初回だけ 127.0.0.1 で設定を作ってパスワードを入れる。
+    # 一時ファイルに書き、設定が済んでから本来の場所へ移す（途中で失敗しても次の up でやり直せる）
+    local tmp="$PW_FILE.new"
+    (umask 077; python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(20)), end="")' >"$tmp")
+    if ! ( start_gateway 127.0.0.1 && run_hermes webapp password --username "$QA_USER" --password-stdin <"$tmp" >/dev/null 2>&1 ); then
       stop_gateway
-      rm -f "$PW_FILE"
-      die "パスワードを設定できませんでした"
+      rm -f "$tmp"
+      die "初回のパスワード設定に失敗しました（次の up でやり直します）"
     fi
     stop_gateway
+    mv "$tmp" "$PW_FILE"
   fi
   start_gateway "$HOST"
   check_login
