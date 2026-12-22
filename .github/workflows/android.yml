@@ -159,9 +159,17 @@ jobs:
           base="hermes-desktop-${version//\//-}-${{ matrix.name }}"
           mkdir -p "../dist/$base"
           if [[ "$RUNNER_OS" == Windows ]]; then
-            cp target/release/hermes-desktop.exe "../dist/$base/"
-            file="$base.zip"
-            (cd ../dist && 7z a -tzip "$file" "$base" > /dev/null)
+            # An MSI version is numbers only: versionName without its -trial suffix.
+            msi_version=$(sed -nE "s/^ *versionName '([0-9]+\.[0-9]+\.[0-9]+).*/\1/p" android/apk/build.gradle)
+            dotnet tool install wix --version 5.0.2 --tool-path "$RUNNER_TEMP/wix"
+            file="$base.msi"
+            "$RUNNER_TEMP/wix/wix" build packaging/windows/hermes-lite.wxs -arch x64 -pdbtype none \
+              -d "Version=${msi_version:?}" -d "Exe=$(cygpath -w "$PWD/target/release/hermes-desktop.exe")" \
+              -o "../dist/$file"
+            # An older installer, only for the upgrade check below.
+            "$RUNNER_TEMP/wix/wix" build packaging/windows/hermes-lite.wxs -arch x64 -pdbtype none \
+              -d Version=0.0.1 -d "Exe=$(cygpath -w "$PWD/target/release/hermes-desktop.exe")" \
+              -o "$RUNNER_TEMP/older.msi"
           else
             cp target/release/hermes-desktop "../dist/$base/"
             file="$base.tar.gz"
@@ -171,6 +179,33 @@ jobs:
           rm -r "$base"
           sha256sum "$file" > "$file.sha256"
           cat "$file.sha256"
+      - name: Install, upgrade and uninstall the MSI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: dist
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Get-Item *.msi).FullName
+          $exe = "$env:LOCALAPPDATA\Programs\Hermes Lite\hermes-desktop.exe"
+          $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Hermes Lite.lnk"
+          function Invoke-Msi($action, $package, $log) {
+            $p = Start-Process msiexec -ArgumentList $action, "`"$package`"", '/qn', '/l*v', "`"$env:RUNNER_TEMP\$log`"" -Wait -PassThru
+            if ($p.ExitCode -ne 0) {
+              Get-Content "$env:RUNNER_TEMP\$log" -Tail 60
+              throw "msiexec $action failed: $($p.ExitCode)"
+            }
+          }
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          function Get-Installed { @($installer.RelatedProducts('{E2D2C035-620F-41B2-B386-A84AAF317365}')) }
+          Invoke-Msi '/i' "$env:RUNNER_TEMP\older.msi" 'older.log'
+          Invoke-Msi '/i' $msi 'install.log'
+          if ((Get-Installed).Count -ne 1) { throw "the upgrade left $((Get-Installed).Count) products installed" }
+          if (-not (Test-Path $exe)) { throw 'the program was not installed' }
+          if (-not (Test-Path $link)) { throw 'the Start menu entry is missing' }
+          Invoke-Msi '/x' $msi 'uninstall.log'
+          if ((Get-Installed).Count -ne 0) { throw 'the product is still registered after the uninstall' }
+          if (Test-Path $exe) { throw 'the program is left after the uninstall' }
+          if (Test-Path $link) { throw 'the Start menu entry is left after the uninstall' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hermes-desktop-${{ matrix.name }}
@@ -222,7 +257,7 @@ jobs:
             --v4-signing-enabled false --out "release/$apk" tested/hermes-lite-debug.apk
           "$signer" verify --verbose --print-certs "release/$apk" | tee "$RUNNER_TEMP/signer.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: 1007eb2a288317257e06cc7e2ce5e7407a188a0676e979c44676b0fc33c1d791' "$RUNNER_TEMP/signer.txt"
-          cp desktop/*.zip desktop/*.tar.gz release/
+          cp desktop/*.msi desktop/*.tar.gz release/
           cd release
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
@@ -231,7 +266,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          notes="Hermes Lite（Rust 版）の非公式検証版です。Android 9 以上（arm64-v8a）の APK と、Windows・Linux（x86_64）版を含みます。読み取り専用で、会話一覧と会話履歴を表示します。デバッグ可能な検証用ビルドです。チェックサムは SHA256SUMS を参照してください。
+          notes="Hermes Lite（Rust 版）の非公式検証版です。Android 9 以上（arm64-v8a）の APK、Windows（x86_64、MSI インストーラー）版、Linux（x86_64）版を含みます。デバッグ可能な検証用ビルドです。MSI はコード署名していないため、Windows の警告が出ることがあります。チェックサムは SHA256SUMS を参照してください。
 
           [使い方](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/README.md) · [ソース](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA})"
           gh release create "$GITHUB_REF_NAME" release/* \
