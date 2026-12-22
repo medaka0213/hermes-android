@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Windows installer (WiX 5). android.yml builds it for a release:
+
+    wix build hermes-lite.wxs -arch x64 -d Version=X.Y.Z -d Exe=path\to\hermes-desktop.exe -o out.msi
+
+  It installs for the user who runs it, so it asks for no administrator rights. The saved sign-in
+  and settings (%APPDATA%\Hermes Lite) are not part of it and stay after an uninstall.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- UpgradeCode names the product across versions: never change it. -->
+  <Package Name="Hermes Lite" Manufacturer="medaka0213" Version="$(Version)"
+           UpgradeCode="E2D2C035-620F-41B2-B386-A84AAF317365" Scope="perUser"
+           Language="1041" Codepage="932">
+    <!-- X.Y.Z-trial and X.Y.Z-trial.N have the same MSI version, and each replaces the other. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="新しいバージョンの Hermes Lite がインストールされています。" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Hermes Lite" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main">
+      <Component Id="Program" Directory="INSTALLFOLDER" Guid="83D1AC59-32A4-4581-8563-4485D63F3449">
+        <File Id="ProgramFile" Source="$(Exe)" Name="hermes-desktop.exe" />
+        <!-- A per-user component is tracked by a registry value of the user's, not by its file. -->
+        <RegistryValue Root="HKCU" Key="Software\medaka0213\Hermes Lite" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Hermes Lite" Target="[#ProgramFile]" WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>
