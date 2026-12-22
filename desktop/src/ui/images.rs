@@ -56,7 +56,7 @@ pub(super) struct ImageAttach {
 
 /// Where an image was chosen: another conversation, profile or account must not receive it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ImageScope {
+pub struct ImageScope {
     pub session: String,
     pub profile: Option<String>,
     pub account: Option<String>,
@@ -66,7 +66,8 @@ pub(super) struct ImageScope {
 pub enum ImageMsg {
     Pick,
     /// What was on the clipboard as text; a picture there is looked for when there is none.
-    Pasted(Option<String>),
+    /// The text on the clipboard, and the conversation it was asked for in.
+    Pasted(Option<ImageScope>, Option<String>),
     /// Files are held over the window, or no longer.
     Hovered(bool),
     /// A file was dropped. They come one at a time.
@@ -83,7 +84,7 @@ impl std::fmt::Debug for ImageMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ImageMsg::Pick => f.write_str("Pick"),
-            ImageMsg::Pasted(text) => f.debug_tuple("Pasted").field(&text.is_some()).finish(),
+            ImageMsg::Pasted(_, text) => f.debug_tuple("Pasted").field(&text.is_some()).finish(),
             ImageMsg::Hovered(over) => f.debug_tuple("Hovered").field(over).finish(),
             ImageMsg::Dropped(_) => f.write_str("Dropped"),
             ImageMsg::DropSettled(drop) => f.debug_tuple("DropSettled").field(drop).finish(),
@@ -155,11 +156,12 @@ impl App {
                     pick(id);
                 }
             }
-            ImageMsg::Pasted(Some(text)) if !text.is_empty() => {
+            ImageMsg::Pasted(scope, _) if scope != self.image_scope() => {}
+            ImageMsg::Pasted(_, Some(text)) if !text.is_empty() => {
                 let paste = text_editor::Edit::Paste(Arc::new(text));
                 return self.update(Msg::Compose(text_editor::Action::Edit(paste)));
             }
-            ImageMsg::Pasted(_) => {
+            ImageMsg::Pasted(..) => {
                 if let Some(paste) = self.opts.paste_images {
                     if let Some(id) = self.begin_pick() {
                         paste(id);
@@ -305,7 +307,7 @@ impl App {
         Task::none()
     }
 
-    fn image_scope(&self) -> Option<ImageScope> {
+    pub(super) fn image_scope(&self) -> Option<ImageScope> {
         Some(ImageScope { session: self.selected.clone()?, profile: self.profiles.chosen.clone(), account: self.context.clone() })
     }
 

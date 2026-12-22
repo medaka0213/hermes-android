@@ -141,9 +141,10 @@ fn place(kept: &Value) -> Option<Place> {
     let window = kept.get("window")?;
     let size = Size::new(number(window, "w")?, number(window, "h")?);
     let sane = |n: f32| (200.0..=20_000.0).contains(&n);
+    let density = number(window, "density").filter(|d| (0.25..=16.0).contains(d)).unwrap_or(1.0);
     (sane(size.width) && sane(size.height)).then(|| Place {
         size,
-        at: number(window, "x").zip(number(window, "y")).map(|(x, y)| Point::new(x, y)),
+        at: number(window, "x").zip(number(window, "y")).map(|(x, y)| (Point::new(x, y), density)),
         maximized: window.get("maximized").and_then(Value::as_bool).unwrap_or(false),
     })
 }
@@ -192,8 +193,8 @@ impl Settings {
         kept["announce"] = json!(self.announce);
         if let Some(Place { size, at, maximized }) = self.place {
             let mut window = json!({"w": size.width, "h": size.height, "maximized": maximized});
-            if let Some(at) = at {
-                (window["x"], window["y"]) = (json!(at.x), json!(at.y));
+            if let Some((at, density)) = at {
+                (window["x"], window["y"], window["density"]) = (json!(at.x), json!(at.y), json!(density));
             }
             kept["window"] = window;
         }

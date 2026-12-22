@@ -142,8 +142,9 @@ pub struct Options {
     pub shares: Option<fn() -> BoxStream<'static, String>>,
     /// Where the reader's settings are kept.
     pub settings: Option<PathBuf>,
-    /// Whether a window of this size left at this place would be on a screen there is now.
-    pub on_screen: Option<fn(Point, Size) -> bool>,
+    /// Where to open a window of this size to be where it was left ([`Place::at`]), if that is on a
+    /// screen there is now.
+    pub on_screen: Option<fn((Point, f32), Size) -> Option<Point>>,
     /// Shows a desktop notification: a title, what it says, and the conversation it is about.
     pub announce: Option<fn(String, String, String)>,
     /// The conversations of the notifications that were clicked.
@@ -422,7 +423,6 @@ pub struct App {
     width: f32,
     height: f32,
     /// Where the window was moved to, in the system\'s units.
-    moved_to: Option<Point>,
     /// The first and the last row a selection may reach into: they stay built.
     held_rows: Option<(i64, i64)>,
     pane: Pane,
@@ -504,7 +504,7 @@ pub enum Msg {
     /// The window was moved to this place.
     Moved(Point),
     /// Whether the window that was moved or resized is maximized.
-    Placed(bool),
+    Placed(Place),
     CloseRequested(window::Id),
     Shortcut(Shortcut),
     /// Text of the conversation is selected, or no longer.
@@ -748,7 +748,6 @@ impl App {
             startup_reported: false,
             width: 1120.0,
             height: 760.0,
-            moved_to: None,
             held_rows: None,
             pane: Pane::List,
             gesture: None,
@@ -1507,7 +1506,7 @@ impl App {
                 self.width = size.width;
                 self.height = size.height;
                 self.watch_insets();
-                return Task::batch([self.restore(self.reappearing(was_narrow)), self.reveal_field(), self.ask_place()]);
+                return Task::batch([self.restore(self.reappearing(was_narrow)), self.reveal_field(), self.ask_place(None)]);
             }
             Msg::Sidebar(x) => self.settings.sidebar = (x - self.insets.left).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
             Msg::SidebarDone => self.settings.keep(),
@@ -1515,19 +1514,18 @@ impl App {
                 self.settings.sidebar = SIDEBAR_WIDTH;
                 self.settings.keep();
             }
-            Msg::Moved(at) => {
-                let scale = self.settings.scale;
-                self.moved_to = Some(Point::new(at.x * scale, at.y * scale));
-                return self.ask_place();
-            }
-            Msg::Placed(maximized) => self.placed(maximized),
+            Msg::Moved(at) => return self.ask_place(Some(at)),
+            Msg::Placed(place) => self.placed(place),
             Msg::CloseRequested(id) => {
                 self.settings.keep();
                 return window::close(id);
             }
             Msg::Shortcut(shortcut) => return self.on_shortcut(shortcut),
             Msg::Escape => return self.escape(),
-            Msg::Paste => return iced::clipboard::read().map(|text| Msg::ImageOp(images::ImageMsg::Pasted(text))),
+            Msg::Paste => {
+                let scope = self.image_scope();
+                return iced::clipboard::read().map(move |text| Msg::ImageOp(images::ImageMsg::Pasted(scope.clone(), text)));
+            }
             Msg::Announced(session) => return self.open_announced(session),
             Msg::Tab(back) => return if back { operation::focus_previous() } else { operation::focus_next() },
             Msg::Step(by) => return self.on_control(controls::ControlMsg::Step(by)),
@@ -3429,6 +3427,18 @@ mod tests {
         // The reader scrolling at that size counts again.
         let _ = app.update(Msg::ListScrolled(view(1000.0, 900.0)));
         assert_eq!(app.list_offset, 1000.0);
+    }
+
+    #[test]
+    fn typing_and_the_models_bring_a_narrow_window_to_the_conversation() {
+        for shortcut in [Shortcut::Compose, Shortcut::Models] {
+            let mut app = showing(1..=3, None);
+            resize(&mut app, 400.0);
+            app.phase = Phase::Online;
+            app.pane = Pane::List;
+            let _ = app.on_shortcut(shortcut);
+            assert!(app.thread_in_front());
+        }
     }
 
     #[test]

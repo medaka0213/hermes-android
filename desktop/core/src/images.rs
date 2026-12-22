@@ -79,7 +79,7 @@ fn kind_of(bytes: &[u8]) -> Option<Kind> {
         Some(Kind::Gif)
     } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         Some(Kind::Webp)
-    } else if bytes.starts_with(b"BM") && bytes.len() > 54 {
+    } else if bytes.starts_with(b"BM") && bytes.len() > 26 {
         Some(Kind::Bmp)
     } else {
         None
@@ -160,8 +160,13 @@ fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// The height is negative for rows from the top down.
+/// The height is negative for rows from the top down. The oldest header, of 12 bytes, has shorter
+/// sides.
 fn bmp_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(14..18)? == 12u32.to_le_bytes() {
+        let side = |at: usize| Some(u32::from(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?)));
+        return Some((side(18)?, side(20)?));
+    }
     let side = |at: usize| Some(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?).unsigned_abs());
     Some((side(18)?, side(22)?))
 }
@@ -388,6 +393,29 @@ mod tests {
         let mut out = Vec::new();
         image::DynamicImage::ImageRgba8(image).write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
         out
+    }
+
+    #[test]
+    fn the_sides_of_a_bitmap_are_read_from_either_header() {
+        // 2 by 1, 24 bits: the oldest header, and the one in use since.
+        let row = [0u8, 0, 255, 0, 255, 0, 0, 0];
+        let bitmap = |header: &[u8]| {
+            let start = 14 + header.len() as u32;
+            let mut file = b"BM".to_vec();
+            file.extend((start + 8).to_le_bytes());
+            file.extend([0; 4]);
+            file.extend(start.to_le_bytes());
+            file.extend(header);
+            file.extend(row);
+            file
+        };
+        let core = bitmap(&[12, 0, 0, 0, 2, 0, 1, 0, 1, 0, 24, 0]);
+        let mut info = vec![40, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0];
+        info.resize(40, 0);
+        for file in [core, bitmap(&info)] {
+            assert_eq!(dimensions(&file), Some((2, 1)));
+            assert_eq!(decode_rgba(&file).map(|image| image.dimensions()), Ok((2, 1)));
+        }
     }
 
     #[test]

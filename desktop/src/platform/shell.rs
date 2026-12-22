@@ -53,16 +53,36 @@ pub fn announce(title: String, body: String, session: String) {
     }
 }
 
-/// Whether the title bar of a window left there would be on a screen, to be dragged by.
-pub fn on_screen(at: Point, size: Size) -> bool {
+/// Where to open a window that was left at `at`, in pixels, on a screen with so many of them to a
+/// unit; none if its title bar would be on no screen, to be dragged by.
+pub fn on_screen((at, density): (Point, f32), size: Size) -> Option<Point> {
+    let (x, y) = ((at.x + size.width * density / 2.0) as i32, (at.y + 12.0 * density) as i32);
     #[cfg(windows)]
-    return windows::on_screen(at, size);
-    #[cfg(not(windows))]
-    {
-        // Not known here. A window manager places the window itself; macOS moves it into view.
-        let _ = (at, size);
-        cfg!(target_os = "macos")
-    }
+    let unit = windows::screen_at(x, y)?;
+    // One scale goes for all the screens of X11. Wayland places its windows itself.
+    #[cfg(target_os = "linux")]
+    let unit = if x11_screen_at(x, y)? { density } else { return None };
+    // macOS moves a window into view.
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let unit = {
+        let _ = (x, y);
+        density
+    };
+    Some(Point::new(at.x / unit, at.y / unit))
+}
+
+/// Whether the point is on a screen of X11, if that can be asked.
+#[cfg(target_os = "linux")]
+fn x11_screen_at(x: i32, y: i32) -> Option<bool> {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::randr::ConnectionExt as _;
+    let (server, screen) = x11rb::connect(None).ok()?;
+    let root = server.setup().roots.get(screen)?.root;
+    let screens = server.randr_get_monitors(root, true).ok()?.reply().ok()?.monitors;
+    Some(screens.iter().any(|s| {
+        let (left, top) = (i32::from(s.x), i32::from(s.y));
+        (left..left + i32::from(s.width)).contains(&x) && (top..top + i32::from(s.height)).contains(&y)
+    }))
 }
 
 /// Reads the picture on the clipboard, or the picture files copied there, for the pick `id`, and
@@ -148,13 +168,14 @@ mod windows {
     use std::time::Duration;
 
     use hermes_core::images::MAX_UPLOAD_INPUT;
-    use iced::{Point, Size};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
+    };
     use windows_sys::Win32::UI::Shell::{
         DragQueryFileW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NONE, NIM_ADD, NIM_DELETE, NIN_BALLOONTIMEOUT,
         NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -299,12 +320,21 @@ mod windows {
         unsafe { PostMessageW(window as HWND, SHOW, 0, 0) };
     }
 
-    pub fn on_screen(at: Point, size: Size) -> bool {
-        // SAFETY: no pointers.
+    /// If the pixel is on a screen: how many pixels a new window counts to a unit. It is made on
+    /// the first screen and moved from there, by that screen's units.
+    pub fn screen_at(x: i32, y: i32) -> Option<f32> {
+        // SAFETY: the pointers are to locals. The thread is told the real pixels only for these
+        // questions: winit asks for them for the whole program later.
         unsafe {
-            let scale = GetDpiForSystem() as f32 / 96.0;
-            let grip = POINT { x: ((at.x + size.width / 2.0) * scale) as i32, y: ((at.y + 12.0) * scale) as i32 };
-            !MonitorFromPoint(grip, MONITOR_DEFAULTTONULL).is_null()
+            let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let there = !MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL).is_null();
+            let first = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let (mut dpi, mut same) = (96, 96);
+            let known = GetDpiForMonitor(first, MDT_EFFECTIVE_DPI, &mut dpi, &mut same) == 0;
+            if !before.is_null() {
+                SetThreadDpiAwarenessContext(before);
+            }
+            there.then_some(if known { dpi as f32 / 96.0 } else { 1.0 })
         }
     }
 
@@ -390,7 +420,9 @@ mod windows {
 
         #[test]
         fn a_window_is_on_a_screen_or_far_off() {
-            assert!(!on_screen(Point::new(90_000.0, 90_000.0), Size::new(800.0, 600.0)));
+            assert_eq!(screen_at(90_000, 90_000), None);
+            // The first screen begins at the origin.
+            assert!(screen_at(10, 10).is_some_and(|unit| unit >= 1.0));
         }
     }
 }

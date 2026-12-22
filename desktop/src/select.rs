@@ -178,6 +178,8 @@ struct State {
     /// The characters marked, and for which selection.
     marked: Option<(Cursor, Cursor)>,
     number: u64,
+    /// How far scrollers had moved the pointer as the button went down, and for which selection.
+    pressed_at: Option<(u64, Vector)>,
 }
 
 impl State {
@@ -209,6 +211,13 @@ impl State {
         let end = if bottom.y > height { self.end() } else { self.hit(bottom) };
         // On one line the lower point may be the left one.
         Some(if order(start) <= order(end) { (start, end) } else { (end, start) })
+    }
+
+    /// What a drag marks of a paragraph at `origin`. `moved`: how far scrollers move the pointer
+    /// now; where the drag began stays on the words it was on, though they were scrolled since.
+    fn dragged(&self, selection: &Selection, moved: Vector, origin: Vector) -> Option<(Cursor, Cursor)> {
+        let began = self.pressed_at.filter(|(number, _)| *number == selection.number).map_or(moved, |(_, moved)| moved);
+        self.between(selection.anchor + began - origin, selection.focus + moved - origin)
     }
 
     fn word(&self, at: Point) -> Option<(Cursor, Cursor)> {
@@ -280,6 +289,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableText<'_, Message> {
             hovered: None,
             marked: None,
             number: 0,
+            pressed_at: None,
         })
     }
 
@@ -366,9 +376,13 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableText<'_, Message> {
         // A scroller between here and the area has moved the pointer: the points it was at are
         // moved as far.
         let Some(own) = cursor.land().position() else { return };
-        let here = |at: Point| at + (own - selection.focus) - (bounds.position() - Point::ORIGIN);
+        let (moved, origin) = (own - selection.focus, bounds.position() - Point::ORIGIN);
+        if matches!(event, mouse::Event::ButtonPressed(mouse::Button::Left)) {
+            state.pressed_at = Some((selection.number, moved));
+        }
+        let here = |at: Point| at + moved - origin;
         let marked = match (selection.phase, event) {
-            (Phase::Dragging, mouse::Event::CursorMoved { .. }) => state.between(here(selection.anchor), here(selection.focus)),
+            (Phase::Dragging, mouse::Event::CursorMoved { .. }) => state.dragged(&selection, moved, origin),
             (Phase::Word, mouse::Event::ButtonPressed(_)) if bounds.contains(own) => state.word(here(selection.focus)),
             (Phase::Whole, mouse::Event::ButtonPressed(_)) if bounds.contains(own) => Some((Cursor::new(0, 0), state.end())),
             _ => return,
@@ -686,7 +700,7 @@ mod tests {
             shaping: text::Shaping::Advanced,
             wrapping: text::Wrapping::WordOrGlyph,
         });
-        State { spans: Vec::new(), paragraph, pressed: None, hovered: None, marked: None, number: SELECTION.get().number }
+        State { spans: Vec::new(), paragraph, pressed: None, hovered: None, marked: None, number: SELECTION.get().number, pressed_at: None }
     }
 
     fn selected(state: &mut State, a: Point, b: Point) -> Option<String> {
@@ -709,6 +723,19 @@ mod tests {
         held.marked = Some((Cursor::new(0, 0), held.end()));
         held.number += 1;
         assert_eq!(held.text(), None);
+    }
+
+    #[test]
+    fn a_drag_begins_at_the_same_character_though_the_code_was_scrolled_since() {
+        let mut held = state("abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz");
+        let origin = Vector::new(10.0, 20.0);
+        let selection = Selection { number: held.number, phase: Phase::Dragging, made: true, anchor: Point::new(60.0, 25.0), focus: Point::new(110.0, 25.0) };
+        held.pressed_at = Some((selection.number, Vector::ZERO));
+        let scrolled = held.dragged(&selection, Vector::new(80.0, 0.0), origin);
+        assert_eq!(scrolled, held.between(Point::new(50.0, 5.0), Point::new(180.0, 5.0)));
+        // One that was not there as the button went down goes by how it is scrolled now.
+        held.pressed_at = None;
+        assert_ne!(held.dragged(&selection, Vector::new(80.0, 0.0), origin), scrolled);
     }
 
     #[test]

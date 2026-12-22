@@ -48,6 +48,8 @@ pub(super) struct Chat {
     /// Conversations whose running turn is being steered.
     pub(super) steering: HashSet<String>,
     stopping: bool,
+    /// Parked conversations whose turn the reader stopped.
+    stopped: HashSet<String>,
     /// The selection a conversation is being made for.
     creating: Option<u64>,
     /// What the composer last has to say, such as why nothing was sent.
@@ -303,6 +305,7 @@ impl App {
 
     /// Ends the subscriptions of the conversations left while a turn ran.
     pub(super) fn detach_parked(&mut self) {
+        self.chat.stopped.clear();
         for live in std::mem::take(&mut self.chat.parked).into_values() {
             self.detach(&live);
         }
@@ -331,6 +334,9 @@ impl App {
             // One from a lost connection says nothing any more: it is attached anew on return.
             if live.running && self.gateway.is_some() && self.chat.followed_on == self.generation {
                 self.chat.boundaries.insert(live.session_id.clone(), self.chat.stream_after);
+                if self.chat.stopping {
+                    self.chat.stopped.insert(live.session_id.clone());
+                }
                 self.chat.parked.insert(live.session_id.clone(), live);
             } else {
                 self.detach(&live);
@@ -350,6 +356,7 @@ impl App {
     /// The conversation is no more: its draft and its subscription go.
     pub(super) fn forget_chat(&mut self, session: &str) {
         self.chat.drafts.remove(session);
+        self.chat.stopped.remove(session);
         if let Some(live) = self.chat.parked.remove(session) {
             self.detach(&live);
         }
@@ -368,6 +375,7 @@ impl App {
                 self.chat.stream = markdown::Content::parse(&live.stream);
                 // Not the boundary of whatever was shown meanwhile.
                 self.chat.stream_after = self.chat.boundaries.remove(session).unwrap_or_else(|| last_stored(&self.thread));
+                self.chat.stopping = self.chat.stopped.remove(session);
                 self.chat.follow(live, self.generation);
                 self.follow_question();
             }
@@ -537,11 +545,16 @@ impl App {
     /// An event for a conversation left while it ran.
     fn on_parked(&mut self, event: &GatewayEvent) {
         let mut news = None;
+        // One the reader stopped is no news, wherever they went since.
+        let stopped = self.chat.stopped.contains(&event.session_id);
         let outcome = {
             let Some(live) = self.chat.parked.get_mut(&event.session_id) else { return };
             let before = announce::Before::of(live);
             let change = live.apply(event);
-            if change != Change::Resync {
+            if change == Change::Started {
+                self.chat.stopped.remove(&event.session_id);
+            }
+            if change != Change::Resync && !stopped {
                 news = before.news(live);
             }
             let done = change == Change::Resync || (change != Change::Ignored && !live.running);
@@ -554,6 +567,7 @@ impl App {
         }
         // Its turn over (or events missed), nothing is left to follow: it is attached anew on return.
         if outcome.0 {
+            self.chat.stopped.remove(&outcome.2);
             if let Some(live) = self.chat.parked.remove(&outcome.2) {
                 self.detach(&live);
                 self.read_list();
@@ -811,6 +825,9 @@ impl App {
     }
 
     pub(super) fn on_interrupted(&mut self, session: &str, turn: u64, reply: Reply) {
+        if matches!(reply, Reply::Failed(_)) {
+            self.chat.stopped.remove(session);
+        }
         // Its turn may be over and the next one running.
         if self.selected.as_deref() != Some(session) || turn != self.chat.turns {
             return;
@@ -937,6 +954,7 @@ impl App {
         self.chat.stopping = false;
         // Their subscriptions went with the connection.
         self.chat.parked.clear();
+        self.chat.stopped.clear();
     }
 
     pub(super) fn reconnect(&mut self) -> Task<Msg> {
@@ -1433,11 +1451,16 @@ mod tests {
         let mut t = Bench::new();
         t.open();
         t.app.opts.paste_images = Some(|id| ASKED.store(id, std::sync::atomic::Ordering::Relaxed));
-        let _ = t.app.update(Msg::ImageOp(ImageMsg::Pasted(Some("二行\nの文".into()))));
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::Pasted(t.app.image_scope(), Some("二行\nの文".into()))));
         assert_eq!(t.app.chat.composer.text().trim_end(), "二行\nの文");
         assert_eq!(ASKED.load(std::sync::atomic::Ordering::Relaxed), 0);
-        let _ = t.app.update(Msg::ImageOp(ImageMsg::Pasted(None)));
+        let asked = t.app.image_scope();
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::Pasted(asked.clone(), None)));
         assert_eq!(Some(ASKED.load(std::sync::atomic::Ordering::Relaxed)), t.app.chat.pick_id);
+        // Another conversation was opened before the clipboard was read.
+        let _ = t.app.select("t".into());
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::Pasted(asked, Some("前の会話の文".into()))));
+        assert_eq!(t.app.chat.composer.text().trim_end(), "");
     }
 
     #[test]
@@ -2303,6 +2326,40 @@ mod tests {
         let _ = t.app.update(Msg::SendPicked);
         let (_, params) = t.call("clarify.respond");
         assert_eq!(params["answer"], r#"["開発","本番, 予備"]"#);
+    }
+
+    #[test]
+    fn a_turn_the_reader_stopped_and_left_is_no_news_when_it_ends() {
+        static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        for (stop, fails, told) in [(true, false, 0), (true, true, 1), (false, false, 2)] {
+            let mut t = Bench::new();
+            t.app.opts.announce = Some(|_, _, session| TOLD.lock().unwrap().push(session));
+            t.open();
+            t.event(1, "message.start", json!({}));
+            t.drain();
+            if stop {
+                let _ = t.app.update(Msg::Stop);
+            }
+            let _ = t.app.select("t".into());
+            if fails {
+                let (id, _) = t.call("session.interrupt");
+                t.answer(id, Reply::Failed("x".into()));
+            }
+            t.event(2, "message.complete", json!({"text": "済み"}));
+            assert_eq!(TOLD.lock().unwrap().len(), told, "stop {stop} fails {fails}");
+        }
+    }
+
+    #[test]
+    fn a_stop_is_still_on_its_way_on_return() {
+        let mut t = Bench::new();
+        t.open();
+        t.event(1, "message.start", json!({}));
+        let _ = t.app.update(Msg::Stop);
+        let _ = t.app.select("t".into());
+        assert!(!t.app.chat.stopping);
+        let _ = t.app.select("s".into());
+        assert!(t.app.chat.stopping);
     }
 
     #[test]

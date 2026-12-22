@@ -35,7 +35,7 @@ pub fn run(opts: ui::Options, started: Instant, size: (f32, f32)) -> iced::Resul
         window.size = place.size;
         window.maximized = place.maximized;
         // A screen it was on may be gone.
-        if let Some(at) = place.at.filter(|at| opts.on_screen.is_some_and(|on| on(*at, place.size))) {
+        if let Some(at) = place.at.and_then(|at| opts.on_screen?(at, place.size)) {
             window.position = iced::window::Position::Specific(at);
         }
     }

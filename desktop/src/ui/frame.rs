@@ -9,12 +9,13 @@ pub(super) const SCALES: [f32; 8] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 /// Smaller than this a window was being minimized or is not one that was left by hand.
 const SMALLEST: Size = Size::new(320.0, 240.0);
 
-/// Where the window was left, in the units the system measures windows in (not the text's).
+/// Where the window was left, its size in the units the system measures windows in (not the text's).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     pub size: Size,
-    /// None where it was never told.
-    pub at: Option<Point>,
+    /// In pixels, which are the same on every screen, and how many of them the one it was on counts
+    /// to a unit. None where it was never told.
+    pub at: Option<(Point, f32)>,
     pub maximized: bool,
 }
 
@@ -141,28 +142,44 @@ impl App {
         next.map_or_else(Task::none, |scale| self.set_scale(scale))
     }
 
-    /// The window was moved or resized: where to, once it is known whether it is maximized, whose
-    /// size is the screen's and not one to go back to.
-    pub(super) fn ask_place(&self) -> Task<Msg> {
+    /// The window was resized, or moved to `at`: it is remembered as it is now, once it is known
+    /// whether it is maximized, whose size is the screen's and not one to go back to.
+    pub(super) fn ask_place(&self, at: Option<Point>) -> Task<Msg> {
         if self.opts.touch || self.opts.settings.is_none() {
             return Task::none();
         }
-        window::latest().and_then(window::is_maximized).map(Msg::Placed)
-    }
-
-    pub(super) fn placed(&mut self, maximized: bool) {
         let scale = self.settings.scale;
         let size = Size::new(self.width * scale, self.height * scale);
-        let at = self.moved_to;
+        window::latest().and_then(move |id| {
+            window::is_maximized(id).then(move |maximized| {
+                window::scale_factor(id).map(move |density| {
+                    // The event has it in the units of the screen the window is on.
+                    let at = at.map(|at| (Point::new(at.x * scale * density, at.y * scale * density), density));
+                    Msg::Placed(Place { size, at, maximized })
+                })
+            })
+        })
+    }
+
+    pub(super) fn placed(&mut self, now: Place) {
+        let Place { size, at, maximized } = now;
         // A minimized window is far off the screen, or has no size.
-        let minimized = size.width < SMALLEST.width || size.height < SMALLEST.height || at.is_some_and(|p| p.x < -30_000.0 || p.y < -30_000.0);
+        let minimized = size.width < SMALLEST.width || size.height < SMALLEST.height || at.is_some_and(|(p, _)| p.x < -30_000.0 || p.y < -30_000.0);
         if minimized {
             return;
         }
-        let place = self.settings.place.get_or_insert(Place { size, at, maximized });
+        let place = self.settings.place.get_or_insert(now);
         place.maximized = maximized;
         if !maximized {
             (place.size, place.at) = (size, at.or(place.at));
+        }
+    }
+
+    /// A narrow window shows the conversation chosen instead of the list.
+    fn show_thread(&mut self) -> Task<Msg> {
+        match self.selected.clone() {
+            Some(id) if self.narrow() && !self.thread_in_front() => self.select(id),
+            _ => Task::none(),
         }
     }
 
@@ -187,16 +204,25 @@ impl App {
                 return Task::batch([self.list_update(list::ListMsg::Tab(list::Tab::Chats)), operation::focus(search_id())]);
             }
             Shortcut::Models => {
+                let hidden = self.narrow() && !self.thread_in_front();
+                let shown = self.show_thread();
                 if matches!(self.chat.picker, controls::Picker::Models(_)) {
+                    if hidden {
+                        return shown;
+                    }
                     self.close_picker();
                     return self.focus_composer();
                 }
                 if self.chat.live.is_some() {
                     self.chat.controls_open = true;
-                    return self.on_control(controls::ControlMsg::Models);
+                    return Task::batch([shown, self.on_control(controls::ControlMsg::Models)]);
                 }
+                return shown;
             }
-            Shortcut::Compose => return self.focus_composer(),
+            Shortcut::Compose => {
+                let shown = self.show_thread();
+                return Task::batch([shown, self.focus_composer()]);
+            }
             Shortcut::Settings => {
                 let msg = if self.settings.shown { settings::SettingsMsg::Hide } else { settings::SettingsMsg::Show };
                 if self.narrow() {
@@ -284,22 +310,19 @@ mod tests {
         let path = dir.join("settings.json");
         let mut app = App::new(Options { settings: Some(path.clone()), ..Options::default() }, Instant::now()).0;
         let _ = app.update(Msg::Resized(Size::new(1000.0, 800.0)));
-        let _ = app.update(Msg::Moved(Point::new(50.0, 60.0)));
-        app.placed(false);
+        let (size, at) = (Size::new(1000.0, 800.0), Some((Point::new(75.0, 90.0), 1.5)));
+        app.placed(Place { size, at, maximized: false });
         let _ = app.set_scale(2.0);
         assert!(app.narrow(), "half the room");
-        // The window did not change.
-        app.placed(false);
-        let place = app.settings.place.unwrap();
-        assert_eq!((place.size, place.at), (Size::new(1000.0, 800.0), Some(Point::new(50.0, 60.0))));
+        // Resized only: it is where it was.
+        app.placed(Place { size, at: None, maximized: false });
+        assert_eq!(app.settings.place, Some(Place { size, at, maximized: false }));
         // Maximized or minimized, it is not resized for the next start.
-        let _ = app.update(Msg::Resized(Size::new(960.0, 540.0)));
-        app.placed(true);
-        app.moved_to = Some(Point::new(-32_000.0, -32_000.0));
-        app.placed(false);
+        app.placed(Place { size: Size::new(1920.0, 1080.0), at: Some((Point::ORIGIN, 1.0)), maximized: true });
+        app.placed(Place { size, at: Some((Point::new(-32_000.0, -32_000.0), 1.0)), maximized: false });
         app.settings.keep();
         let kept = settings::Settings::load(Some(path), false);
-        assert_eq!(kept.place, Some(Place { size: Size::new(1000.0, 800.0), at: Some(Point::new(50.0, 60.0)), maximized: true }));
+        assert_eq!(kept.place, Some(Place { size, at, maximized: true }));
         assert_eq!(kept.scale, 2.0);
         let _ = std::fs::remove_dir_all(dir);
     }
