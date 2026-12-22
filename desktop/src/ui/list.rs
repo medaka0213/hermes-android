@@ -50,6 +50,8 @@ pub enum ListMsg {
     Search(String),
     /// The search has stood still: the Gateway is asked too, about what is not listed here.
     Find(u64),
+    /// Search again, after it failed.
+    FindAgain,
     /// Reads the conversations after the last ones read.
     Older,
     Filter(Filter),
@@ -190,6 +192,8 @@ struct Found {
     older: Option<String>,
     /// The list changed while a search was on its way: it is made once more.
     stale: bool,
+    /// The search that last failed, and why.
+    failed: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -658,6 +662,7 @@ impl App {
                     self.find();
                 }
             }
+            ListMsg::FindAgain => self.find(),
             ListMsg::Older if self.found_now() => self.find_older(),
             ListMsg::Older => self.read_older_list(),
             ListMsg::Menu(session) => {
@@ -884,20 +889,25 @@ impl App {
         self.drop_actions_of_the_gone();
     }
 
-    /// What the Gateway found. A search it does not know is one only of what is listed.
+    /// What the Gateway found. Where it could not look, only what is listed is searched, which is
+    /// said.
     pub(super) fn on_found(&mut self, query: String, cursor: Option<String>, mut read: Vec<SessionRow>, until: usize, reply: Reply) {
         if self.searched() != query {
             return;
         }
-        if let Reply::SessionPage(rows, next) = reply {
-            add_new(&mut read, rows);
-            // The same place again would be read for ever.
-            let next = next.filter(|next| Some(next) != cursor.as_ref());
-            if next.is_some() && read.len() < until {
-                return self.ask_find(next.clone(), Call::Find { query, cursor: next, read, until });
+        match reply {
+            Reply::SessionPage(rows, next) => {
+                add_new(&mut read, rows);
+                // The same place again would be read for ever.
+                let next = next.filter(|next| Some(next) != cursor.as_ref());
+                if next.is_some() && read.len() < until {
+                    return self.ask_find(next.clone(), Call::Find { query, cursor: next, read, until });
+                }
+                let stale = self.list.found.stale;
+                self.list.found = Found { query, rows: read, older: next, stale, failed: None };
             }
-            let stale = self.list.found.stale;
-            self.list.found = Found { query, rows: read, older: next, stale };
+            Reply::Failed(reason) => self.list.found.failed = Some((query, say(&reason))),
+            _ => {}
         }
         if self.list.found.stale {
             self.find();
@@ -905,10 +915,9 @@ impl App {
     }
 
     pub(super) fn on_found_older(&mut self, query: String, reply: Reply) {
-        if self.searched() != query {
-            return;
-        }
         match reply {
+            // Another search was answered since: these go on from what is no longer kept.
+            _ if self.list.found.query != query => {}
             Reply::SessionPage(rows, next) => {
                 let found = &mut self.list.found;
                 add_new(&mut found.rows, rows);
@@ -922,9 +931,15 @@ impl App {
             }
             _ => {}
         }
-        if self.list.found.stale {
+        if self.list.found.stale && self.searched() == query {
             self.find();
         }
+    }
+
+    /// Why the Gateway could not look for what is typed.
+    fn search_failed(&self) -> Option<&str> {
+        let (query, reason) = self.list.found.failed.as_ref()?;
+        (*query == self.searched()).then_some(reason.as_str())
     }
 
     pub(super) fn close_menu(&mut self) -> bool {
@@ -1303,7 +1318,14 @@ impl App {
         let now = now();
         let rows = self.listed();
         let chats = self.sessions.iter().filter(|s| !self.is_cron_run(s)).count();
-        if rows.is_empty() && chats > 0 {
+        let search_failed = self.search_failed();
+        if let Some(reason) = search_failed {
+            list = list.push(text(format!("検索できませんでした（{reason}）。読み込み済みの一覧だけを探しています。")).size(13).style(text::danger));
+            if self.gateway.is_some() {
+                list = list.push(self.action(text("もう一度検索する").size(13), Msg::List(ListMsg::FindAgain), [4, 10]));
+            }
+        }
+        if rows.is_empty() && chats > 0 && search_failed.is_none() {
             list = list.push(text("条件に一致する会話がありません").size(13).style(text::secondary));
         }
         let mut under = None;
@@ -1910,6 +1932,51 @@ mod tests {
         let calls = t.drain();
         assert!(calls.is_empty(), "not for ever: {calls:?}");
         assert_eq!(t.ids(), ["x"]);
+    }
+
+    #[test]
+    fn a_search_that_failed_says_so_until_it_is_made_again() {
+        let mut t = Bench::new();
+        t.drain();
+        t.send(ListMsg::Search("昔".into()));
+        t.send(ListMsg::Find(t.app.list.searches));
+        let (id, _) = t.call("session.list");
+        t.answer(id, Reply::Failed("x".into()));
+        assert!(t.app.search_failed().is_some());
+        t.send(ListMsg::Search("朝".into()));
+        assert!(t.app.search_failed().is_none(), "of another search");
+        t.send(ListMsg::Search("昔".into()));
+        t.send(ListMsg::FindAgain);
+        let (id, params) = t.call("session.list");
+        assert_eq!(params["query"], "昔");
+        t.answer(id, Reply::SessionPage(Vec::new(), None));
+        assert!(t.app.search_failed().is_none(), "nothing was found");
+    }
+
+    #[test]
+    fn a_page_of_one_search_is_not_added_to_another() {
+        let mut t = Bench::new();
+        t.drain();
+        let page = |id: &str, next: &str| Reply::SessionPage(vec![listed(id, "本文だけ", 9.0)], Some(next.into()));
+        let find = |t: &mut Bench, query: &str| {
+            t.send(ListMsg::Search(query.into()));
+            t.send(ListMsg::Find(t.app.list.searches));
+        };
+        find(&mut t, "昔");
+        let (id, _) = t.call("session.list");
+        t.answer(id, page("x", "x2"));
+        t.send(ListMsg::Older);
+        let (older, _) = t.call("session.list");
+        find(&mut t, "夜");
+        let (id, _) = t.call("session.list");
+        t.answer(id, page("y", "y2"));
+        find(&mut t, "昔");
+        t.answer(older, page("z", "x3"));
+        assert_eq!((t.app.list.found.rows.len(), t.app.list.found.older.as_deref()), (1, Some("y2")));
+        let (_, params) = t.call("session.list");
+        assert!(params["query"] == "昔" && params.get("cursor").is_none(), "searched anew");
+        t.send(ListMsg::Search("夜".into()));
+        assert_eq!(t.ids(), ["y"]);
     }
 
     #[test]
