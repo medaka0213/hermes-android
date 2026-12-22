@@ -303,6 +303,9 @@ enum Call {
     Sessions(Vec<SessionRow>),
     /// The saved conversations after the last ones read.
     OlderSessions,
+    /// A page below the first, read again for the list read numbered `read`: `seen` is what was
+    /// read by now, down to `above`.
+    Recheck { read: u64, cursor: String, above: f64, seen: HashSet<String> },
     /// The saved conversations a search finds.
     Find { query: String },
     /// The newest page of `session` for the selection numbered `visit`; `carry` is work from newer
@@ -1289,7 +1292,7 @@ impl App {
 
     /// The running and the saved conversations as one list, the most recently active first.
     fn show_list(&mut self, running: Vec<SessionRow>, saved: Vec<SessionRow>, next: Option<String>) {
-        let last = saved.iter().map(|r| r.last_active).reduce(f64::min);
+        let last = list::oldest(&saved).unwrap_or(f64::INFINITY);
         let mut rows = running;
         for row in saved {
             match rows.iter_mut().find(|r| r.id == row.id) {
@@ -1300,14 +1303,16 @@ impl App {
                 Some(_) => {}
             }
         }
-        // What was read further down stays: this page says nothing about it.
-        match last {
-            Some(last) if self.list.deep && next.is_some() => {
-                let below = self.sessions.iter().filter(|s| s.last_active <= last && !rows.iter().any(|r| r.id == s.id));
-                let below: Vec<_> = below.cloned().collect();
+        // What was read further down stays until its page is read again.
+        let below = self.sessions.iter().filter(|s| s.last_active <= last && !rows.iter().any(|r| r.id == s.id));
+        let below: Vec<_> = below.filter(|s| !self.unsaved(s)).cloned().collect();
+        match next {
+            Some(next) if self.list.deep && !below.is_empty() => {
+                let seen = rows.iter().map(|r| r.id.clone()).collect();
                 rows.extend(below);
+                self.recheck_list(next, last, seen);
             }
-            _ => (self.list.older, self.list.deep) = (next, false),
+            next => (self.list.older, self.list.deep) = (next, false),
         }
         rows.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
         // A conversation just made is not listed until its first prompt: it stays on top while it
@@ -1319,10 +1324,7 @@ impl App {
             .sessions
             .iter()
             .filter(|s| !rows.iter().any(|r| r.id == s.id))
-            .filter(|s| {
-                let open = self.list.fresh.as_deref() == Some(&s.id) && self.selected.as_deref() == Some(&s.id);
-                open || (s.messages == 0 && self.chat.has_draft(&s.id))
-            })
+            .filter(|s| self.unsaved(s))
             .cloned()
             .collect();
         rows.splice(0..0, unlisted);
@@ -1335,6 +1337,12 @@ impl App {
                 thread.title = row.title.clone();
             }
         }
+    }
+
+    /// One the Gateway does not list yet, but that is open or has something typed in it.
+    fn unsaved(&self, row: &SessionRow) -> bool {
+        let open = self.list.fresh.as_deref() == Some(&row.id) && self.selected.as_deref() == Some(&row.id);
+        open || (row.messages == 0 && self.chat.has_draft(&row.id))
     }
 
     /// The conversation the reader has in front of them.
@@ -1904,6 +1912,7 @@ impl App {
                 self.call("session.list", params, Decode::SessionPage, Call::Sessions(rows));
             }
             (Call::OlderSessions, reply) => self.on_older_list(reply),
+            (Call::Recheck { read, cursor, above, seen }, reply) => self.on_rechecked(read, cursor, above, seen, reply),
             (Call::Find { query }, reply) => self.on_found(query, reply),
             (Call::Sessions(running), Reply::Sessions(rows)) => {
                 return self.on_reply(Call::Sessions(running), Reply::SessionPage(rows, None), received, decoded);

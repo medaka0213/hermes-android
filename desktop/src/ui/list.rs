@@ -252,6 +252,11 @@ impl List {
     }
 }
 
+/// How far down a page of the list reaches. A pinned one may stand out of its order.
+pub(super) fn oldest(rows: &[SessionRow]) -> Option<f64> {
+    rows.iter().filter(|r| !r.pinned).map(|r| r.last_active).min_by(f64::total_cmp)
+}
+
 /// Under which heading of the list a conversation is.
 fn section(row: &SessionRow, now: f64) -> &'static str {
     if row.pinned {
@@ -577,8 +582,8 @@ impl App {
         let query = self.list.query.trim().to_lowercase();
         // What the Gateway found is not looked through again: it also looks where a row does not say.
         let found = if query.is_empty() || self.list.found.0 != query { &[][..] } else { &self.list.found.1[..] };
+        let kept = self.sessions.iter().filter(|row| query.is_empty() || row.matches(&query) || found.iter().any(|f| f.id == row.id));
         let found = found.iter().filter(|row| !self.sessions.iter().any(|s| s.id == row.id));
-        let kept = self.sessions.iter().filter(|row| query.is_empty() || row.matches(&query));
         let mut rows: Vec<&SessionRow> = kept
             .chain(found)
             .filter(|row| !self.is_cron_run(row))
@@ -767,6 +772,49 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Reads again what is listed after the first page, a page at a time: what is no longer there
+    /// goes. `seen` was read by now, down to `above`.
+    pub(super) fn recheck_list(&mut self, cursor: String, above: f64, seen: HashSet<String>) {
+        let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true, "cursor": cursor});
+        let read = self.list.requested;
+        self.call("session.list", params, Decode::SessionPage, Call::Recheck { read, cursor, above, seen });
+    }
+
+    pub(super) fn on_rechecked(&mut self, read: u64, cursor: String, above: f64, mut seen: HashSet<String>, reply: Reply) {
+        // One that could not be read leaves what was known; a newer read of the list checks anew.
+        let Reply::SessionPage(rows, next) = reply else { return };
+        if read != self.list.requested || next.as_ref() == Some(&cursor) {
+            return;
+        }
+        let floor = if next.is_some() { oldest(&rows).unwrap_or(above) } else { f64::NEG_INFINITY };
+        self.marks.listed_below(&rows);
+        for row in rows {
+            // One seen already moved down meanwhile, or was just told of by the first page.
+            if !seen.insert(row.id.clone()) {
+                continue;
+            }
+            match self.sessions.iter_mut().find(|s| s.id == row.id) {
+                Some(known) if row.last_active >= known.last_active => *known = row,
+                Some(_) => {}
+                None => self.sessions.push(row),
+            }
+        }
+        let mut sessions = std::mem::take(&mut self.sessions);
+        sessions.retain(|s| seen.contains(&s.id) || self.unsaved(s) || s.last_active > above || s.last_active <= floor);
+        sessions.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+        let more = sessions.iter().any(|s| s.last_active <= floor && !seen.contains(&s.id) && !self.unsaved(s));
+        self.sessions = sessions;
+        match next {
+            Some(next) if more => self.recheck_list(next, floor, seen),
+            // The page being read goes on from where it was asked for.
+            _ if self.reading_older_list() => {}
+            next => self.list.older = next,
+        }
+        self.settle_reveal();
+        self.check_unread();
+        self.drop_actions_of_the_gone();
     }
 
     /// What the Gateway found. A search it does not know is one only of what is listed.
@@ -1621,7 +1669,7 @@ mod tests {
         assert_eq!(t.ids(), ["a", "b", "c"]);
         assert_eq!(t.app.list.older.as_deref(), Some("p3"));
         assert!(t.app.marks.badge(&t.row("c")).is_none(), "old, not new");
-        // What was read stays when the list is read again.
+        // What was read stays when the list is read again, until its page is.
         t.changed();
         let (live, _) = t.call("session.list");
         t.answer(live, Reply::Sessions(Vec::new()));
@@ -1629,12 +1677,62 @@ mod tests {
         let first = vec![listed("a", "朝の相談", 300.0), listed("b", "Build fix", 100.0)];
         t.answer(stored, Reply::SessionPage(first, Some("p2".into())));
         assert_eq!(t.ids(), ["a", "b", "c"]);
+        let (again, params) = t.call("session.list");
+        assert_eq!(params["cursor"], "p2");
+        t.answer(again, Reply::SessionPage(vec![listed("c", "昔の話", 5.0)], Some("p3".into())));
+        assert_eq!(t.ids(), ["a", "b", "c"]);
         assert_eq!(t.app.list.older.as_deref(), Some("p3"));
         // The same place again is the end.
         t.send(ListMsg::Older);
         let (id, _) = t.call("session.list");
         t.answer(id, Reply::SessionPage(Vec::new(), Some("p3".into())));
         assert_eq!(t.app.list.older, None);
+    }
+
+    #[test]
+    fn one_removed_elsewhere_leaves_the_pages_read_further_down() {
+        let mut t = Bench::new();
+        t.app.list.older = Some("p2".into());
+        for (rows, next) in [(["c", "d"], "p3"), (["e", "f"], "p4")] {
+            t.send(ListMsg::Older);
+            let (id, _) = t.call("session.list");
+            let at = if next == "p3" { 50.0 } else { 30.0 };
+            t.answer(id, Reply::SessionPage(vec![listed(rows[0], "", at), listed(rows[1], "", at - 10.0)], Some(next.into())));
+        }
+        assert_eq!(t.ids(), ["a", "b", "c", "d", "e", "f"]);
+        let first = |t: &mut Bench| {
+            t.changed();
+            let (live, _) = t.call("session.list");
+            t.answer(live, Reply::Sessions(Vec::new()));
+            let (stored, _) = t.call("session.list");
+            t.answer(stored, Reply::SessionPage(vec![listed("a", "", 300.0), listed("b", "", 100.0)], Some("p2".into())));
+            t.call("session.list")
+        };
+        let (late, _) = first(&mut t);
+        // Read anew meanwhile: the earlier check says nothing any more.
+        let (id, _) = first(&mut t);
+        t.answer(late, Reply::SessionPage(Vec::new(), None));
+        assert_eq!(t.ids(), ["a", "b", "c", "d", "e", "f"]);
+        // "c" is gone, and "e" moved up a page; "f" is looked for on the next one.
+        t.answer(id, Reply::SessionPage(vec![listed("d", "", 40.0), listed("e", "", 30.0)], Some("q3".into())));
+        assert_eq!(t.ids(), ["a", "b", "d", "e", "f"]);
+        let (id, params) = t.call("session.list");
+        assert_eq!(params["cursor"], "q3");
+        t.answer(id, Reply::SessionPage(vec![listed("g", "", 10.0)], Some("q4".into())));
+        assert_eq!(t.ids(), ["a", "b", "d", "e", "g"]);
+        assert_eq!(t.app.list.older.as_deref(), Some("q4"));
+        assert!(!t.drain().iter().any(|c| c.1 == "session.list"), "no further than was read before");
+    }
+
+    #[test]
+    fn one_the_gateway_found_is_shown_though_its_row_does_not_say_why() {
+        let mut t = Bench::new();
+        t.send(ListMsg::Search("本文だけ".into()));
+        assert!(t.ids().is_empty());
+        t.send(ListMsg::Find(t.app.list.searches));
+        let (id, _) = t.call("session.list");
+        t.answer(id, Reply::SessionPage(vec![listed("b", "Build fix", 100.0)], None));
+        assert_eq!(t.ids(), ["b"]);
     }
 
     #[test]

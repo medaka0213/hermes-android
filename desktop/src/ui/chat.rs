@@ -323,6 +323,9 @@ impl App {
         }
         self.chat.picked.clear();
         self.detach_staged_images();
+        // What was dropped a moment ago was meant for the conversation left.
+        self.chat.dropped.clear();
+        self.chat.drops += 1;
         self.chat.close_controls();
         if let Some(live) = self.chat.live.take() {
             // One from a lost connection says nothing any more: it is attached anew on return.
@@ -1451,6 +1454,13 @@ mod tests {
         assert!(READ.lock().unwrap().is_empty() && !t.app.chat.hovered);
         let _ = t.app.update(Msg::ImageOp(ImageMsg::DropSettled(t.app.chat.drops)));
         assert_eq!(*READ.lock().unwrap(), [PathBuf::from("a.png"), PathBuf::from("b.png")]);
+        // Left before they settled: they are not the next conversation's.
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::Dropped("c.png".into())));
+        let last = t.app.chat.drops;
+        t.app.leave_conversation();
+        t.open();
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::DropSettled(last)));
+        assert_eq!(READ.lock().unwrap().len(), 2);
     }
 
     #[test]
