@@ -60,11 +60,16 @@ impl App {
         self.opts.announce.is_some() && self.settings.announce
     }
 
-    /// Tells the desktop, unless the reader is looking at the conversation.
-    pub(super) fn announce(&mut self, session: &str, news: News) {
-        // Told now, so the next reading of the activities does not tell it again.
+    /// Notes what a conversation came to do, so that the next reading of the activities does not
+    /// tell it as news.
+    pub(super) fn known(&mut self, session: &str, news: News) {
         let activity = if news == News::Waiting { Activity::Waiting } else { Activity::Idle };
         self.list.told(session, activity);
+    }
+
+    /// Tells the desktop, unless the reader is looking at the conversation.
+    pub(super) fn announce(&mut self, session: &str, news: News) {
+        self.known(session, news);
         let Some(announce) = self.opts.announce.filter(|_| self.settings.announce) else { return };
         if self.on_screen() == Some(session) {
             return;

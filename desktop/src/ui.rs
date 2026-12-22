@@ -1765,20 +1765,12 @@ impl App {
             Msg::LoadOlder => self.load_older(transcript::MANUAL_TOOL_SKIPS),
             Msg::Scrolled(viewport) => {
                 // Anchored to the bottom, the scrollable's own offset counts from the bottom edge.
-                self.window = ViewWindow {
+                self.scrolled(ViewWindow {
                     from_bottom: viewport.absolute_offset().y,
                     from_top: viewport.absolute_offset_reversed().y,
                     height: viewport.bounds().height,
                     width: viewport.bounds().width,
-                };
-                if self.window.from_top < self.window.height * 0.5 {
-                    // Scrolled to the top: the reader asked for more.
-                    self.load_older(transcript::MANUAL_TOOL_SKIPS);
-                }
-                if self.held_rows.is_some() {
-                    self.hold_rows();
-                }
-                self.prepare_markdown();
+                });
             }
             Msg::Selecting(true) => self.hold_rows(),
             Msg::Selecting(false) => self.held_rows = None,
@@ -2600,6 +2592,19 @@ impl App {
         (from, to, above - height(from..first), below - height(end..to))
     }
 
+    fn scrolled(&mut self, window: ViewWindow) {
+        self.window = window;
+        if self.window.from_top < self.window.height * 0.5 {
+            // Scrolled to the top: the reader asked for more.
+            self.load_older(transcript::MANUAL_TOOL_SKIPS);
+        }
+        // Once the button is let go of, no more rows come to be in the selection.
+        if self.held_rows.is_some() && crate::select::dragging() {
+            self.hold_rows();
+        }
+        self.prepare_markdown();
+    }
+
     /// The rows shown now are kept while something is selected.
     fn hold_rows(&mut self) {
         let Some(thread) = &self.thread else { return };
@@ -2940,6 +2945,29 @@ mod tests {
         assert_eq!(app.open_error, None);
         assert!(app.thread.as_ref().unwrap().loaded);
         assert_eq!(keys(&app), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn scrolling_holds_more_rows_only_while_a_selection_is_dragged() {
+        let mut app = showing(1..=1, None);
+        app.thread = Some(Thread { loaded: true, ..thread(300) });
+        let at = |from_bottom: f32| ViewWindow { from_bottom, from_top: 29_000.0 - from_bottom, height: 1000.0, width: 800.0 };
+        let built = |app: &App| {
+            let (first, end, _, _) = app.rows_shown(app.thread.as_ref().unwrap());
+            end - first
+        };
+        app.scrolled(at(0.0));
+        let few = built(&app);
+        let _ = app.update(Msg::Selecting(true));
+        crate::select::drag(false);
+        app.scrolled(at(10_000.0));
+        app.scrolled(at(0.0));
+        assert_eq!(built(&app), few, "let go of: only what was selected is held");
+        crate::select::drag(true);
+        app.scrolled(at(10_000.0));
+        app.scrolled(at(0.0));
+        assert!(built(&app) > 100, "dragged over");
+        crate::select::clear();
     }
 
     #[test]

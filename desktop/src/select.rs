@@ -64,6 +64,17 @@ pub fn clear() -> bool {
     selection.made
 }
 
+/// Whether the pointer is being dragged over what is to be selected.
+pub fn dragging() -> bool {
+    SELECTION.get().phase == Phase::Dragging
+}
+
+/// As if a drag over text had begun, or ended.
+#[cfg(test)]
+pub fn drag(on: bool) {
+    SELECTION.set(Selection { made: true, phase: if on { Phase::Dragging } else { Phase::Idle }, ..SELECTION.get() });
+}
+
 /// As if something had been selected.
 #[cfg(test)]
 pub fn make() {

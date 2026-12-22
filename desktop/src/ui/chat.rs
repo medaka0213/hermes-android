@@ -554,7 +554,7 @@ impl App {
             if change == Change::Started {
                 self.chat.stopped.remove(&event.session_id);
             }
-            if change != Change::Resync && !stopped {
+            if change != Change::Resync {
                 news = before.news(live);
             }
             let done = change == Change::Resync || (change != Change::Ignored && !live.running);
@@ -562,8 +562,10 @@ impl App {
             (done, filed, event.session_id.clone())
         };
         self.chat.remember_subagents(outcome.1);
-        if let Some(news) = news {
-            self.announce(&event.session_id, news);
+        match news {
+            Some(news) if stopped => self.known(&event.session_id, news),
+            Some(news) => self.announce(&event.session_id, news),
+            None => {}
         }
         // Its turn over (or events missed), nothing is left to follow: it is attached anew on return.
         if outcome.0 {
@@ -585,15 +587,17 @@ impl App {
         let Some((change, news, filed)) = self.chat.live.as_mut().map(|live| {
             let before = announce::Before::of(live);
             let change = live.apply(event);
-            let news = before.news(live).filter(|_| change != Change::Resync && !stopped);
+            let news = before.news(live).filter(|_| change != Change::Resync);
             let filed = if matches!(change, Change::Finished) { transcript::file_subagents(&live.work) } else { Vec::new() };
             (change, news, filed)
         }) else {
             return Task::none();
         };
         self.chat.remember_subagents(filed);
-        if let Some(news) = news {
-            self.announce(&event.session_id, news);
+        match news {
+            Some(news) if stopped => self.known(&event.session_id, news),
+            Some(news) => self.announce(&event.session_id, news),
+            None => {}
         }
         let Some(live) = &mut self.chat.live else { return Task::none() };
         match change {
@@ -2337,6 +2341,9 @@ mod tests {
             t.open();
             t.event(1, "message.start", json!({}));
             t.drain();
+            let status = |status: &str| Reply::Value(json!({"sessions": [{"id": "s", "status": status}]}));
+            t.app.sessions = vec![SessionRow { id: "s".into(), messages: 2, ..SessionRow::default() }];
+            t.app.on_activities(status("working"));
             if stop {
                 let _ = t.app.update(Msg::Stop);
             }
@@ -2346,6 +2353,9 @@ mod tests {
                 t.answer(id, Reply::Failed("x".into()));
             }
             t.event(2, "message.complete", json!({"text": "済み"}));
+            assert!(t.app.chat.parked("s").is_none() && t.app.sessions.iter().any(|s| s.id == "s"));
+            // Nor is it when the activities are read next.
+            t.app.on_activities(status("idle"));
             assert_eq!(TOLD.lock().unwrap().len(), told, "stop {stop} fails {fails}");
         }
     }
