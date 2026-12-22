@@ -98,7 +98,10 @@ static OLYMPUS_DARK: LazyLock<Theme> = LazyLock::new(|| {
 pub(super) struct Settings {
     /// The settings are in the list's place.
     pub shown: bool,
+    /// The theme chosen, which is kept.
     choice: ThemeChoice,
+    /// The command line asked for the dark theme: for this run only, until one is chosen.
+    forced_dark: bool,
     system_dark: bool,
     /// How the system's bars were last told to look.
     bars: Option<bool>,
@@ -118,6 +121,7 @@ impl Default for Settings {
         Self {
             shown: false,
             choice: ThemeChoice::default(),
+            forced_dark: false,
             system_dark: false,
             bars: None,
             scale: 1.0,
@@ -169,7 +173,8 @@ impl Settings {
         let kept = path.as_deref().and_then(read).unwrap_or_default();
         let theme = kept.get("theme").and_then(Value::as_str).map_or(ThemeChoice::System, ThemeChoice::from_stored);
         Self {
-            choice: if dark { ThemeChoice::Dark } else { theme },
+            choice: theme,
+            forced_dark: dark,
             scale: scale(&kept),
             sidebar: number(&kept, "sidebar").map_or(SIDEBAR_WIDTH, |w| w.clamp(SIDEBAR_MIN, SIDEBAR_MAX)),
             announce: kept.get("announce").and_then(Value::as_bool).unwrap_or(true),
@@ -204,8 +209,13 @@ impl Settings {
         }
     }
 
+    /// The theme everything is drawn in now.
+    fn theme(&self) -> ThemeChoice {
+        if self.forced_dark { ThemeChoice::Dark } else { self.choice }
+    }
+
     pub fn dark(&self) -> bool {
-        match self.choice {
+        match self.theme() {
             ThemeChoice::System => self.system_dark,
             ThemeChoice::Light => false,
             ThemeChoice::Dark => true,
@@ -264,7 +274,7 @@ impl App {
                 return self.restore(Some(Scroller::List));
             }
             SettingsMsg::Theme(choice) => {
-                self.settings.choice = choice;
+                (self.settings.choice, self.settings.forced_dark) = (choice, false);
                 self.settings.keep();
             }
             SettingsMsg::Scale(scale) => return self.set_scale(scale),
@@ -282,7 +292,7 @@ impl App {
         let mut themes = row![].spacing(4);
         for (choice, _, label) in ThemeChoice::ALL {
             let msg = Msg::Settings(SettingsMsg::Theme(choice));
-            let selected = self.settings.choice == choice;
+            let selected = self.settings.theme() == choice;
             let chip = self.tappable(text(label).size(13), msg, selected, Length::Shrink, self.target([4, 10], [10, 14]));
             themes = themes.push(crate::access::choice(chip, selected));
         }
@@ -347,8 +357,14 @@ mod tests {
         let again = app(Options { settings: Some(path.clone()), ..Options::default() });
         assert_eq!(again.settings.choice, ThemeChoice::Light);
         // The command line's --dark wins over what was kept.
-        let forced = app(Options { settings: Some(path), dark: true, ..Options::default() });
+        let mut forced = app(Options { settings: Some(path.clone()), dark: true, ..Options::default() });
         assert!(forced.settings.dark());
+        // It is for that run: keeping something else does not keep it.
+        let _ = forced.set_scale(1.25);
+        let kept = Settings::load(Some(path), false);
+        assert_eq!((kept.choice, kept.scale), (ThemeChoice::Light, 1.25));
+        let _ = forced.update(Msg::Settings(SettingsMsg::Theme(ThemeChoice::Light)));
+        assert!(!forced.settings.dark(), "until one is chosen");
         let _ = std::fs::remove_dir_all(dir);
     }
 
