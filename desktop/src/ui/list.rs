@@ -180,6 +180,18 @@ struct Acting {
     done: Option<&'static str>,
 }
 
+/// What the Gateway found for a search.
+#[derive(Debug, Default)]
+struct Found {
+    /// Which search it is.
+    query: String,
+    rows: Vec<SessionRow>,
+    /// Where those after these begin; none when there are no more.
+    older: Option<String>,
+    /// The list changed while a search was on its way: it is made once more.
+    stale: bool,
+}
+
 #[derive(Default)]
 pub(super) struct List {
     query: String,
@@ -218,8 +230,7 @@ pub(super) struct List {
     pub deep: bool,
     /// Counts the searches typed, for the one that stands still.
     searches: u64,
-    /// What the Gateway found for the search, and for which one.
-    found: (String, Vec<SessionRow>),
+    found: Found,
     /// The conversation right-clicked, and where the menu of it is, once that is told.
     menu: Option<(String, Option<Point>)>,
 }
@@ -308,6 +319,15 @@ pub(super) fn name_of(row: &SessionRow) -> String {
     let title = if row.title.is_empty() { &row.preview } else { &row.title };
     let title = one_line(title, TITLE_BYTES);
     if title.is_empty() { chat::UNTITLED.to_string() } else { title }
+}
+
+/// Adds the rows not there yet.
+fn add_new(rows: &mut Vec<SessionRow>, more: Vec<SessionRow>) {
+    for row in more {
+        if !rows.iter().any(|r| r.id == row.id) {
+            rows.push(row);
+        }
+    }
 }
 
 impl App {
@@ -474,7 +494,7 @@ impl App {
     pub(super) fn listed_row(&self, id: &str) -> Option<&SessionRow> {
         self.sessions.iter().find(|s| s.id == id)
             .or_else(|| self.list.runs.values().flatten().find(|s| s.id == id))
-            .or_else(|| self.list.found.1.iter().find(|s| s.id == id))
+            .or_else(|| self.list.found.rows.iter().find(|s| s.id == id))
     }
 
     /// Every cron run the list knows of: from the run histories and from session.list, each once.
@@ -581,7 +601,7 @@ impl App {
     fn listed(&self) -> Vec<&SessionRow> {
         let query = self.list.query.trim().to_lowercase();
         // What the Gateway found is not looked through again: it also looks where a row does not say.
-        let found = if query.is_empty() || self.list.found.0 != query { &[][..] } else { &self.list.found.1[..] };
+        let found = if query.is_empty() || self.list.found.query != query { &[][..] } else { &self.list.found.rows[..] };
         let kept = self.sessions.iter().filter(|row| query.is_empty() || row.matches(&query) || found.iter().any(|f| f.id == row.id));
         let found = found.iter().filter(|row| !self.sessions.iter().any(|s| s.id == row.id));
         let mut rows: Vec<&SessionRow> = kept
@@ -638,6 +658,7 @@ impl App {
                     self.find();
                 }
             }
+            ListMsg::Older if self.found_now() => self.find_older(),
             ListMsg::Older => self.read_older_list(),
             ListMsg::Menu(session) => {
                 if self.gateway.is_some() && self.listed_row(&session).is_some() {
@@ -731,14 +752,52 @@ impl App {
         Task::none()
     }
 
-    /// Has the Gateway look for what is typed in the search, if anything is.
+    /// What is typed in the search, as the Gateway is asked for it.
+    fn searched(&self) -> String {
+        self.list.query.trim().to_lowercase()
+    }
+
+    /// The Gateway answered the search that is typed.
+    fn found_now(&self) -> bool {
+        let query = self.searched();
+        !query.is_empty() && self.list.found.query == query
+    }
+
+    /// What is typed in the search is being looked for.
+    fn finding(&self) -> bool {
+        let typed = self.searched();
+        self.calls.values().any(|c| matches!(c, Call::Find { query, .. } | Call::FindOlder { query } if *query == typed))
+    }
+
+    /// Has the Gateway look for what is typed in the search, if anything is: as far down as it was
+    /// read before.
     pub(super) fn find(&mut self) {
-        let query = self.list.query.trim().to_lowercase();
-        if !query.is_empty() && self.list.tab == Tab::Chats {
-            let asked: String = query.chars().take(200).collect();
-            let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true, "query": asked});
-            self.call("session.list", params, Decode::SessionPage, Call::Find { query });
+        let query = self.searched();
+        if query.is_empty() || self.list.tab != Tab::Chats {
+            return;
         }
+        if self.finding() {
+            self.list.found.stale = true;
+            return;
+        }
+        self.list.found.stale = false;
+        let until = if self.found_now() { self.list.found.rows.len() } else { 0 };
+        self.ask_find(None, Call::Find { query, cursor: None, read: Vec::new(), until });
+    }
+
+    /// Asks for what was found after the last ones read, unless a search is on its way.
+    fn find_older(&mut self) {
+        let Some(cursor) = self.list.found.older.clone().filter(|_| !self.finding()) else { return };
+        self.ask_find(Some(cursor), Call::FindOlder { query: self.searched() });
+    }
+
+    fn ask_find(&mut self, cursor: Option<String>, call: Call) {
+        let asked: String = self.searched().chars().take(200).collect();
+        let mut params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true, "query": asked});
+        if let Some(cursor) = cursor {
+            params["cursor"] = json!(cursor);
+        }
+        self.call("session.list", params, Decode::SessionPage, call);
     }
 
     /// Asks for the conversations after the last ones read, unless they are on their way.
@@ -826,9 +885,45 @@ impl App {
     }
 
     /// What the Gateway found. A search it does not know is one only of what is listed.
-    pub(super) fn on_found(&mut self, query: String, reply: Reply) {
-        if let (Reply::SessionPage(rows, _), true) = (reply, self.list.query.trim().to_lowercase() == query) {
-            self.list.found = (query, rows);
+    pub(super) fn on_found(&mut self, query: String, cursor: Option<String>, mut read: Vec<SessionRow>, until: usize, reply: Reply) {
+        if self.searched() != query {
+            return;
+        }
+        if let Reply::SessionPage(rows, next) = reply {
+            add_new(&mut read, rows);
+            // The same place again would be read for ever.
+            let next = next.filter(|next| Some(next) != cursor.as_ref());
+            if next.is_some() && read.len() < until {
+                return self.ask_find(next.clone(), Call::Find { query, cursor: next, read, until });
+            }
+            let stale = self.list.found.stale;
+            self.list.found = Found { query, rows: read, older: next, stale };
+        }
+        if self.list.found.stale {
+            self.find();
+        }
+    }
+
+    pub(super) fn on_found_older(&mut self, query: String, reply: Reply) {
+        if self.searched() != query {
+            return;
+        }
+        match reply {
+            Reply::SessionPage(rows, next) => {
+                let found = &mut self.list.found;
+                add_new(&mut found.rows, rows);
+                found.older = next.filter(|next| Some(next) != found.older.as_ref());
+            }
+            Reply::Failed(reason) => {
+                // A place no longer known: the search is made from its start.
+                self.list.found.older = None;
+                self.list.found.stale = true;
+                self.list_error = Some(format!("続きを読み込めませんでした（{}）", say(&reason)));
+            }
+            _ => {}
+        }
+        if self.list.found.stale {
+            self.find();
         }
     }
 
@@ -1015,7 +1110,7 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.title.clone_from(&title);
                 }
-                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.1).filter(|r| r.id == session) {
+                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.rows).filter(|r| r.id == session) {
                     run.title.clone_from(&title);
                 }
                 if let Some(thread) = self.thread.as_mut().filter(|t| t.session_id == session) {
@@ -1026,7 +1121,7 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.pinned = pinned;
                 }
-                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.1).filter(|r| r.id == session) {
+                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.rows).filter(|r| r.id == session) {
                     run.pinned = pinned;
                 }
             }
@@ -1051,7 +1146,7 @@ impl App {
     /// Takes a conversation that is no more out of the list, and closes it if it is open.
     fn remove_conversation(&mut self, session: &str) {
         self.sessions.retain(|s| s.id != session);
-        self.list.found.1.retain(|s| s.id != session);
+        self.list.found.rows.retain(|s| s.id != session);
         self.list.run_jobs.remove(session);
         for runs in self.list.runs.values_mut() {
             runs.retain(|r| r.id != session);
@@ -1220,8 +1315,13 @@ impl App {
             }
             list = list.push(self.session_entry(session, padding, now));
         }
-        if self.list.older.is_some() && self.list.filter != Filter::Active {
-            let more = if self.reading_older_list() {
+        let (older, reading) = if self.found_now() {
+            (&self.list.found.older, self.finding())
+        } else {
+            (&self.list.older, self.reading_older_list())
+        };
+        if older.is_some() && self.list.filter != Filter::Active {
+            let more = if reading {
                 container(text("読み込み中…").size(13).style(text::secondary)).padding(self.target([6, 10], [14, 12])).into()
             } else {
                 let more = text("以前の会話をさらに読み込む").size(13);
@@ -1757,6 +1857,59 @@ mod tests {
         let (id, ..) = calls.iter().find(|c| c.1 == "session.list" && c.2["query"] == "昔").expect("searched again");
         t.answer(*id, Reply::SessionPage(vec![listed("z", "昔の話", 5.0)], None));
         assert_eq!(t.ids(), ["z"]);
+    }
+
+    #[test]
+    fn the_rest_of_what_a_search_found_is_read_a_page_at_a_time() {
+        let mut t = Bench::new();
+        t.app.list.older = Some("p2".into());
+        t.drain();
+        t.send(ListMsg::Search("昔".into()));
+        t.send(ListMsg::Find(t.app.list.searches));
+        let page = |id: &str, at, next: Option<&str>| Reply::SessionPage(vec![listed(id, "本文だけ", at)], next.map(str::to_string));
+        let (id, _) = t.call("session.list");
+        t.answer(id, page("x", 9.0, Some("f2")));
+        t.send(ListMsg::Older);
+        t.send(ListMsg::Older);
+        let calls = t.drain();
+        let [(id, _, params)] = &calls[..] else { panic!("one page at a time: {calls:?}") };
+        assert_eq!((&params["query"], &params["cursor"]), (&json!("昔"), &json!("f2")), "the search's own place");
+        // The list changes meanwhile: the search is made again after this page, as far down.
+        t.app.find();
+        assert!(t.drain().is_empty());
+        t.answer(*id, page("y", 8.0, Some("f3")));
+        assert_eq!(t.ids(), ["x", "y"]);
+        let (id, params) = t.call("session.list");
+        assert!(params.get("cursor").is_none());
+        t.answer(id, page("x", 9.0, Some("f2")));
+        let (id, params) = t.call("session.list");
+        assert_eq!(params["cursor"], "f2");
+        assert_eq!(t.ids(), ["x", "y"], "until all of it is read");
+        t.answer(id, page("z", 7.0, None));
+        assert_eq!(t.ids(), ["x", "z"]);
+        t.send(ListMsg::Older);
+        assert!(t.drain().is_empty(), "no more");
+        assert_eq!(t.app.list.older.as_deref(), Some("p2"));
+    }
+
+    #[test]
+    fn a_page_of_a_search_that_is_no_longer_known_starts_it_again() {
+        let mut t = Bench::new();
+        t.drain();
+        t.send(ListMsg::Search("昔".into()));
+        t.send(ListMsg::Find(t.app.list.searches));
+        let (id, _) = t.call("session.list");
+        t.answer(id, Reply::SessionPage(vec![listed("x", "本文だけ", 9.0)], Some("f2".into())));
+        t.send(ListMsg::Older);
+        let (id, _) = t.call("session.list");
+        t.answer(id, Reply::Failed("x".into()));
+        assert!(t.app.list_error.is_some());
+        let (id, params) = t.call("session.list");
+        assert!(params.get("cursor").is_none());
+        t.answer(id, Reply::Failed("x".into()));
+        let calls = t.drain();
+        assert!(calls.is_empty(), "not for ever: {calls:?}");
+        assert_eq!(t.ids(), ["x"]);
     }
 
     #[test]

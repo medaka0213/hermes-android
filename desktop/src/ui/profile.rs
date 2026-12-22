@@ -134,6 +134,7 @@ impl App {
                     | Call::OlderSessions
                     | Call::Recheck { .. }
                     | Call::Find { .. }
+                    | Call::FindOlder { .. }
                     | Call::Activities
                     | Call::Jobs
                     | Call::Profiles

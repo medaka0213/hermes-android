@@ -307,8 +307,11 @@ enum Call {
     /// A page below the first, read again for the list read numbered `read`: `seen` is what was
     /// read by now, down to `above`.
     Recheck { read: u64, cursor: String, above: f64, seen: HashSet<String> },
-    /// The saved conversations a search finds.
-    Find { query: String },
+    /// The saved conversations a search finds, from the first: `read` by now, up to `cursor`, and
+    /// read on until there are `until`.
+    Find { query: String, cursor: Option<String>, read: Vec<SessionRow>, until: usize },
+    /// Those found after the last ones read.
+    FindOlder { query: String },
     /// The newest page of `session` for the selection numbered `visit`; `carry` is work from newer
     /// tool-only pages already read.
     /// `settles`: the turn that had ended when the page was asked for, so it can hold its reply.
@@ -1905,7 +1908,8 @@ impl App {
             }
             (Call::OlderSessions, reply) => self.on_older_list(reply),
             (Call::Recheck { read, cursor, above, seen }, reply) => self.on_rechecked(read, cursor, above, seen, reply),
-            (Call::Find { query }, reply) => self.on_found(query, reply),
+            (Call::Find { query, cursor, read, until }, reply) => self.on_found(query, cursor, read, until, reply),
+            (Call::FindOlder { query }, reply) => self.on_found_older(query, reply),
             (Call::Sessions(running), Reply::Sessions(rows)) => {
                 return self.on_reply(Call::Sessions(running), Reply::SessionPage(rows, None), received, decoded);
             }
