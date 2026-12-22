@@ -12,8 +12,9 @@
   <Package Name="Hermes Lite" Manufacturer="medaka0213" Version="$(Version)"
            UpgradeCode="E2D2C035-620F-41B2-B386-A84AAF317365" Scope="perUser"
            Language="1041" Codepage="932">
-    <!-- X.Y.Z-trial and X.Y.Z-trial.N have the same MSI version, and each replaces the other. -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="新しいバージョンの Hermes Lite がインストールされています。" />
+    <!-- X.Y.Z-trial and X.Y.Z-trial.N have the same MSI version, and each replaces the other. The old
+         one is removed inside the transaction, so a failed or cancelled update brings it back. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize" DowngradeErrorMessage="新しいバージョンの Hermes Lite がインストールされています。" />
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="LocalAppDataFolder">

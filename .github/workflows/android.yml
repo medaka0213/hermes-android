@@ -166,6 +166,10 @@ jobs:
             "$RUNNER_TEMP/wix/wix" build packaging/windows/hermes-lite.wxs -arch x64 -pdbtype none \
               -d "Version=${msi_version:?}" -d "Exe=$(cygpath -w "$PWD/target/release/hermes-desktop.exe")" \
               -o "../dist/$file"
+            # An older installer, only for the upgrade check below.
+            "$RUNNER_TEMP/wix/wix" build packaging/windows/hermes-lite.wxs -arch x64 -pdbtype none \
+              -d Version=0.0.1 -d "Exe=$(cygpath -w "$PWD/target/release/hermes-desktop.exe")" \
+              -o "$RUNNER_TEMP/older.msi"
           else
             cp target/release/hermes-desktop "../dist/$base/"
             file="$base.tar.gz"
@@ -175,7 +179,7 @@ jobs:
           rm -r "$base"
           sha256sum "$file" > "$file.sha256"
           cat "$file.sha256"
-      - name: Install and uninstall the MSI
+      - name: Install, upgrade and uninstall the MSI
         if: runner.os == 'Windows'
         shell: pwsh
         working-directory: dist
@@ -184,17 +188,22 @@ jobs:
           $msi = (Get-Item *.msi).FullName
           $exe = "$env:LOCALAPPDATA\Programs\Hermes Lite\hermes-desktop.exe"
           $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Hermes Lite.lnk"
-          function Invoke-Msi($action, $log) {
-            $p = Start-Process msiexec -ArgumentList $action, "`"$msi`"", '/qn', '/l*v', "`"$env:RUNNER_TEMP\$log`"" -Wait -PassThru
+          function Invoke-Msi($action, $package, $log) {
+            $p = Start-Process msiexec -ArgumentList $action, "`"$package`"", '/qn', '/l*v', "`"$env:RUNNER_TEMP\$log`"" -Wait -PassThru
             if ($p.ExitCode -ne 0) {
               Get-Content "$env:RUNNER_TEMP\$log" -Tail 60
               throw "msiexec $action failed: $($p.ExitCode)"
             }
           }
-          Invoke-Msi '/i' 'install.log'
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          function Get-Installed { @($installer.RelatedProducts('{E2D2C035-620F-41B2-B386-A84AAF317365}')) }
+          Invoke-Msi '/i' "$env:RUNNER_TEMP\older.msi" 'older.log'
+          Invoke-Msi '/i' $msi 'install.log'
+          if ((Get-Installed).Count -ne 1) { throw "the upgrade left $((Get-Installed).Count) products installed" }
           if (-not (Test-Path $exe)) { throw 'the program was not installed' }
           if (-not (Test-Path $link)) { throw 'the Start menu entry is missing' }
-          Invoke-Msi '/x' 'uninstall.log'
+          Invoke-Msi '/x' $msi 'uninstall.log'
+          if ((Get-Installed).Count -ne 0) { throw 'the product is still registered after the uninstall' }
           if (Test-Path $exe) { throw 'the program is left after the uninstall' }
           if (Test-Path $link) { throw 'the Start menu entry is left after the uninstall' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
