@@ -817,6 +817,39 @@ pub fn page<M>(result: &Value, frame_bytes: usize, parse: impl Fn(&str) -> M) ->
     })
 }
 
+/// Where in `text` the web addresses are, without the punctuation of the sentence they are in.
+pub fn web_links(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("http").map(|i| from + i) {
+        from = at + 4;
+        let rest = &text[at..];
+        let Some(host) = rest.strip_prefix("https://").or_else(|| rest.strip_prefix("http://")) else { continue };
+        let inside_word = text[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
+        if inside_word || !host.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[') {
+            continue;
+        }
+        // Japanese follows an address with nothing between them.
+        let end = rest.find(|c: char| !c.is_ascii_graphic() || "<>\"`|\\^{}".contains(c)).unwrap_or(rest.len());
+        let mut link = &rest[..end];
+        while let Some(last) = link.chars().next_back() {
+            let count = |c: char| link.matches(c).count();
+            let closes = match last {
+                ')' => count(')') > count('('),
+                ']' => count(']') > count('['),
+                _ => ".,;:!?'*_~".contains(last),
+            };
+            if !closes {
+                break;
+            }
+            link = &link[..link.len() - 1];
+        }
+        found.push(at..at + link.len());
+        from = at + link.len();
+    }
+    found
+}
+
 /// Decodes a `session.list` result. `None` when it is not one: an empty list is `{"sessions": []}`.
 /// A row is named by `session_id`, as the Android client reads it; `id` may be another thing (a
 /// stored row's own id), so it is only the fallback for a row with no `session_id`.
@@ -1124,6 +1157,16 @@ mod tests {
         assert!(trailing.is_empty());
         assert_eq!(changed_path("apply_patch", None, "--- a/x\n+++ b/src/x.rs\n"), "src/x.rs");
         assert_eq!(changed_path("terminal", Some(&json!({"path": "y"})), ""), "");
+    }
+
+    #[test]
+    fn web_addresses_are_found_without_the_sentence_around_them() {
+        let found = |text: &'static str| web_links(text).into_iter().map(|r| &text[r]).collect::<Vec<_>>();
+        assert_eq!(found("見て https://example.com/a?b=1&c=2。次"), ["https://example.com/a?b=1&c=2"]);
+        assert_eq!(found("http://a.jp/xを開く、https://b.jp."), ["http://a.jp/x", "https://b.jp"]);
+        assert_eq!(found("(https://en.wikipedia.org/wiki/Rust_(language))"), ["https://en.wikipedia.org/wiki/Rust_(language)"]);
+        assert_eq!(found("http://localhost:8080/ http://[::1]:9/"), ["http://localhost:8080/", "http://[::1]:9/"]);
+        assert!(found("http:// xhttp://a.com https https://").is_empty());
     }
 
     #[test]

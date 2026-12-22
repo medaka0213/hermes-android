@@ -73,7 +73,7 @@ impl App {
     pub(super) fn clip_view(&self) -> Option<Element<'_, Msg>> {
         let mut parts = Column::new().spacing(6);
         let mut any = false;
-        let small = |label: &'static str, msg: ClipMsg| self.action(text(label).size(12), Msg::Clip(msg), [3, 8]);
+        let small = |label: &'static str, msg: ClipMsg| self.action(text(label).size(13), Msg::Clip(msg), [3, 8]);
         if let Some(shown) = &self.clip.selecting {
             let head = row![text("選んでコピーできます").size(13).width(Fill), small("閉じる", ClipMsg::Close)];
             let body = text_editor::TextEditor::new(shown)

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use hermes_core::images::{self, MediaCache, MediaState, Raster};
 use hermes_core::net;
-use iced::widget::{column, container, image, mouse_area, row, text};
+use iced::widget::{column, container, image, mouse_area, row, text, text_editor};
 use iced::{Element, Length, Task};
 
 use super::*;
@@ -65,6 +65,14 @@ pub(super) struct ImageScope {
 #[derive(Clone)]
 pub enum ImageMsg {
     Pick,
+    /// What was on the clipboard as text; a picture there is looked for when there is none.
+    Pasted(Option<String>),
+    /// Files are held over the window, or no longer.
+    Hovered(bool),
+    /// A file was dropped. They come one at a time.
+    Dropped(std::path::PathBuf),
+    /// All of those dropped together are here.
+    DropSettled(u64),
     Encoded { id: u64, session: String, name: String, result: Result<images::Encoded, String> },
     Remove(String),
     Retry(String),
@@ -75,6 +83,10 @@ impl std::fmt::Debug for ImageMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ImageMsg::Pick => f.write_str("Pick"),
+            ImageMsg::Pasted(text) => f.debug_tuple("Pasted").field(&text.is_some()).finish(),
+            ImageMsg::Hovered(over) => f.debug_tuple("Hovered").field(over).finish(),
+            ImageMsg::Dropped(_) => f.write_str("Dropped"),
+            ImageMsg::DropSettled(drop) => f.debug_tuple("DropSettled").field(drop).finish(),
             ImageMsg::Encoded { id, session, name, result } => {
                 f.debug_struct("Encoded").field("id", id).field("session", session).field("name", name).field("ok", &result.is_ok()).finish()
             }
@@ -139,12 +151,45 @@ impl App {
                     self.chat.notice = Some("この環境では画像を選べません".into());
                     return Task::none();
                 };
-                if self.can_attach() {
-                    self.image_seq = self.image_seq.wrapping_add(1);
-                    let id = self.image_seq;
-                    self.chat.pick_id = Some(id);
-                    self.chat.pick_scope = self.image_scope();
+                if let Some(id) = self.begin_pick() {
                     pick(id);
+                }
+            }
+            ImageMsg::Pasted(Some(text)) if !text.is_empty() => {
+                let paste = text_editor::Edit::Paste(Arc::new(text));
+                return self.update(Msg::Compose(text_editor::Action::Edit(paste)));
+            }
+            ImageMsg::Pasted(_) => {
+                if let Some(paste) = self.opts.paste_images {
+                    if let Some(id) = self.begin_pick() {
+                        paste(id);
+                    }
+                }
+            }
+            ImageMsg::Hovered(over) => self.chat.hovered = over,
+            ImageMsg::Dropped(path) => {
+                self.chat.hovered = false;
+                self.chat.dropped.push(path);
+                self.chat.drops += 1;
+                let drop = self.chat.drops;
+                let settle = async { tokio::time::sleep(std::time::Duration::from_millis(50)).await };
+                return Task::perform(settle, move |()| Msg::ImageOp(ImageMsg::DropSettled(drop)));
+            }
+            ImageMsg::DropSettled(drop) => {
+                if drop != self.chat.drops {
+                    return Task::none();
+                }
+                let paths = std::mem::take(&mut self.chat.dropped);
+                let Some(read) = self.opts.drop_images else { return Task::none() };
+                match self.begin_pick() {
+                    Some(id) => {
+                        if paths.len() > ATTACH_QUEUE {
+                            self.chat.notice = Some("一度に添付できる画像は 4 枚までです".into());
+                        }
+                        read(id, paths);
+                    }
+                    None if self.selected.is_some() => self.chat.notice = Some("今は画像を添付できません".into()),
+                    None => {}
                 }
             }
             ImageMsg::Encoded { id, session, name, result } => {
@@ -190,6 +235,30 @@ impl App {
             },
         }
         Task::none()
+    }
+
+    /// The number of a new pick of pictures for the conversation shown, if it takes any now.
+    fn begin_pick(&mut self) -> Option<u64> {
+        if !self.can_attach() {
+            return None;
+        }
+        self.image_seq = self.image_seq.wrapping_add(1);
+        self.chat.pick_id = Some(self.image_seq);
+        self.chat.pick_scope = self.image_scope();
+        self.chat.pick_id
+    }
+
+    /// Says that what is held over the window can be dropped.
+    pub(super) fn drop_hint(&self) -> Element<'_, Msg> {
+        if !self.chat.hovered || self.opts.drop_images.is_none() {
+            return column![].into();
+        }
+        let (what, style): (_, fn(&Theme) -> text::Style) = if self.can_attach() {
+            ("ここにドロップすると画像を添付します", text::success)
+        } else {
+            ("今は画像を添付できません", text::secondary)
+        };
+        container(text(what).size(14).style(style)).padding(12).center_x(Fill).style(container::bordered_box).into()
     }
 
     pub(super) fn on_picked(&mut self, picked: Picked) -> Task<Msg> {
@@ -330,7 +399,7 @@ impl App {
                     None
                 }
             }
-            Reply::Failed(reason) if here => Some(format!("画像を添付できませんでした（{reason}）")),
+            Reply::Failed(reason) if here => Some(format!("画像を添付できませんでした（{}）", say(&reason))),
             _ if here => Some("画像を添付できませんでした".into()),
             _ => None,
         };
@@ -380,7 +449,7 @@ impl App {
             }
         } else {
             let reason = match reply {
-                Reply::Failed(reason) => format!("（{reason}）"),
+                Reply::Failed(reason) => format!("（{}）", say(&reason)),
                 _ => String::new(),
             };
             self.chat.notice = Some(format!("添付画像を解除できませんでした{reason}"));
@@ -406,7 +475,7 @@ impl App {
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center)
             .clip(true);
-            let label = text(format!("{}  ×", item.name)).size(12);
+            let label = text(format!("{}  ×", item.name)).size(13);
             let face = row![preview, label].spacing(6).align_y(iced::Alignment::Center);
             let remove = Msg::ImageOp(ImageMsg::Remove(item.path.clone()));
             let remove = if self.opts.touch { Msg::Tap(Box::new(remove)) } else { remove };
@@ -432,7 +501,7 @@ impl App {
             let open = Msg::OpenImage(path.to_string());
             let open = if self.opts.touch { Msg::Tap(Box::new(open)) } else { open };
             let card = column![
-                text(format!("MEDIA // {name}  · 拡大")).size(11).style(text::secondary),
+                text(format!("MEDIA // {name}  · 拡大")).size(12).style(text::secondary),
                 mouse_area(shown).on_release(open),
             ]
             .spacing(4);

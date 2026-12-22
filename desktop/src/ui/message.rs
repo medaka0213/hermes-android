@@ -1,6 +1,6 @@
 //! What can be done with one message: its time, and copying, editing, asking again and branching.
 
-use iced::widget::{Row, row, text, text_editor};
+use iced::widget::{Row, text, text_editor};
 
 use super::chat::composer_id;
 use super::list::Mutation;
@@ -26,25 +26,26 @@ impl App {
             return None;
         }
         let button = |label: &'static str, msg: Msg| {
-            let label = text(label).size(12).style(text::secondary);
+            let label = text(label).size(13).style(text::secondary);
             self.tappable(label, msg, false, Length::Shrink, self.target([2, 6], [8, 10]))
         };
         let mut line = Row::new().spacing(4).align_y(iced::Alignment::Center);
         if let Some(said) = clock::said(entry.at) {
-            line = line.push(text(said).size(11).style(text::secondary));
+            line = line.push(text(said).size(12).style(text::secondary));
         }
         line = line.push(button("コピー", Msg::CopyEntry(entry.key)));
         line = line.push(button("選択", Msg::Message(MessageOp::Select, entry.key)));
         if entry.role == Role::User {
             line = line.push(button("編集", Msg::Message(MessageOp::Edit, entry.key)));
-            return Some(row![iced::widget::space::horizontal(), line].into());
+            return Some(iced::widget::container(line.wrap()).width(Length::Fill).align_x(iced::Alignment::End).into());
         }
         line = line.push(button("再生成", Msg::Message(MessageOp::Regenerate, entry.key)));
         // A row the server does not have yet cannot be branched from.
         if !transcript::synthetic(entry.key) {
             line = line.push(button("分岐", Msg::Message(MessageOp::Branch, entry.key)));
         }
-        Some(line.into())
+        // Large text on a phone does not leave room for all of them side by side.
+        Some(line.wrap().into())
     }
 
     pub(super) fn on_message(&mut self, op: MessageOp, key: i64) -> Task<Msg> {

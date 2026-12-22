@@ -97,6 +97,11 @@ pub(super) struct Chat {
     pub(super) pick_id: Option<u64>,
     /// Files still expected from the open picker launch.
     pub(super) pending_picks: u32,
+    /// Files are held over the window.
+    pub(super) hovered: bool,
+    /// The files of one drop, which come one at a time, and how many ever came.
+    pub(super) dropped: Vec<PathBuf>,
+    pub(super) drops: u64,
     pub(super) picker: super::controls::Picker,
     pub(super) control_busy: Option<super::controls::Busy>,
     /// Folders from the list that is open, so a tap can name one.
@@ -448,7 +453,7 @@ impl App {
             // Refused or unknown: said when the conversation is chosen again.
             match reply {
                 Reply::Value(ack) if matches!(value_text(&ack, "status"), "resolved" | "already_resolved") => {}
-                Reply::Failed(reason) if reason != UNANSWERED => self.note(session, format!("回答できませんでした（{reason}）")),
+                Reply::Failed(reason) if reason != UNANSWERED => self.note(session, format!("回答できませんでした（{}）", say(&reason))),
                 _ => self.note(session, ANSWER_UNCONFIRMED.into()),
             }
             return;
@@ -472,7 +477,7 @@ impl App {
                 self.chat.notice = Some(ANSWER_UNCONFIRMED.into());
                 self.attach(session);
             }
-            Reply::Failed(reason) => self.chat.notice = Some(format!("回答できませんでした（{reason}）")),
+            Reply::Failed(reason) => self.chat.notice = Some(format!("回答できませんでした（{}）", say(&reason))),
             _ => {
                 self.chat.notice = Some(ANSWER_UNCONFIRMED.into());
                 self.attach(session);
@@ -519,7 +524,7 @@ impl App {
                 }
             }
             Reply::Failed(reason) if current => {
-                self.chat.notice = Some(format!("会話に接続できないため、送信できません（{reason}）"));
+                self.chat.notice = Some(format!("会話に接続できないため、送信できません（{}）", say(&reason)));
             }
             _ => {}
         }
@@ -528,14 +533,22 @@ impl App {
 
     /// An event for a conversation left while it ran.
     fn on_parked(&mut self, event: &GatewayEvent) {
+        let mut news = None;
         let outcome = {
             let Some(live) = self.chat.parked.get_mut(&event.session_id) else { return };
+            let before = announce::Before::of(live);
             let change = live.apply(event);
+            if change != Change::Resync {
+                news = before.news(live);
+            }
             let done = change == Change::Resync || (change != Change::Ignored && !live.running);
             let filed = if done { transcript::file_subagents(&live.work) } else { Vec::new() };
             (done, filed, event.session_id.clone())
         };
         self.chat.remember_subagents(outcome.1);
+        if let Some(news) = news {
+            self.announce(&event.session_id, news);
+        }
         // Its turn over (or events missed), nothing is left to follow: it is attached anew on return.
         if outcome.0 {
             if let Some(live) = self.chat.parked.remove(&outcome.2) {
@@ -550,14 +563,21 @@ impl App {
             self.on_parked(event);
             return Task::none();
         }
-        let Some((change, filed)) = self.chat.live.as_mut().map(|live| {
+        // One the reader stopped is no news.
+        let stopped = self.chat.stopping;
+        let Some((change, news, filed)) = self.chat.live.as_mut().map(|live| {
+            let before = announce::Before::of(live);
             let change = live.apply(event);
+            let news = before.news(live).filter(|_| change != Change::Resync && !stopped);
             let filed = if matches!(change, Change::Finished) { transcript::file_subagents(&live.work) } else { Vec::new() };
-            (change, filed)
+            (change, news, filed)
         }) else {
             return Task::none();
         };
         self.chat.remember_subagents(filed);
+        if let Some(news) = news {
+            self.announce(&event.session_id, news);
+        }
         let Some(live) = &mut self.chat.live else { return Task::none() };
         match change {
             Change::Ignored => {}
@@ -754,7 +774,7 @@ impl App {
                     self.read_latest(&session, Fetch::Refresh);
                 }
             }
-            Reply::Failed(reason) => self.note(&session, format!("送信できませんでした（{reason}）")),
+            Reply::Failed(reason) => self.note(&session, format!("送信できませんでした（{}）", say(&reason))),
             _ => {}
         }
         Task::none()
@@ -772,7 +792,7 @@ impl App {
                 return;
             }
             Reply::Failed(reason) if reason == UNANSWERED => STEER_UNCONFIRMED.to_string(),
-            Reply::Failed(reason) => format!("方針変更を送信できませんでした（{reason}）"),
+            Reply::Failed(reason) => format!("方針変更を送信できませんでした（{}）", say(&reason)),
             _ => "方針変更を送信できませんでした".to_string(),
         };
         self.note(session, notice);
@@ -803,7 +823,7 @@ impl App {
             }
             Reply::Failed(reason) => {
                 self.chat.stopping = false;
-                self.chat.notice = Some(format!("停止できませんでした（{reason}）"));
+                self.chat.notice = Some(format!("停止できませんでした（{}）", say(&reason)));
             }
             // The turn's end comes as an event.
             _ => {}
@@ -873,7 +893,7 @@ impl App {
     fn create_failed(&mut self, visit: u64, reason: &str) -> Task<Msg> {
         if visit == self.open_seq {
             self.opening = false;
-            self.open_error = Some(format!("新しい会話を作れませんでした（{reason}）"));
+            self.open_error = Some(format!("新しい会話を作れませんでした（{}）", say(&reason)));
         }
         Task::none()
     }
@@ -978,7 +998,7 @@ impl App {
             parts = parts.push(self.work_view(reply::LIVE_WORK, &live.work));
         }
         if live.partial && !live.stream.is_empty() {
-            parts = parts.push(text("…（一部が抜けています。返信が終わると全文を読み込みます）").size(12).style(text::secondary));
+            parts = parts.push(text("…（一部が抜けています。返信が終わると全文を読み込みます）").size(13).style(text::secondary));
         }
         if !live.stream.is_empty() {
             parts = parts.push(self.markdown_view(self.chat.stream.items()));
@@ -997,7 +1017,7 @@ impl App {
                 (None, "") => "応答中…".to_string(),
                 (None, status) => status.to_string(),
             };
-            parts = parts.push(text(doing).size(12).style(text::secondary));
+            parts = parts.push(text(doing).size(13).style(text::secondary));
         }
         for queued in live.queued.iter().filter(|q| Some(&q.admission_id) != self.chat.sent.as_ref()) {
             let label = format!("予約: {}", transcript::truncate(&queued.text, 200));
@@ -1045,10 +1065,10 @@ impl App {
             card = card.push(text(prompt.description.as_str()).size(14));
         }
         if let Some((endpoint, _)) = &self.account {
-            card = card.push(text(format!("接続先: {}", endpoint.origin())).size(12).style(text::secondary));
+            card = card.push(text(format!("接続先: {}", endpoint.origin())).size(13).style(text::secondary));
         }
         if !live.cwd.is_empty() {
-            card = card.push(text(format!("作業場所: {}", live.cwd)).size(12).style(text::secondary));
+            card = card.push(text(format!("作業場所: {}", live.cwd)).size(13).style(text::secondary));
         }
         let detail = if prompt.diff.is_empty() {
             prompt.command.clone()
@@ -1104,7 +1124,7 @@ impl App {
         } else {
             "ほかの答えは、下の欄に入力して「回答」を押してください"
         };
-        card.push(text(hint).size(12).style(text::secondary))
+        card.push(text(hint).size(13).style(text::secondary))
     }
 
     /// A button, greyed and dead without a message.
@@ -1139,6 +1159,7 @@ impl App {
 
     fn editor(&self, placeholder: &'static str) -> Element<'_, Msg> {
         let touch = self.opts.touch;
+        let (offering, marked) = self.offering();
         let editor = text_editor::TextEditor::new(&self.chat.composer)
             .id(composer_id())
             .placeholder(placeholder)
@@ -1146,12 +1167,30 @@ impl App {
             .padding(if touch { 12 } else { 9 })
             // One line to begin with; it grows with what is typed.
             .min_height(20.0)
-            .max_height(140.0)
+            .max_height(140.0_f32.min((self.visible_height() - 24.0).max(40.0)))
             .on_action(Msg::Compose)
             .key_binding(move |press| {
                 // On a keyboard of its own, Enter sends and Shift+Enter breaks the line; the
                 // on-screen keyboard's Enter breaks the line, and the button sends.
                 let focused = matches!(press.status, text_editor::Status::Focused { .. });
+                // Pasting looks for a picture where there is no text.
+                let v = press.key.to_latin(press.physical_key).is_some_and(|c| c.eq_ignore_ascii_case(&'v'));
+                if !touch && focused && v && press.modifiers.command() && !press.modifiers.alt() {
+                    return Some(Binding::Custom(Msg::Paste));
+                }
+                // Completions are chosen from here too; Enter still sends until one is marked.
+                if !touch && focused && offering && press.modifiers.is_empty() {
+                    let chosen = match press.key {
+                        keyboard::Key::Named(Named::ArrowUp) => Some(command::CommandMsg::Step(-1)),
+                        keyboard::Key::Named(Named::ArrowDown) => Some(command::CommandMsg::Step(1)),
+                        keyboard::Key::Named(Named::Tab) => Some(command::CommandMsg::ChooseMarked),
+                        keyboard::Key::Named(Named::Enter) if marked => Some(command::CommandMsg::ChooseMarked),
+                        _ => None,
+                    };
+                    if let Some(msg) = chosen {
+                        return Some(Binding::Custom(Msg::Command(msg)));
+                    }
+                }
                 if !touch && focused && press.key == keyboard::Key::Named(Named::Enter) && !press.modifiers.shift() {
                     Some(Binding::Custom(Msg::Submit))
                 } else {
@@ -1166,6 +1205,17 @@ impl App {
         } else {
             editor.into()
         }
+    }
+
+    /// How tall what stands above the composer may be. On a phone on its side with the keyboard up
+    /// it is all there is beside the composer, which stays in view; but not while a picker is
+    /// open, which is where the text goes then.
+    fn room_above_composer(&self) -> f32 {
+        if !self.opts.touch || !matches!(self.chat.picker, super::controls::Picker::Closed) {
+            return f32::INFINITY;
+        }
+        let header = if self.short() { 0.0 } else { 44.0 };
+        (self.visible_height() - header - COMPOSER_LINE).max(46.0)
     }
 
     pub(super) fn composer_view(&self) -> Element<'_, Msg> {
@@ -1215,7 +1265,8 @@ impl App {
         // The controls sit in their own collapsible panel, collapsed by default, so the composer
         // keeps the input and the send button in view. The picker and attached pictures stay above
         // the editor.
-        let panel = if self.chat.controls_open {
+        let picking = !matches!(self.chat.picker, super::controls::Picker::Closed);
+        let panel = if self.chat.controls_open && !(picking && self.short()) {
             self.controls_panel()
         } else {
             column![].into()
@@ -1228,25 +1279,27 @@ impl App {
             column![].into()
         };
         let above: Vec<Element<'_, Msg>> = std::iter::once(panel)
-            .chain([picker, self.attachment_bar()])
+            .chain([self.drop_hint(), picker, self.attachment_bar()])
             .chain([self.clip_view(), self.command_view()].into_iter().flatten())
             .collect();
-        let commands: Element<'_, Msg> = Column::with_children(above).spacing(6).into();
+        // Most of them are empty, with the spacing around them all the same.
+        let gap = if self.short() { 0.0 } else { 6.0 };
+        let commands = container(Column::with_children(above).spacing(gap)).max_height(self.room_above_composer());
         // Four places whatever they hold: the editor keeps its focus (and the keyboard) only
         // while it stays at the same place. An empty column, not a space of no height, which iced
         // would leave out of the column.
         let note: Element<'_, Msg> = match (&self.phase, &self.chat.notice) {
             // A narrow window shows no list: a lost connection is said here too.
             (Phase::Offline(reason), notice) => {
-                let lost = text(format!("{reason}（自動で再接続します）")).size(12).style(text::danger);
-                let now = self.tappable(text("再接続").size(12), Msg::Reconnect, true, Length::Shrink, self.target([2, 8], [8, 12]));
+                let lost = text(format!("{reason}（自動で再接続します）")).size(13).style(text::danger);
+                let now = self.tappable(text("再接続").size(13), Msg::Reconnect, true, Length::Shrink, self.target([2, 8], [8, 12]));
                 let line = row![lost.width(Fill), now].spacing(8).align_y(iced::Alignment::Center);
                 match notice {
-                    Some(notice) => column![text(notice.as_str()).size(12).style(text::secondary), line].spacing(4).into(),
+                    Some(notice) => column![text(notice.as_str()).size(13).style(text::secondary), line].spacing(4).into(),
                     None => line.into(),
                 }
             }
-            (_, Some(note)) => text(note.as_str()).size(12).style(text::secondary).into(),
+            (_, Some(note)) => text(note.as_str()).size(13).style(text::secondary).into(),
             (_, None) => Column::new().into(),
         };
         // The toggle stays beside the input: "+" while the controls are collapsed, "−" while they
@@ -1273,17 +1326,35 @@ impl App {
     }
 }
 
+/// The composer with one line in it, on a phone.
+const COMPOSER_LINE: f32 = 75.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hermes_core::gateway::Command;
     use tokio::sync::mpsc::UnboundedReceiver;
 
+    use super::super::images::ImageMsg;
     use super::super::message::MessageOp;
 
     struct Bench {
         app: App,
         sent: UnboundedReceiver<Command>,
+    }
+
+    #[test]
+    fn a_phone_on_its_side_with_the_keyboard_up_keeps_the_composer_in_view() {
+        let (mut app, _) = App::new(Options { touch: true, ..Options::default() }, Instant::now());
+        (app.width, app.height) = (880.0, 392.0);
+        (app.insets.top, app.insets.bottom) = (24.0, 246.0);
+        assert!(app.short(), "the title makes way");
+        assert!(app.room_above_composer() + COMPOSER_LINE <= app.visible_height());
+        assert!(app.room_above_composer() >= app.offer_height(), "one completion shows");
+        app.insets.bottom = 24.0;
+        assert!(!app.short() && app.room_above_composer() > 200.0);
+        app.opts.touch = false;
+        assert!(app.room_above_composer().is_infinite());
     }
 
     impl Bench {
@@ -1354,6 +1425,35 @@ mod tests {
     }
 
     #[test]
+    fn pasting_takes_the_text_and_without_any_the_picture() {
+        static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut t = Bench::new();
+        t.open();
+        t.app.opts.paste_images = Some(|id| ASKED.store(id, std::sync::atomic::Ordering::Relaxed));
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::Pasted(Some("二行\nの文".into()))));
+        assert_eq!(t.app.chat.composer.text().trim_end(), "二行\nの文");
+        assert_eq!(ASKED.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::Pasted(None)));
+        assert_eq!(Some(ASKED.load(std::sync::atomic::Ordering::Relaxed)), t.app.chat.pick_id);
+    }
+
+    #[test]
+    fn files_dropped_together_are_read_together() {
+        static READ: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        let mut t = Bench::new();
+        t.open();
+        t.app.opts.drop_images = Some(|_, paths| READ.lock().unwrap().extend(paths));
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::Hovered(true)));
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::Dropped("a.png".into())));
+        let first = t.app.chat.drops;
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::Dropped("b.png".into())));
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::DropSettled(first)));
+        assert!(READ.lock().unwrap().is_empty() && !t.app.chat.hovered);
+        let _ = t.app.update(Msg::ImageOp(ImageMsg::DropSettled(t.app.chat.drops)));
+        assert_eq!(*READ.lock().unwrap(), [PathBuf::from("a.png"), PathBuf::from("b.png")]);
+    }
+
+    #[test]
     fn the_composer_controls_start_collapsed_and_the_toggle_opens_them() {
         let mut t = Bench::new();
         t.open();
@@ -1363,7 +1463,7 @@ mod tests {
         assert!(t.app.chat.controls_open);
 
         // A picker left open would float over the now-empty controls row, so collapsing closes it.
-        t.app.chat.picker = super::controls::Picker::Models(vec![]);
+        t.app.chat.picker = super::controls::Picker::Models(controls::ModelPicker::new(vec![]));
         let _ = t.app.update(Msg::ToggleControls);
         assert!(!t.app.chat.controls_open);
         assert!(matches!(t.app.chat.picker, super::controls::Picker::Closed));
@@ -1638,7 +1738,7 @@ mod tests {
         t.answer(created, Reply::Value(snapshot("new", "sub")));
         t.type_text("下書き");
         let _ = t.app.select("t".into());
-        t.app.show_list(Vec::new(), Vec::new());
+        t.app.show_list(Vec::new(), Vec::new(), None);
         assert!(t.app.sessions.iter().any(|s| s.id == "new"));
     }
 
@@ -2283,22 +2383,31 @@ mod tests {
         let _ = t.app.update(Msg::Control(controls::ControlMsg::Models));
         assert!(t.drain().iter().all(|call| call.1 != "model.options"), "one options call at a time");
         t.answer(id, Reply::Value(json!({"model": "anthropic/claude-sonnet-4-6", "providers": [
-            {"name": "Anthropic", "authenticated": true, "models": ["claude-opus-4-6", "anthropic/claude-sonnet-4-6"]},
+            {"slug": "anthropic", "name": "Anthropic", "authenticated": true, "models": ["claude-opus-4-6", "anthropic/claude-sonnet-4-6"]},
             {"name": "Off", "authenticated": false, "models": ["hidden"]}
         ]})));
-        let controls::Picker::Models(choices) = &t.app.chat.picker else { panic!("picker") };
-        assert!(choices.iter().any(|c| c.value == "claude-opus-4-6"));
-        assert!(choices.iter().all(|c| c.value != "hidden"));
-        let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseModel("claude-opus-4-6".into())));
-        let (id, params) = t.call("config.set");
-        assert_eq!((params["key"].as_str(), params["value"].as_str()), (Some("model"), Some("claude-opus-4-6")));
-        assert!(params.get("confirm_expensive_model").is_none());
-        t.answer(id, Reply::Value(json!({"confirm_required": true, "confirm_message": "高いモデルです"})));
-        let _ = t.app.update(Msg::Control(controls::ControlMsg::ConfirmModel("claude-opus-4-6".into())));
-        let (id, params) = t.call("config.set");
-        assert_eq!(params["confirm_expensive_model"], true);
-        t.answer(id, Reply::Value(json!({"value": "claude-opus-4-6"})));
+        let controls::Picker::Models(picker) = &t.app.chat.picker else { panic!("picker") };
+        assert!(picker.choices.iter().any(|c| c.value == "claude-opus-4-6"));
+        assert!(picker.choices.iter().all(|c| c.value != "hidden"));
+        // Typing narrows the list, and Enter takes the one marked.
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ModelQuery("opus".into())));
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseMarked));
+        let (id, params) = t.call("session.mutate");
+        assert_eq!((params["operation"].as_str(), params["expected_revision"].as_u64()), (Some("model"), Some(0)));
+        assert_eq!(params["payload"], json!({"model": "claude-opus-4-6", "provider": "anthropic"}));
+        assert!(params["expected_generation"].is_u64());
+        // The first try learns the fences from the refusal.
+        t.answer(id, Reply::Stale { revision: 7, generation: 3 });
+        let (id, params) = t.call("session.mutate");
+        assert_eq!((params["expected_revision"].as_u64(), params["expected_generation"].as_u64()), (Some(7), Some(3)));
+        t.answer(id, Reply::Value(json!({"status": "confirmation_required", "confirm_required": true, "confirm": "yes-1", "confirm_message": "高いモデルです"})));
+        assert_eq!(t.app.chat.live.as_ref().unwrap().model, "anthropic/claude-sonnet-4-6", "nothing changed yet");
+        let _ = t.app.update(Msg::Control(controls::ControlMsg::ConfirmModel));
+        let (id, params) = t.call("session.mutate");
+        assert_eq!(params["payload"]["confirm"], "yes-1");
+        t.answer(id, Reply::Value(json!({"revision": 8})));
         assert_eq!(t.app.chat.live.as_ref().unwrap().model, "claude-opus-4-6");
+        assert!(t.app.chat.control_busy.is_none());
 
         let _ = t.app.update(Msg::Control(controls::ControlMsg::ChooseEffort("high".into())));
         let (id, params) = t.call("config.set");

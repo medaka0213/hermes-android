@@ -70,6 +70,11 @@ fn main() -> iced::Result {
     opts.pick_images = Some(platform::pick_images);
     opts.picked = Some(platform::picked_images);
     opts.settings = platform::settings_path();
+    opts.paste_images = Some(platform::paste_images);
+    opts.drop_images = Some(platform::drop_images);
+    opts.announce = Some(platform::announce);
+    opts.announced = Some(platform::announced);
+    opts.on_screen = Some(platform::on_screen);
     #[cfg(target_os = "linux")]
     {
         opts.night = Some(platform::dark_desktop);

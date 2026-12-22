@@ -1,5 +1,6 @@
 //! The model, the reasoning effort and the working directory of a conversation, as
-//! `model.options`, `config.set`, `projects.list` and `session.cwd.set` speak of them.
+//! `model.options`, `session.mutate`, `config.set`, `projects.list` and `session.cwd.set` speak of
+//! them.
 
 use serde_json::Value;
 
@@ -7,8 +8,41 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub value: String,
-    /// What the list shows, with a mark when it is the one in use.
-    pub label: String,
+    /// The provider as the Gateway names it in a request; empty when it did not say.
+    pub provider: String,
+    /// The provider as the list names it.
+    pub provider_name: String,
+    /// The one in use.
+    pub active: bool,
+}
+
+impl Choice {
+    /// Whether every word of a lowercase query is in the model's name or its provider's.
+    pub fn matches(&self, query: &str) -> bool {
+        let named = format!("{} {} {}", self.value, self.provider, self.provider_name).to_lowercase();
+        query.split_whitespace().all(|word| named.contains(word))
+    }
+}
+
+/// What `session.mutate` answered to a change of the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Switched {
+    /// Nothing was changed: the Gateway asks first, and takes the token as the yes.
+    Confirm { token: String, message: String },
+    /// Changed, and to what when the answer names it.
+    Done(Option<String>),
+}
+
+pub fn switched(result: &Value) -> Switched {
+    let asks = result.get("confirm_required").and_then(Value::as_bool).unwrap_or(false)
+        || text(result, "status") == "confirmation_required";
+    if asks {
+        return Switched::Confirm {
+            token: text(result, "confirm").to_string(),
+            message: text(result, "confirm_message").to_string(),
+        };
+    }
+    Switched::Done(Some(text(result, "model").to_string()).filter(|model| !model.is_empty()))
 }
 
 /// A directory a project offers as the working directory.
@@ -21,8 +55,6 @@ pub struct Folder {
 /// What `config.set` answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied {
-    pub confirm_required: bool,
-    pub confirm_message: String,
     pub value: String,
 }
 
@@ -82,29 +114,35 @@ pub fn model_choices(result: &Value) -> Option<(String, Vec<Choice>)> {
         return None;
     }
     let active = text(result, "model").to_string();
-    let mut choices = Vec::new();
-    let mut seen = Vec::new();
-    for provider in result.get("providers").and_then(Value::as_array).into_iter().flatten() {
+    let using = text(result, "provider");
+    let providers: Vec<&Value> = result.get("providers").and_then(Value::as_array).into_iter().flatten().collect();
+    let is_current = |provider: &Value| provider.get("is_current").and_then(Value::as_bool).unwrap_or(false);
+    // Which provider's copy of the model is in use; without a word on it, each one is marked.
+    let known = |provider: &Value| if using.is_empty() { is_current(provider) } else { text(provider, "slug") == using };
+    let lists = |provider: &Value| provider.get("models").and_then(Value::as_array).is_some_and(|m| m.iter().any(|m| m == active.as_str()));
+    let any_known = providers.iter().any(|p| known(p) && lists(p));
+    let mut choices: Vec<Choice> = Vec::new();
+    for provider in providers {
         let listed = provider.get("authenticated");
         let authed = listed.and_then(Value::as_bool).unwrap_or(true);
-        let current = provider.get("is_current").and_then(Value::as_bool).unwrap_or(false);
-        if listed.is_some() && !authed && !current {
+        if listed.is_some() && !authed && !is_current(provider) {
             continue;
         }
-        let mut provider_name = text(provider, "name").to_string();
-        if provider_name.is_empty() {
-            provider_name = text(provider, "slug").to_string();
-        }
+        let slug = text(provider, "slug").to_string();
+        let name = Some(text(provider, "name")).filter(|n| !n.is_empty()).unwrap_or(&slug).to_string();
         let Some(models) = provider.get("models").and_then(Value::as_array) else { continue };
         for model in models {
             let Some(model) = model.as_str().filter(|m| !m.is_empty()) else { continue };
-            if seen.iter().any(|kept: &String| kept == model) {
+            // The same model from two providers is two choices.
+            if choices.iter().any(|kept| kept.value == model && kept.provider == slug) {
                 continue;
             }
-            seen.push(model.to_string());
-            let mark = if model == active { "● " } else { "   " };
-            let suffix = if provider_name.is_empty() { String::new() } else { format!(" [{provider_name}]") };
-            choices.push(Choice { value: model.to_string(), label: format!("{mark}{model}{suffix}") });
+            choices.push(Choice {
+                value: model.to_string(),
+                provider: slug.clone(),
+                provider_name: name.clone(),
+                active: model == active && (known(provider) || !any_known),
+            });
         }
     }
     Some((active, choices))
@@ -115,11 +153,7 @@ pub fn config_applied(result: &Value) -> Option<Applied> {
     if !result.is_object() {
         return None;
     }
-    Some(Applied {
-        confirm_required: result.get("confirm_required").and_then(Value::as_bool).unwrap_or(false),
-        confirm_message: text(result, "confirm_message").to_string(),
-        value: text(result, "value").to_string(),
-    })
+    Some(Applied { value: text(result, "value").to_string() })
 }
 
 /// Directories from a `projects.list` result, archived projects left out.
@@ -185,21 +219,32 @@ mod tests {
         assert_eq!(active, "anthropic/claude-sonnet-4-6");
         let values: Vec<_> = choices.iter().map(|c| c.value.as_str()).collect();
         assert_eq!(values, vec!["claude-opus-4-6", "anthropic/claude-sonnet-4-6", "still"]);
-        assert!(choices[1].label.starts_with("● "));
-        assert!(choices[0].label.contains("[Anthropic]"));
-        assert!(choices[0].label.starts_with("   "));
+        assert!(choices[1].active && !choices[0].active);
+        assert_eq!((choices[0].provider.as_str(), choices[0].provider_name.as_str()), ("anthropic", "Anthropic"));
         assert!(model_choices(&json!({"ok": false})).unwrap().1.is_empty());
         assert!(model_choices(&Value::Null).is_none());
     }
 
     #[test]
-    fn config_set_reports_a_confirmation_and_the_value_applied() {
-        let ask = config_applied(&json!({"confirm_required": true, "confirm_message": "高いモデルです"})).unwrap();
-        assert!(ask.confirm_required);
-        assert_eq!(ask.confirm_message, "高いモデルです");
-        let done = config_applied(&json!({"key": "model", "value": "claude-opus-4-6"})).unwrap();
-        assert!(!done.confirm_required);
-        assert_eq!(done.value, "claude-opus-4-6");
+    fn the_same_model_from_two_providers_is_two_choices_and_one_is_in_use() {
+        let result = json!({"model": "gpt-5", "provider": "openrouter", "providers": [
+            {"slug": "openai", "name": "OpenAI", "models": ["gpt-5"]},
+            {"slug": "openrouter", "name": "OpenRouter", "is_current": true, "models": ["gpt-5", "gpt-5"]}
+        ]});
+        let (_, choices) = model_choices(&result).unwrap();
+        let marked: Vec<_> = choices.iter().map(|c| (c.provider.as_str(), c.active)).collect();
+        assert_eq!(marked, vec![("openai", false), ("openrouter", true)]);
+        assert!(choices[1].matches("router gpt"));
+        assert!(!choices[0].matches("router"));
+    }
+
+    #[test]
+    fn a_model_change_is_made_or_asks_first() {
+        let ask = json!({"status": "confirmation_required", "confirm_required": true, "confirm": "t1", "confirm_message": "高いモデルです"});
+        assert_eq!(switched(&ask), Switched::Confirm { token: "t1".into(), message: "高いモデルです".into() });
+        assert_eq!(switched(&json!({"revision": 3})), Switched::Done(None));
+        assert_eq!(switched(&json!({"status": "noop", "model": "m"})), Switched::Done(Some("m".into())));
+        assert_eq!(config_applied(&json!({"key": "reasoning", "value": "high"})).unwrap().value, "high");
         assert!(config_applied(&Value::Null).is_none());
     }
 

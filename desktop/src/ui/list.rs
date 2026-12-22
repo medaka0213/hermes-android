@@ -48,7 +48,17 @@ pub enum ListMsg {
     /// Shows one cron job's runs; none for the list of jobs.
     Job(Option<String>),
     Search(String),
+    /// The search has stood still: the Gateway is asked too, about what is not listed here.
+    Find(u64),
+    /// Reads the conversations after the last ones read.
+    Older,
     Filter(Filter),
+    /// The right button on this conversation, and where in the window.
+    Menu(String),
+    MenuAt(Point),
+    CloseMenu,
+    /// Something of the menu's, done with its conversation.
+    From(String, Box<ListMsg>),
     /// Shows what can be done with this conversation.
     Open(String),
     Close,
@@ -97,6 +107,8 @@ pub(super) enum Mutation {
     Branch(i64),
     /// The conversation's history summarised to free its context.
     Compress,
+    /// `token`: the Gateway asked first, and this is the yes to it.
+    Model { model: String, provider: String, token: Option<String> },
     Project(Membership),
 }
 
@@ -109,6 +121,16 @@ impl Mutation {
             Self::Delete => ("delete", json!({})),
             Self::Branch(row) => ("branch", json!({"through_message_id": row})),
             Self::Compress => ("compress", json!({})),
+            Self::Model { model, provider, token } => {
+                let mut payload = json!({"model": model});
+                if !provider.is_empty() {
+                    payload["provider"] = json!(provider);
+                }
+                if let Some(token) = token {
+                    payload["confirm"] = json!(token);
+                }
+                ("model", payload)
+            }
             Self::Project(membership) => ("sidebar", json!({"project_membership": membership.wire()})),
         }
     }
@@ -118,6 +140,7 @@ impl Mutation {
             return match self {
                 Self::Branch(_) => "実行中の会話は分岐できません。返信が終わってから、もう一度試してください。".into(),
                 Self::Compress => "実行中の会話は圧縮できません。返信が終わってから、もう一度試してください。".into(),
+                Self::Model { .. } => "実行中の会話のモデルは変更できません。返信が終わってから、もう一度試してください。".into(),
                 _ => "実行中の会話は削除できません。停止してから、もう一度試してください。".into(),
             };
         }
@@ -128,9 +151,10 @@ impl Mutation {
             Self::Delete => "削除できませんでした",
             Self::Branch(_) => "分岐できませんでした",
             Self::Compress => "圧縮できませんでした",
+            Self::Model { .. } => "モデルを変更できませんでした",
             Self::Project(_) => "プロジェクトを移動できませんでした",
         };
-        format!("{what}（{reason}）")
+        format!("{what}（{}）", say(reason))
     }
 }
 
@@ -162,6 +186,8 @@ pub(super) struct List {
     filter: Filter,
     /// What the resident conversations are doing, as last asked.
     activities: HashMap<String, Activity>,
+    /// They were read since connecting.
+    activities_read: bool,
     /// The list changed while it was being read: it is read once more.
     pub stale: bool,
     /// List reads sent, counted.
@@ -186,6 +212,16 @@ pub(super) struct List {
     runs_failed: HashSet<String>,
     /// A cron run opened from elsewhere, whose job the run history has yet to name.
     reveal: Option<String>,
+    /// Where the conversations after the ones listed begin; none when there are no more.
+    pub older: Option<String>,
+    /// More than the first page was read: what is after it stays when the list is read again.
+    pub deep: bool,
+    /// Counts the searches typed, for the one that stands still.
+    searches: u64,
+    /// What the Gateway found for the search, and for which one.
+    found: (String, Vec<SessionRow>),
+    /// The conversation right-clicked, and where the menu of it is, once that is told.
+    menu: Option<(String, Option<Point>)>,
 }
 
 impl List {
@@ -194,7 +230,19 @@ impl List {
         *self = Self { query: std::mem::take(&mut self.query), filter: self.filter, ..Self::default() };
     }
 
+    /// What a conversation is doing was told by the conversation itself.
+    pub fn told(&mut self, session: &str, activity: Activity) {
+        self.activities.insert(session.to_string(), activity);
+    }
+
+    /// Nothing is kept out of the list of conversations, so its end is where the next ones go.
+    pub fn shows_all(&self) -> bool {
+        self.tab == Tab::Chats && self.filter == Filter::All && self.query.trim().is_empty()
+    }
+
     pub fn disconnected(&mut self) {
+        self.menu = None;
+        self.activities_read = false;
         self.activities.clear();
         self.stale = false;
         if let Some(acting) = self.acting.as_mut().filter(|a| a.busy) {
@@ -203,6 +251,25 @@ impl List {
         }
     }
 }
+
+/// Under which heading of the list a conversation is.
+fn section(row: &SessionRow, now: f64) -> &'static str {
+    if row.pinned {
+        return "ピン留め";
+    }
+    match clock::days_ago(row.last_active, now) {
+        Some(days) if days <= 0 => "今日",
+        Some(1) => "昨日",
+        Some(2..=6) => "過去 7 日",
+        Some(7..=29) => "過去 30 日",
+        _ => "それ以前",
+    }
+}
+
+/// How large a conversation's menu is.
+const MENU: Size = Size::new(200.0, 6.0 * 32.0 + 10.0);
+/// How long a search stands still before the Gateway is asked.
+const SEARCH_PAUSE: Duration = Duration::from_millis(300);
 
 fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
@@ -232,7 +299,7 @@ fn one_line(value: &str, max: usize) -> String {
     transcript::truncate(&joined, max).to_string()
 }
 
-fn name_of(row: &SessionRow) -> String {
+pub(super) fn name_of(row: &SessionRow) -> String {
     let title = if row.title.is_empty() { &row.preview } else { &row.title };
     let title = one_line(title, TITLE_BYTES);
     if title.is_empty() { chat::UNTITLED.to_string() } else { title }
@@ -247,7 +314,7 @@ impl App {
     /// Whether what the conversations are doing is worth asking for. A phone app out of sight
     /// asks nothing; a desktop window stays in view while another one has the focus.
     pub(super) fn polling(&self) -> bool {
-        self.phase == Phase::Online && self.list_visible() && (self.focused || !self.opts.touch)
+        self.phase == Phase::Online && (self.list_visible() || self.announcing()) && (self.focused || !self.opts.touch)
     }
 
     /// Some conversation was made, changed or removed, here or elsewhere. Out of sight (another
@@ -394,13 +461,15 @@ impl App {
     /// A cron run: its own source says so, or a run history named the job it belongs to (and the
     /// name is kept). Such a row is kept out of the conversations even when session.list does not
     /// mark it as cron.
-    fn is_cron_run(&self, row: &SessionRow) -> bool {
+    pub(super) fn is_cron_run(&self, row: &SessionRow) -> bool {
         row.is_cron() || self.list.run_jobs.contains_key(&row.id)
     }
 
     /// The listed conversation with this id, among the conversations or a cron job's runs.
     pub(super) fn listed_row(&self, id: &str) -> Option<&SessionRow> {
-        self.sessions.iter().find(|s| s.id == id).or_else(|| self.list.runs.values().flatten().find(|s| s.id == id))
+        self.sessions.iter().find(|s| s.id == id)
+            .or_else(|| self.list.runs.values().flatten().find(|s| s.id == id))
+            .or_else(|| self.list.found.1.iter().find(|s| s.id == id))
     }
 
     /// Every cron run the list knows of: from the run histories and from session.list, each once.
@@ -482,7 +551,11 @@ impl App {
         // One that could not be read leaves what was known.
         if let Reply::Value(result) = reply {
             if let Some(activities) = transcript::activities(&result) {
-                self.list.activities = activities;
+                let before = std::mem::replace(&mut self.list.activities, activities.clone());
+                // The first reading tells what is, not what changed.
+                if std::mem::replace(&mut self.list.activities_read, true) {
+                    self.announce_changes(&before, &activities);
+                }
             }
         }
     }
@@ -502,17 +575,22 @@ impl App {
     /// The rows to show: those the search and the filter keep, the pinned ones first.
     fn listed(&self) -> Vec<&SessionRow> {
         let query = self.list.query.trim().to_lowercase();
-        let mut rows: Vec<&SessionRow> = self
-            .sessions
-            .iter()
+        // What the Gateway found is not looked through again: it also looks where a row does not say.
+        let found = if query.is_empty() || self.list.found.0 != query { &[][..] } else { &self.list.found.1[..] };
+        let found = found.iter().filter(|row| !self.sessions.iter().any(|s| s.id == row.id));
+        let kept = self.sessions.iter().filter(|row| query.is_empty() || row.matches(&query));
+        let mut rows: Vec<&SessionRow> = kept
+            .chain(found)
             .filter(|row| !self.is_cron_run(row))
             .filter(|row| match self.list.filter {
                 Filter::All => true,
                 Filter::Active => self.activity(row) != Activity::Idle,
                 Filter::Pinned => row.pinned,
             })
-            .filter(|row| query.is_empty() || row.matches(&query))
             .collect();
+        if !query.is_empty() {
+            rows.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+        }
         // Stable: within each half the order stays.
         rows.sort_by_key(|row| !row.pinned);
         rows
@@ -540,7 +618,43 @@ impl App {
                 self.list.acting = None;
                 return self.restore(Some(Scroller::List));
             }
-            ListMsg::Search(query) => self.list.query = query,
+            ListMsg::Search(query) => {
+                self.list.query = query;
+                self.list.searches += 1;
+                let search = self.list.searches;
+                if !self.list.query.trim().is_empty() && self.gateway.is_some() {
+                    let pause = async { tokio::time::sleep(SEARCH_PAUSE).await };
+                    return Task::perform(pause, move |()| Msg::List(ListMsg::Find(search)));
+                }
+            }
+            ListMsg::Find(search) => {
+                let query = self.list.query.trim().to_lowercase();
+                if search == self.list.searches && !query.is_empty() && self.list.tab == Tab::Chats {
+                    let asked: String = query.chars().take(200).collect();
+                    let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true, "query": asked});
+                    self.call("session.list", params, Decode::SessionPage, Call::Find { query });
+                }
+            }
+            ListMsg::Older => self.read_older_list(),
+            ListMsg::Menu(session) => {
+                if self.gateway.is_some() && self.listed_row(&session).is_some() {
+                    self.list.menu = Some((session, None));
+                }
+            }
+            // Told of every right press on the list: it is this conversation's if one was just named.
+            ListMsg::MenuAt(at) => {
+                if let Some((_, place @ None)) = &mut self.list.menu {
+                    *place = Some(at);
+                } else {
+                    self.list.menu = None;
+                }
+            }
+            ListMsg::CloseMenu => self.list.menu = None,
+            ListMsg::From(session, msg) => {
+                self.list.menu = None;
+                let _ = self.list_update(ListMsg::Open(session));
+                return self.list_update(*msg);
+            }
             ListMsg::Filter(filter) => self.list.filter = filter,
             ListMsg::Open(session) => {
                 if self.gateway.is_some() && self.listed_row(&session).is_some() {
@@ -614,6 +728,118 @@ impl App {
         Task::none()
     }
 
+    /// Asks for the conversations after the last ones read, unless they are on their way.
+    pub(super) fn read_older_list(&mut self) {
+        if self.reading_older_list() {
+            return;
+        }
+        let Some(cursor) = self.list.older.clone() else { return };
+        let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true, "cursor": cursor});
+        self.call("session.list", params, Decode::SessionPage, Call::OlderSessions);
+    }
+
+    fn reading_older_list(&self) -> bool {
+        self.calls.values().any(|c| matches!(c, Call::OlderSessions))
+    }
+
+    pub(super) fn on_older_list(&mut self, reply: Reply) {
+        match reply {
+            Reply::SessionPage(rows, next) => {
+                // The same place again would be read for ever.
+                self.list.older = next.filter(|next| Some(next) != self.list.older.as_ref());
+                self.list.deep = true;
+                self.marks.listed_below(&rows);
+                for row in rows {
+                    if !self.sessions.iter().any(|s| s.id == row.id) {
+                        self.sessions.push(row);
+                    }
+                }
+                self.sessions.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+                self.settle_reveal();
+                self.check_unread();
+            }
+            Reply::Failed(reason) => {
+                // A place no longer known: the list is read from its start, and goes on from there.
+                self.list.deep = false;
+                self.list.older = None;
+                self.read_list();
+                self.list_error = Some(format!("続きを読み込めませんでした（{}）", say(&reason)));
+            }
+            _ => {}
+        }
+    }
+
+    /// What the Gateway found. A search it does not know is one only of what is listed.
+    pub(super) fn on_found(&mut self, query: String, reply: Reply) {
+        if let (Reply::SessionPage(rows, _), true) = (reply, self.list.query.trim().to_lowercase() == query) {
+            self.list.found = (query, rows);
+        }
+    }
+
+    pub(super) fn close_menu(&mut self) -> bool {
+        self.list.menu.take().is_some()
+    }
+
+    /// The conversation above (`by` -1) or below the one shown, as the list has them.
+    pub(super) fn select_beside(&mut self, by: isize) -> Task<Msg> {
+        let shown: Vec<String> = self.listed().into_iter().map(|row| row.id.clone()).collect();
+        let at = self.selected.as_ref().and_then(|id| shown.iter().position(|s| s == id));
+        let next = match at {
+            Some(at) => at.checked_add_signed(by),
+            None => Some(0),
+        };
+        match next.and_then(|at| shown.into_iter().nth(at)) {
+            Some(id) => self.select(id),
+            None => Task::none(),
+        }
+    }
+
+    /// How wide the list is beside the conversation.
+    pub(super) fn sidebar_width(&self) -> f32 {
+        // Whatever it was dragged to, the conversation keeps its room in a small window.
+        self.settings.sidebar.min(self.width * 0.6).max(SIDEBAR_MIN)
+    }
+
+    /// The menu of the conversation right-clicked, where it was.
+    pub(super) fn menu_view(&self) -> Element<'_, Msg> {
+        let shown = self.list.menu.as_ref().and_then(|(id, at)| Some((self.listed_row(id)?, (*at)?)));
+        let Some((session, at)) = shown else { return Column::new().into() };
+        let item = |label: &'static str, msg: Msg| {
+            let style = |theme: &Theme, status| {
+                let palette = theme.extended_palette();
+                let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: over.then(|| palette.background.strong.color.into()),
+                    text_color: palette.background.base.text,
+                    border: iced::border::rounded(4),
+                    ..button::Style::default()
+                }
+            };
+            button(container(text(label).size(14)).align_y(iced::alignment::Vertical::Center).height(Fill))
+                .style(style)
+                .padding([0, 10])
+                .width(Fill)
+                .height(32)
+                .on_press(msg)
+        };
+        let act = |msg| Msg::List(ListMsg::From(session.id.clone(), Box::new(msg)));
+        let menu = column![
+            item("開く", Msg::Select(session.id.clone())),
+            item("名前を変更", act(ListMsg::Rename)),
+            item(if session.pinned { "ピン留めを解除" } else { "先頭にピン留め" }, act(ListMsg::Pin(!session.pinned))),
+            item("プロジェクトへ移動", act(ListMsg::Projects)),
+            item("アーカイブ", act(ListMsg::Archive)),
+            item("削除…", act(ListMsg::Delete)),
+        ];
+        let menu = container(menu).padding(5).width(MENU.width).height(MENU.height).style(container::bordered_box);
+        // Kept inside the window.
+        let left = at.x.min(self.width - MENU.width - 4.0).max(0.0);
+        let top = at.y.min(self.height - MENU.height - 4.0).max(0.0);
+        let placed = container(iced::widget::opaque(menu)).padding(Padding { left, top, ..Padding::ZERO }).width(Fill).height(Fill);
+        let close = Msg::List(ListMsg::CloseMenu);
+        mouse_area(placed).on_press(close.clone()).on_right_press(close).into()
+    }
+
     /// The projects asked for, for the conversation whose actions are shown.
     pub(super) fn on_projects(&mut self, session: &str, reply: Reply) {
         let Some(acting) = self.list.acting.as_mut().filter(|a| a.session == session) else { return };
@@ -665,7 +891,7 @@ impl App {
             // Sent for the profile left: not sent again to the one shown.
             Reply::Stale { .. } if !again && profile != self.profiles.chosen => "プロフィールを切り替えたため、変更は送り直しませんでした".to_string(),
             Reply::Stale { revision, generation } if !again => {
-                let generation = matches!(change, Mutation::Delete | Mutation::Branch(_) | Mutation::Compress).then_some(generation);
+                let generation = matches!(change, Mutation::Delete | Mutation::Branch(_) | Mutation::Compress | Mutation::Model { .. }).then_some(generation);
                 if self.mutate(session.clone(), change.clone(), revision, generation, true) {
                     return Task::none();
                 }
@@ -677,7 +903,9 @@ impl App {
             _ => "応答を読み取れませんでした".to_string(),
         };
         let text = change.failed(&reason);
-        if matches!(change, Mutation::Branch(_) | Mutation::Compress) {
+        if matches!(change, Mutation::Model { .. }) {
+            self.model_refused(&session, text);
+        } else if matches!(change, Mutation::Branch(_) | Mutation::Compress) {
             self.note(&session, text);
         } else {
             // The panel shows the reason only while it is up: it was closed, or its conversation left
@@ -702,6 +930,10 @@ impl App {
     /// The Gateway made the change: the list says so at once, and is read again.
     fn applied(&mut self, session: &str, change: Mutation, result: &Value) -> Task<Msg> {
         match change {
+            Mutation::Model { model, provider, token } => {
+                self.on_model_set(session, model, provider, token, result);
+                return Task::none();
+            }
             Mutation::Compress => {
                 self.read_list();
                 if self.selected.as_deref() == Some(session) {
@@ -727,7 +959,7 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.title.clone_from(&title);
                 }
-                for run in self.list.runs.values_mut().flatten().filter(|r| r.id == session) {
+                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.1).filter(|r| r.id == session) {
                     run.title.clone_from(&title);
                 }
                 if let Some(thread) = self.thread.as_mut().filter(|t| t.session_id == session) {
@@ -738,7 +970,7 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.pinned = pinned;
                 }
-                for run in self.list.runs.values_mut().flatten().filter(|r| r.id == session) {
+                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.1).filter(|r| r.id == session) {
                     run.pinned = pinned;
                 }
             }
@@ -763,6 +995,7 @@ impl App {
     /// Takes a conversation that is no more out of the list, and closes it if it is open.
     fn remove_conversation(&mut self, session: &str) {
         self.sessions.retain(|s| s.id != session);
+        self.list.found.1.retain(|s| s.id != session);
         self.list.run_jobs.remove(session);
         for runs in self.list.runs.values_mut() {
             runs.retain(|r| r.id != session);
@@ -786,7 +1019,7 @@ impl App {
     }
 
     pub(super) fn sidebar(&self) -> Element<'_, Msg> {
-        let width = if self.narrow() { Length::Fill } else { Length::Fixed(SIDEBAR_WIDTH) };
+        let width = if self.narrow() { Length::Fill } else { Length::Fixed(self.sidebar_width()) };
         if self.settings.shown {
             return panel(self.settings_view(), width);
         }
@@ -799,8 +1032,8 @@ impl App {
         // that a short window (a phone on its side) is not all headings.
         let lost: Element<'_, Msg> = match &self.phase {
             Phase::Offline(reason) => column![
-                text(reason.as_str()).size(12).style(text::danger),
-                self.action(text("再接続").size(12), Msg::Reconnect, [4, 10]),
+                text(reason.as_str()).size(13).style(text::danger),
+                self.action(text("再接続").size(13), Msg::Reconnect, [4, 10]),
             ]
             .spacing(6)
             .into(),
@@ -815,19 +1048,20 @@ impl App {
             column![head, scroller(container(rows).padding(beside).into())].spacing(8).into()
         };
         let footer: Element<'_, Msg> = match (&self.recorder.csv_error, &self.last_record) {
-            (Some(error), _) => text(error.as_str()).size(11).style(text::danger).into(),
+            (Some(error), _) => text(error.as_str()).size(12).style(text::danger).into(),
             (None, Some(r)) => text(format!(
                 "前回の表示: {:.0} ms（{}・取得 {:.0} ms）",
                 r.draw_ms,
                 if r.cached { "キャッシュ" } else { "取得" },
                 r.fetch_ms
             ))
-            .size(11)
+            .size(12)
             .style(text::secondary)
             .into(),
             (None, None) => space::horizontal().into(),
         };
-        panel(column![lost, body, footer].spacing(8).into(), width)
+        let whole = panel(column![lost, body, footer].spacing(8).into(), width);
+        if self.opts.touch { whole } else { crate::pane::right_press_at(whole, |at| Msg::List(ListMsg::MenuAt(at))) }
     }
 
     /// The account, the connection, a new conversation, the search and the filters.
@@ -835,25 +1069,25 @@ impl App {
         // Every part keeps its place, so that the search field keeps its focus (see
         // `composer_view`).
         let who = self.account.as_ref().map(|(endpoint, user)| format!("{user} @ {}", endpoint.host)).unwrap_or_default();
-        let who = text(who).size(12).style(text::secondary).width(Fill);
+        let who = text(who).size(13).style(text::secondary).width(Fill);
         let show = Msg::Settings(settings::SettingsMsg::Show);
-        let show = self.tappable(text("設定").size(12), show, true, Length::Shrink, self.target([4, 10], [10, 12]));
+        let show = self.tappable(text("設定").size(13), show, true, Length::Shrink, self.target([4, 10], [10, 12]));
         let mut account = row![who, show].spacing(8).align_y(iced::Alignment::Center);
         if self.account.is_some() {
-            let out = self.tappable(text("ログアウト").size(12), Msg::SignOut, true, Length::Shrink, self.target([4, 10], [10, 12]));
+            let out = self.tappable(text("ログアウト").size(13), Msg::SignOut, true, Length::Shrink, self.target([4, 10], [10, 12]));
             account = account.push(out);
         }
         let status: Element<'_, Msg> = match &self.phase {
             Phase::Online => {
                 let chats = self.sessions.iter().filter(|s| !self.is_cron_run(s)).count();
                 let cron = self.cron_run_rows().len();
-                text(format!("接続中 · 会話 {chats} 件 · cron {cron} 件")).size(12).style(text::secondary).into()
+                text(format!("接続中 · 会話 {chats} 件 · cron {cron} 件")).size(13).style(text::secondary).into()
             }
-            Phase::Connecting => text("接続しています…").size(12).style(text::secondary).into(),
+            Phase::Connecting => text("接続しています…").size(13).style(text::secondary).into(),
             _ => Column::new().into(),
         };
         let failed: Element<'_, Msg> = match &self.save_error {
-            Some(error) => text(error.as_str()).size(11).style(text::danger).into(),
+            Some(error) => text(error.as_str()).size(12).style(text::danger).into(),
             None => Column::new().into(),
         };
         let new: Element<'_, Msg> = if self.gateway.is_some() {
@@ -862,6 +1096,7 @@ impl App {
             Column::new().into()
         };
         let search = text_input(if self.list.tab == Tab::Cron { "cron を検索" } else { "会話を検索" }, &self.list.query)
+            .id(frame::search_id())
             .on_input(|query| Msg::List(ListMsg::Search(query)))
             .size(14)
             .padding(self.target([6, 8], [10, 10]));
@@ -877,14 +1112,15 @@ impl App {
             let msg = Msg::List(ListMsg::Filter(filter));
             let padding = self.target([4, 8], [9, 10]);
             let chosen = self.list.filter == filter;
-            crate::access::choice(self.tappable(text(label).size(12), msg, chosen, Length::Shrink, padding), chosen)
+            crate::access::choice(self.tappable(text(label).size(13), msg, chosen, Length::Shrink, padding), chosen)
         };
         let filters = row![
             chip("すべて".into(), Filter::All),
             chip(active, Filter::Active),
             chip("ピン留め".into(), Filter::Pinned),
         ]
-        .spacing(4);
+        .spacing(4)
+        .wrap();
         let tab = |label: String, tab: Tab| {
             let msg = Msg::List(ListMsg::Tab(tab));
             let padding = self.target([4, 10], [9, 12]);
@@ -917,16 +1153,31 @@ impl App {
         let rows = self.listed();
         let chats = self.sessions.iter().filter(|s| !self.is_cron_run(s)).count();
         if rows.is_empty() && chats > 0 {
-            list = list.push(text("条件に一致する会話がありません").size(12).style(text::secondary));
+            list = list.push(text("条件に一致する会話がありません").size(13).style(text::secondary));
         }
+        let mut under = None;
         for session in rows {
+            let heading = section(session, now);
+            if under.replace(heading) != Some(heading) {
+                let above = Padding { top: 8.0, right: 10.0, bottom: 2.0, left: 10.0 };
+                list = list.push(container(text(heading).size(12).style(text::secondary)).padding(above));
+            }
             list = list.push(self.session_entry(session, padding, now));
         }
+        if self.list.older.is_some() && self.list.filter != Filter::Active {
+            let more = if self.reading_older_list() {
+                container(text("読み込み中…").size(13).style(text::secondary)).padding(self.target([6, 10], [14, 12])).into()
+            } else {
+                let more = text("以前の会話をさらに読み込む").size(13);
+                self.tappable(more, Msg::List(ListMsg::Older), false, Fill, self.target([6, 10], [14, 12]))
+            };
+            list = list.push(more);
+        }
         if let Some(error) = &self.list_error {
-            list = list.push(text(error.as_str()).size(12).style(text::danger));
+            list = list.push(text(error.as_str()).size(13).style(text::danger));
             // Connected, so the reconnect button is not there: ask for the list again here.
             if self.gateway.is_some() {
-                list = list.push(self.action(text("一覧を読み直す").size(12), Msg::ReloadList, [4, 10]));
+                list = list.push(self.action(text("一覧を読み直す").size(13), Msg::ReloadList, [4, 10]));
             }
         }
         list.width(Fill).into()
@@ -939,24 +1190,24 @@ impl App {
             let pin = if session.pinned { "★ " } else { "" };
             let mut detail = row![].spacing(6);
             detail = match self.activity(session) {
-                Activity::Waiting => detail.push(text("要対応").size(11).style(text::warning)),
-                Activity::Working => detail.push(text("実行中").size(11).style(text::success)),
+                Activity::Waiting => detail.push(text("要対応").size(12).style(text::warning)),
+                Activity::Working => detail.push(text("実行中").size(12).style(text::success)),
                 Activity::Idle => detail,
             };
             detail = match self.marks.badge(session) {
-                Some(marks::Badge::Unread) => detail.push(text("● 未読").size(11)),
-                Some(marks::Badge::Failed) => detail.push(text("失敗").size(11).style(text::danger)),
+                Some(marks::Badge::Unread) => detail.push(text("● 未読").size(12)),
+                Some(marks::Badge::Failed) => detail.push(text("失敗").size(12).style(text::danger)),
                 None => detail,
             };
             let when = ago(session.last_active, now);
             let count = format!("{} 件", session.messages);
             let about = if when.is_empty() { count } else { format!("{when} · {count}") };
-            detail = detail.push(text(about).size(11).style(text::secondary));
+            detail = detail.push(text(about).size(12).style(text::secondary));
             let mut label = column![text(format!("{pin}{}", name_of(session))).size(14), detail].spacing(2);
             // Without the Markdown marks: it is read here, not rendered.
             let reply = one_line(&plain(&session.last_reply), REPLY_BYTES);
             if !reply.is_empty() {
-                label = label.push(text(reply).size(11).style(text::secondary));
+                label = label.push(text(reply).size(12).style(text::secondary));
             }
             let open = self.tappable(label, Msg::Select(session.id.clone()), selected, Fill, padding);
             let open = crate::access::choice(open, selected);
@@ -971,7 +1222,7 @@ impl App {
             if self.opts.touch {
                 crate::touch::on_hold(entry, Msg::Hold(Box::new(Msg::List(ListMsg::Open(session.id.clone())))))
             } else {
-                entry
+                mouse_area(entry).on_right_press(Msg::List(ListMsg::Menu(session.id.clone()))).into()
             }
         }
     }
@@ -983,10 +1234,10 @@ impl App {
         let query = self.list.query.trim().to_lowercase();
         let mut list = Column::new().spacing(2);
         if let Some(error) = &self.list.jobs_error {
-            list = list.push(text(error.as_str()).size(11).style(text::warning));
+            list = list.push(text(error.as_str()).size(12).style(text::warning));
         }
         if !self.list.runs_failed.is_empty() {
-            list = list.push(text("一部のジョブの実行履歴を読み込めませんでした").size(11).style(text::warning));
+            list = list.push(text("一部のジョブの実行履歴を読み込めませんでした").size(12).style(text::warning));
         }
         let jobs = self.cron_jobs();
         if let Some(chosen) = &self.list.job {
@@ -994,27 +1245,27 @@ impl App {
             let back = self.tappable(back, Msg::List(ListMsg::Job(None)), false, Length::Shrink, self.target([4, 8], [12, 12]));
             let Some(job) = jobs.iter().find(|j| &j.id == chosen) else {
                 // A job nothing is known of (removed, or not read yet): the way back.
-                return column![back, text("このジョブの実行はありません").size(12).style(text::secondary)].spacing(8).into();
+                return column![back, text("このジョブの実行はありません").size(13).style(text::secondary)].spacing(8).into();
             };
             list = list.push(back).push(text(job.name.clone()).size(16));
             let mut about = column![].spacing(2);
             if let Some(info) = &job.info {
-                about = about.push(text(format!("説明: {}", one_line(&info.prompt, TITLE_BYTES))).size(12));
-                about = about.push(text(format!("スケジュール: {}", info.schedule)).size(12));
+                about = about.push(text(format!("説明: {}", one_line(&info.prompt, TITLE_BYTES))).size(13));
+                about = about.push(text(format!("スケジュール: {}", info.schedule)).size(13));
                 if !info.next_run.is_empty() {
-                    about = about.push(text(format!("次回: {}", info.next_run)).size(12).style(text::secondary));
+                    about = about.push(text(format!("次回: {}", info.next_run)).size(13).style(text::secondary));
                 }
-                about = about.push(text(format!("状態: {}", job.state_label())).size(12).style(if job.failed() { text::danger } else { text::secondary }));
+                about = about.push(text(format!("状態: {}", job.state_label())).size(13).style(if job.failed() { text::danger } else { text::secondary }));
             } else if job.id.is_empty() {
-                about = about.push(text("この実行のジョブは特定できません").size(12).style(text::secondary));
+                about = about.push(text("この実行のジョブは特定できません").size(13).style(text::secondary));
             } else {
-                about = about.push(text("ジョブの詳細は読めません（削除済みかもしれません）").size(12).style(text::secondary));
+                about = about.push(text("ジョブの詳細は読めません（削除済みかもしれません）").size(13).style(text::secondary));
             }
             list = list.push(container(about).padding(self.target([4, 8], [8, 10])));
             if self.list.runs_failed.contains(&job.id) {
-                list = list.push(text("このジョブの実行履歴を読み込めませんでした").size(11).style(text::warning));
+                list = list.push(text("このジョブの実行履歴を読み込めませんでした").size(12).style(text::warning));
             }
-            list = list.push(text(format!("実行履歴 {} 件", job.runs.len())).size(12).style(text::secondary));
+            list = list.push(text(format!("実行履歴 {} 件", job.runs.len())).size(13).style(text::secondary));
             // A search that names the job itself keeps all its runs.
             let runs = job_runs_shown(job, &query);
             if runs.is_empty() {
@@ -1025,7 +1276,7 @@ impl App {
                 } else {
                     "条件に一致する実行がありません"
                 };
-                list = list.push(text(none).size(12).style(text::secondary));
+                list = list.push(text(none).size(13).style(text::secondary));
             }
             for run in runs {
                 list = list.push(self.session_entry(run, padding, now));
@@ -1043,34 +1294,34 @@ impl App {
             .collect();
         if shown.is_empty() {
             let none = if jobs.is_empty() { "cron の会話はまだありません" } else { "条件に一致するジョブがありません" };
-            list = list.push(text(none).size(12).style(text::secondary));
+            list = list.push(text(none).size(13).style(text::secondary));
         }
         for job in shown {
             let mut detail = row![].spacing(6);
             let marked = job.runs.iter().filter(|r| self.marks.badge(r).is_some()).count();
             if job.runs.iter().any(|r| self.activity(r) != Activity::Idle) {
-                detail = detail.push(text("実行中").size(11).style(text::success));
+                detail = detail.push(text("実行中").size(12).style(text::success));
             }
             if job.failed() {
-                detail = detail.push(text("失敗").size(11).style(text::danger));
+                detail = detail.push(text("失敗").size(12).style(text::danger));
             }
             if marked > 0 {
-                detail = detail.push(text(format!("● 要確認 {marked}")).size(11));
+                detail = detail.push(text(format!("● 要確認 {marked}")).size(12));
             }
             let last = job.latest().unwrap_or(0.0);
             let when = ago(last, now);
             let runs = format!("実行 {} 回", job.runs.len());
             let about = if when.is_empty() { runs } else { format!("最新 {when} · {runs}") };
-            detail = detail.push(text(about).size(11).style(text::secondary));
+            detail = detail.push(text(about).size(12).style(text::secondary));
             let mut label = column![text(job.name.clone()).size(14), detail].spacing(2);
             if let Some(info) = job.info {
-                label = label.push(text(format!("{}{}", info.schedule, if info.enabled { "" } else { " · 一時停止中" })).size(11).style(text::secondary));
+                label = label.push(text(format!("{}{}", info.schedule, if info.enabled { "" } else { " · 一時停止中" })).size(12).style(text::secondary));
             }
             let msg = Msg::List(ListMsg::Job(Some(job.id.clone())));
             list = list.push(crate::access::choice(self.tappable(label, msg, false, Fill, padding), false));
         }
         if let Some(error) = &self.list_error {
-            list = list.push(text(error.as_str()).size(12).style(text::danger));
+            list = list.push(text(error.as_str()).size(13).style(text::danger));
         }
         list.width(Fill).into()
     }
@@ -1175,14 +1426,14 @@ impl App {
                 let buttons = row![self.command("保存", save, true), self.command("やめる", Some(Msg::List(ListMsg::Close)), false)];
                 panel.push(field).push(buttons.spacing(12))
             }
-            Step::Projects(None) => panel.push(text("プロジェクトを読み込み中…").size(12).style(text::secondary)),
+            Step::Projects(None) => panel.push(text("プロジェクトを読み込み中…").size(13).style(text::secondary)),
             Step::Projects(Some(projects)) => {
                 for (id, name) in projects {
                     let into = ListMsg::Project(Membership::Assigned(id.clone()));
                     panel = panel.push(self.command(name.as_str(), choose(into), false));
                 }
                 if projects.is_empty() {
-                    panel = panel.push(text("移せるプロジェクトがありません").size(12).style(text::secondary));
+                    panel = panel.push(text("移せるプロジェクトがありません").size(13).style(text::secondary));
                 }
                 panel
                     .push(self.command("どのプロジェクトにも入れない", choose(ListMsg::Project(Membership::Detached)), false))
@@ -1198,13 +1449,13 @@ impl App {
             }
         };
         if acting.busy {
-            panel = panel.push(text("送信中…").size(12).style(text::secondary));
+            panel = panel.push(text("送信中…").size(13).style(text::secondary));
         }
         if let Some(done) = acting.done {
-            panel = panel.push(text(done).size(12).style(text::success));
+            panel = panel.push(text(done).size(13).style(text::success));
         }
         if let Some(notice) = &acting.notice {
-            panel = panel.push(text(notice.as_str()).size(12).style(text::danger));
+            panel = panel.push(text(notice.as_str()).size(13).style(text::danger));
         }
         panel.into()
     }
@@ -1355,6 +1606,77 @@ mod tests {
 
     fn listed(id: &str, title: &str, last_active: f64) -> SessionRow {
         SessionRow { id: id.into(), title: title.into(), last_active, ..SessionRow::default() }
+    }
+
+    #[test]
+    fn the_rest_of_a_long_list_is_read_a_page_at_a_time() {
+        let mut t = Bench::new();
+        t.app.list.older = Some("p2".into());
+        t.send(ListMsg::Older);
+        t.send(ListMsg::Older);
+        let (id, params) = t.call("session.list");
+        assert_eq!((&params["cursor"], &params["scope"]), (&json!("p2"), &json!("stored")));
+        assert!(!t.drain().iter().any(|c| c.1 == "session.list"), "one page at a time");
+        t.answer(id, Reply::SessionPage(vec![listed("b", "Build fix", 100.0), SessionRow { messages: 4, ..listed("c", "昔の話", 5.0) }], Some("p3".into())));
+        assert_eq!(t.ids(), ["a", "b", "c"]);
+        assert_eq!(t.app.list.older.as_deref(), Some("p3"));
+        assert!(t.app.marks.badge(&t.row("c")).is_none(), "old, not new");
+        // What was read stays when the list is read again.
+        t.changed();
+        let (live, _) = t.call("session.list");
+        t.answer(live, Reply::Sessions(Vec::new()));
+        let (stored, _) = t.call("session.list");
+        let first = vec![listed("a", "朝の相談", 300.0), listed("b", "Build fix", 100.0)];
+        t.answer(stored, Reply::SessionPage(first, Some("p2".into())));
+        assert_eq!(t.ids(), ["a", "b", "c"]);
+        assert_eq!(t.app.list.older.as_deref(), Some("p3"));
+        // The same place again is the end.
+        t.send(ListMsg::Older);
+        let (id, _) = t.call("session.list");
+        t.answer(id, Reply::SessionPage(Vec::new(), Some("p3".into())));
+        assert_eq!(t.app.list.older, None);
+    }
+
+    #[test]
+    fn a_search_shows_what_the_gateway_found_for_it_and_for_no_other() {
+        let mut t = Bench::new();
+        t.drain();
+        t.send(ListMsg::Search("昔".into()));
+        let first = t.app.list.searches;
+        t.send(ListMsg::Search("昔の".into()));
+        t.send(ListMsg::Find(first));
+        assert!(t.drain().is_empty(), "typing went on");
+        t.send(ListMsg::Find(t.app.list.searches));
+        let (id, params) = t.call("session.list");
+        assert_eq!(params["query"], "昔の");
+        t.answer(id, Reply::SessionPage(vec![listed("z", "昔の話", 5.0)], None));
+        assert_eq!(t.ids(), ["z"]);
+        t.send(ListMsg::Search("朝".into()));
+        assert_eq!(t.ids(), ["a"]);
+    }
+
+    #[test]
+    fn the_menu_acts_on_the_conversation_it_was_opened_on() {
+        let mut t = Bench::new();
+        t.send(ListMsg::Menu("b".into()));
+        t.send(ListMsg::MenuAt(iced::Point::new(10.0, 10.0)));
+        assert!(matches!(&t.app.list.menu, Some((id, Some(_))) if id == "b"));
+        t.send(ListMsg::From("b".into(), Box::new(ListMsg::Rename)));
+        assert!(t.app.list.menu.is_none());
+        assert!(matches!(&t.app.list.acting, Some(Acting { session, step: Step::Rename(_), .. }) if session == "b"));
+        t.send(ListMsg::MenuAt(iced::Point::ORIGIN));
+        assert!(t.app.list.menu.is_none(), "beside the rows");
+        t.send(ListMsg::Menu("a".into()));
+        assert!(t.app.close_menu() && !t.app.close_menu());
+    }
+
+    #[test]
+    fn the_keyboard_goes_through_the_list_in_its_order() {
+        let mut t = Bench::new();
+        for (by, shown) in [(1, "a"), (1, "b"), (1, "b"), (-1, "a"), (-1, "a")] {
+            let _ = t.app.select_beside(by);
+            assert_eq!(t.app.selected.as_deref(), Some(shown));
+        }
     }
 
     #[test]

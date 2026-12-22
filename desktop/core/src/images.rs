@@ -61,6 +61,8 @@ enum Kind {
     Png,
     Gif,
     Webp,
+    /// What a screenshot is on the Windows clipboard.
+    Bmp,
 }
 
 /// The picture kind of these bytes, from the header. Anything else is not attached or previewed.
@@ -77,6 +79,8 @@ fn kind_of(bytes: &[u8]) -> Option<Kind> {
         Some(Kind::Gif)
     } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         Some(Kind::Webp)
+    } else if bytes.starts_with(b"BM") && bytes.len() > 54 {
+        Some(Kind::Bmp)
     } else {
         None
     }
@@ -152,7 +156,14 @@ fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         Kind::Gif => gif_size(bytes),
         Kind::Jpeg => jpeg_size(bytes),
         Kind::Webp => webp_size(bytes),
+        Kind::Bmp => bmp_size(bytes),
     }
+}
+
+/// The height is negative for rows from the top down.
+fn bmp_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let side = |at: usize| Some(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?).unsigned_abs());
+    Some((side(18)?, side(22)?))
 }
 
 fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {

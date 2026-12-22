@@ -16,6 +16,10 @@ use iced::futures::stream::BoxStream;
 
 use crate::ui::Picked;
 
+mod shell;
+
+pub use shell::{announce, announced, drop_images, on_screen, paste_images};
+
 #[derive(Debug)]
 struct FileVault {
     path: PathBuf,
@@ -250,17 +254,21 @@ pub fn pick_images(id: u64) {
                 return;
             }
         };
-        let paths: Vec<_> = paths.into_iter().take(MAX_PICK).collect();
-        let _ = picked_channel().0.unbounded_send(Picked::Expect { id, count: paths.len() as u32 });
-        for path in paths {
-            let Some(bytes) = read_capped(&path) else {
-                let _ = picked_channel().0.unbounded_send(Picked::Failed { id });
-                continue;
-            };
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg").to_string();
-            let _ = picked_channel().0.unbounded_send(Picked::File { id, name, bytes });
-        }
+        send_pictures(id, paths.into_iter().take(MAX_PICK).collect());
     });
+}
+
+/// Sends the pictures in these files, one read at a time, for the pick `id`.
+fn send_pictures(id: u64, paths: Vec<PathBuf>) {
+    let _ = picked_channel().0.unbounded_send(Picked::Expect { id, count: paths.len() as u32 });
+    for path in paths {
+        let Some(bytes) = read_capped(&path) else {
+            let _ = picked_channel().0.unbounded_send(Picked::Failed { id });
+            continue;
+        };
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg").to_string();
+        let _ = picked_channel().0.unbounded_send(Picked::File { id, name, bytes });
+    }
 }
 
 fn read_capped(path: &Path) -> Option<Vec<u8>> {

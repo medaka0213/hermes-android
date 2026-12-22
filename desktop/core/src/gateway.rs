@@ -30,6 +30,8 @@ const PING: Duration = Duration::from_secs(25);
 #[derive(Debug, Clone, Copy)]
 pub enum Decode {
     Sessions,
+    /// A `session.list` that may go on: [`Reply::SessionPage`].
+    SessionPage,
     Transcript,
     /// The result as it came (a snapshot, a receipt, a status).
     Value,
@@ -95,6 +97,8 @@ impl Handle {
 #[derive(Debug, Clone)]
 pub enum Reply<M = ()> {
     Sessions(Vec<SessionRow>),
+    /// Conversations, and where the ones after them begin, if there are more.
+    SessionPage(Vec<SessionRow>, Option<String>),
     Transcript(Box<Page<M>>),
     Value(Value),
     /// The change was asked for against an older state than the Gateway's.
@@ -252,6 +256,13 @@ fn decode<M>(text: &str, pending: &mut HashMap<u64, Pending>, parse: fn(&str) ->
             Some(rows) => Reply::Sessions(rows),
             None => Reply::Failed("会話一覧の形式を読み取れませんでした".into()),
         },
+        Decode::SessionPage => match transcript::sessions(result) {
+            Some(rows) => {
+                let next = result.get("next_cursor").and_then(Value::as_str).filter(|c| !c.is_empty());
+                Reply::SessionPage(rows, next.map(str::to_string))
+            }
+            None => Reply::Failed("会話一覧の形式を読み取れませんでした".into()),
+        },
         Decode::Transcript => match transcript::page(result, text.len(), parse) {
             Some(page) => Reply::Transcript(Box::new(page)),
             None => Reply::Failed("履歴の形式を読み取れませんでした".into()),
@@ -297,6 +308,10 @@ mod tests {
         assert!(decode(r#"{"id":"2","result":{}}"#, &mut pending, no_markdown).is_none(), "already answered");
         let (_, reply) = reply_of(decode(r#"{"id":"3","result":null}"#, &mut pending, no_markdown)).unwrap();
         assert!(matches!(reply, Reply::Failed(_)), "a null list is not an empty one");
+        let page = r#"{"id":"9","result":{"sessions":[{"id":"a"}],"next_cursor":"c1"}}"#;
+        pending.insert(9, Pending { decode: Decode::SessionPage, deadline: tokio::time::Instant::now() });
+        let (_, reply) = reply_of(decode(page, &mut pending, no_markdown)).unwrap();
+        assert!(matches!(reply, Reply::SessionPage(rows, Some(next)) if rows.len() == 1 && next == "c1"));
         let (_, reply) = reply_of(decode(r#"{"id":"4","result":{"status":"queued"}}"#, &mut pending, no_markdown)).unwrap();
         assert!(matches!(reply, Reply::Value(v) if v["status"] == "queued"));
     }
