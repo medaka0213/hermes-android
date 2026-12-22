@@ -2351,6 +2351,29 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_opens_its_conversation_in_the_profile_it_came_from() {
+        static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let mut t = Bench::new();
+        t.app.opts.announce = Some(|_, _, origin| TOLD.lock().unwrap().push(origin));
+        let _ = t.app.switch_profile(Some("work".into()));
+        t.open();
+        t.event(1, "message.start", json!({}));
+        let _ = t.app.select("t".into());
+        t.event(2, "message.complete", json!({"text": "済み"}));
+        let origin = TOLD.lock().unwrap().pop().expect("told");
+        let _ = t.app.switch_profile(None);
+        t.drain();
+        let _ = t.app.update(Msg::Announced(origin.clone()));
+        assert_eq!((t.app.profiles.chosen.as_deref(), t.app.selected.as_deref()), (Some("work"), Some("s")));
+        assert_eq!(t.call("session.transcript").1["profile"], "work");
+        // Signed in as someone else since: it is not theirs.
+        let _ = t.app.switch_profile(None);
+        t.app.context = Some("someone else".into());
+        let _ = t.app.update(Msg::Announced(origin));
+        assert_eq!((t.app.profiles.chosen.as_deref(), t.app.selected.as_deref()), (None, None));
+    }
+
+    #[test]
     fn a_stop_is_still_on_its_way_on_return() {
         let mut t = Bench::new();
         t.open();

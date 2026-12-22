@@ -145,7 +145,7 @@ pub struct Options {
     /// Where to open a window of this size to be where it was left ([`Place::at`]), if that is on a
     /// screen there is now.
     pub on_screen: Option<fn((Point, f32), Size) -> Option<Point>>,
-    /// Shows a desktop notification: a title, what it says, and the conversation it is about.
+    /// Shows a desktop notification: a title, what it says, and what a click on it gives back.
     pub announce: Option<fn(String, String, String)>,
     /// The conversations of the notifications that were clicked.
     pub announced: Option<fn() -> BoxStream<'static, String>>,
@@ -1285,6 +1285,8 @@ impl App {
             self.refresh_cron();
         }
         self.list_error = None;
+        // What a search found is as old as the list.
+        self.find();
         // Running conversations are not among the saved ones until they end: both are read.
         self.call("session.list", json!({"scope": "live", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::LiveSessions);
     }

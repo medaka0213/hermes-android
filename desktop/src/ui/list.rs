@@ -611,8 +611,9 @@ impl App {
             ListMsg::Tab(tab) => {
                 self.list.tab = tab;
                 self.list.reveal = None;
-                if tab == Tab::Cron {
-                    self.read_jobs();
+                match tab {
+                    Tab::Cron => self.read_jobs(),
+                    Tab::Chats => self.find(),
                 }
                 self.list.acting = None;
                 return self.restore(Some(Scroller::List));
@@ -633,11 +634,8 @@ impl App {
                 }
             }
             ListMsg::Find(search) => {
-                let query = self.list.query.trim().to_lowercase();
-                if search == self.list.searches && !query.is_empty() && self.list.tab == Tab::Chats {
-                    let asked: String = query.chars().take(200).collect();
-                    let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true, "query": asked});
-                    self.call("session.list", params, Decode::SessionPage, Call::Find { query });
+                if search == self.list.searches {
+                    self.find();
                 }
             }
             ListMsg::Older => self.read_older_list(),
@@ -731,6 +729,16 @@ impl App {
             ListMsg::Project(membership) => self.act(Mutation::Project(membership)),
         }
         Task::none()
+    }
+
+    /// Has the Gateway look for what is typed in the search, if anything is.
+    pub(super) fn find(&mut self) {
+        let query = self.list.query.trim().to_lowercase();
+        if !query.is_empty() && self.list.tab == Tab::Chats {
+            let asked: String = query.chars().take(200).collect();
+            let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true, "query": asked});
+            self.call("session.list", params, Decode::SessionPage, Call::Find { query });
+        }
     }
 
     /// Asks for the conversations after the last ones read, unless they are on their way.
@@ -1733,6 +1741,22 @@ mod tests {
         let (id, _) = t.call("session.list");
         t.answer(id, Reply::SessionPage(vec![listed("b", "Build fix", 100.0)], None));
         assert_eq!(t.ids(), ["b"]);
+    }
+
+    #[test]
+    fn one_removed_elsewhere_leaves_what_a_search_found() {
+        let mut t = Bench::new();
+        t.send(ListMsg::Search("昔".into()));
+        t.send(ListMsg::Find(t.app.list.searches));
+        let (id, _) = t.call("session.list");
+        t.answer(id, Reply::SessionPage(vec![listed("y", "昔の話", 6.0), listed("z", "昔の話", 5.0)], None));
+        assert_eq!(t.ids(), ["y", "z"]);
+        t.drain();
+        t.changed();
+        let calls = t.drain();
+        let (id, ..) = calls.iter().find(|c| c.1 == "session.list" && c.2["query"] == "昔").expect("searched again");
+        t.answer(*id, Reply::SessionPage(vec![listed("z", "昔の話", 5.0)], None));
+        assert_eq!(t.ids(), ["z"]);
     }
 
     #[test]

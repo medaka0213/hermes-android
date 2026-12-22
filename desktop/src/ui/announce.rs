@@ -79,7 +79,9 @@ impl App {
             News::Finished => "返信が終わりました",
             News::Waiting => "承認または回答を待っています",
         };
-        announce(title, body.into(), session.to_string());
+        // Whose it is goes with it: another profile or account may be shown by the time it is clicked.
+        let origin = json!([session, self.profiles.chosen, self.context]);
+        announce(title, body.into(), origin.to_string());
     }
 
     /// Tells of what changed between two readings, for the conversations not subscribed to.
@@ -93,9 +95,16 @@ impl App {
     }
 
     /// A notification was clicked: the window comes to the front with its conversation.
-    pub(super) fn open_announced(&mut self, session: String) -> Task<Msg> {
+    pub(super) fn open_announced(&mut self, origin: String) -> Task<Msg> {
         let front = window::latest().and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]));
-        Task::batch([front, self.open_conversation(session)])
+        type Origin = (String, Option<String>, Option<String>);
+        let Ok((session, profile, account)) = serde_json::from_str::<Origin>(&origin) else { return front };
+        // One of another account cannot be opened from this one.
+        if account != self.context {
+            return front;
+        }
+        let shown = self.switch_profile(profile);
+        Task::batch([front, shown, self.open_conversation(session)])
     }
 }
 
