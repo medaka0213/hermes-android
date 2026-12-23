@@ -27,18 +27,24 @@ use serde_json::json;
 use hermes_core::cache::{HistoryCache, Thread};
 use hermes_core::live::Change;
 use hermes_core::net::{self, Auth, Cookies, Endpoint};
+use hermes_core::reason::say;
 use hermes_core::session::{SavedLogin, Vault};
 use hermes_core::transcript::{self, Entry, Role, SessionRow, Work};
+
+pub use frame::{Place, Shortcut};
+pub use settings::{kept_place, kept_scale};
 
 use crate::link::{self as gateway, Decode, Event, Handle, Markdown, Page, Reply};
 use crate::access;
 use crate::clock;
 use crate::metrics::{Open, Record, Recorder};
 
+mod announce;
 mod chat;
 mod clipboard;
 mod command;
 mod controls;
+mod frame;
 mod images;
 mod list;
 mod marks;
@@ -61,9 +67,16 @@ const MARKDOWN_ITEMS: usize = 400;
 const LIST_LIMIT: u64 = 80;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const TOOL_PREVIEW_LINES: usize = 40;
+/// With less height than this in view, only what is written and what is offered for it is shown.
+const SHORT: f32 = 200.0;
 /// Narrower than this (logical pixels), the list and the conversation take turns.
 const NARROW_WIDTH: f32 = 640.0;
 const SIDEBAR_WIDTH: f32 = 300.0;
+/// How narrow and how wide the list can be dragged.
+const SIDEBAR_MIN: f32 = 220.0;
+const SIDEBAR_MAX: f32 = 560.0;
+/// The widest a conversation is set: longer lines are hard to follow.
+const COLUMN_WIDTH: f32 = 820.0;
 /// A touch that moves less than this is a tap (Android's touch slop is 8 dp).
 const TOUCH_SLOP: f32 = crate::touch::SLOP;
 /// Finger positions this recent set a flick's speed.
@@ -129,6 +142,13 @@ pub struct Options {
     pub shares: Option<fn() -> BoxStream<'static, String>>,
     /// Where the reader's settings are kept.
     pub settings: Option<PathBuf>,
+    /// Where to open a window of this size to be where it was left ([`Place::at`]), if that is on a
+    /// screen there is now.
+    pub on_screen: Option<fn((Point, f32), Size) -> Option<Point>>,
+    /// Shows a desktop notification: a title, what it says, and what a click on it gives back.
+    pub announce: Option<fn(String, String, String)>,
+    /// The conversations of the notifications that were clicked.
+    pub announced: Option<fn() -> BoxStream<'static, String>>,
     /// Whether the system is in dark mode, where iced cannot say (Android).
     pub night: Option<fn() -> bool>,
     /// Has the system's bars drawn for a dark or a light background (Android).
@@ -136,6 +156,9 @@ pub struct Options {
     /// Opens the platform's picture picker for this launch. What was chosen arrives on
     /// [`Options::picked`], carrying the same id. Cancelling sends nothing.
     pub pick_images: Option<fn(u64)>,
+    /// Reads the pictures on the clipboard, and these files, as a pick with this id.
+    pub paste_images: Option<fn(u64)>,
+    pub drop_images: Option<fn(u64, Vec<PathBuf>)>,
     /// Pictures the picker produced, once.
     pub picked: Option<fn() -> BoxStream<'static, Picked>>,
 }
@@ -189,6 +212,10 @@ enum Scroller {
     Thread,
     /// The question or approval above the composer.
     Prompt,
+    /// The models, efforts or folders to choose from.
+    Picker,
+    /// What can complete the word being typed.
+    Offers,
 }
 
 /// The finger on the screen, followed to tell taps from drags and to measure flicks.
@@ -243,7 +270,7 @@ fn flick(g: &Gesture, position: Point, now: Instant) -> Option<Fling> {
     // (towards older rows); the others' offsets grow as it moves up.
     let velocity = match g.scroller {
         Scroller::Thread => finger,
-        Scroller::List | Scroller::Prompt => -finger,
+        Scroller::List | Scroller::Prompt | Scroller::Picker | Scroller::Offers => -finger,
     };
     Some(Fling { scroller: g.scroller, velocity, last: now })
 }
@@ -275,6 +302,16 @@ enum Call {
     LiveSessions,
     /// The saved conversations, to go after these running ones.
     Sessions(Vec<SessionRow>),
+    /// The saved conversations after the last ones read.
+    OlderSessions,
+    /// A page below the first, read again for the list read numbered `read`: `seen` is what was
+    /// read by now, down to `above`.
+    Recheck { read: u64, cursor: String, above: f64, seen: HashSet<String> },
+    /// The saved conversations a search finds, from the first: `read` by now, up to `cursor`, and
+    /// read on until there are `until`.
+    Find { query: String, cursor: Option<String>, read: Vec<SessionRow>, until: usize },
+    /// Those found after the last ones read.
+    FindOlder { query: String },
     /// The newest page of `session` for the selection numbered `visit`; `carry` is work from newer
     /// tool-only pages already read.
     /// `settles`: the turn that had ended when the page was asked for, so it can hold its reply.
@@ -308,8 +345,6 @@ enum Call {
     Projects { session: String },
     /// `model.options` for the open conversation.
     ModelOptions { session: String },
-    /// `config.set` of the model. `confirmed` sends `confirm_expensive_model`.
-    SetModel { session: String, model: String },
     /// `config.set` of the reasoning effort.
     SetEffort { session: String, level: String },
     /// `projects.list`, to choose a working directory.
@@ -390,6 +425,9 @@ pub struct App {
     /// The window's width and height in logical pixels.
     width: f32,
     height: f32,
+    /// Where the window was moved to, in the system\'s units.
+    /// The first and the last row a selection may reach into: they stay built.
+    held_rows: Option<(i64, i64)>,
     pane: Pane,
     gesture: Option<Gesture>,
     /// What a touch control asked for on its release, waiting for the finger's own release to say
@@ -466,6 +504,24 @@ pub struct ListView {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Resized(Size),
+    /// The window was moved to this place.
+    Moved(Point),
+    /// Whether the window that was moved or resized is maximized.
+    Placed(Place),
+    CloseRequested(window::Id),
+    Shortcut(Shortcut),
+    /// Text of the conversation is selected, or no longer.
+    Selecting(bool),
+    /// The composer is pasted to.
+    Paste,
+    /// A desktop notification of this conversation was clicked.
+    Announced(String),
+    /// Escape, where a field took it.
+    Escape,
+    /// Tab, and whether it goes back.
+    Tab(bool),
+    /// An up or down arrow no field took.
+    Step(i32),
     /// The window's scale changed; its logical size is asked for again.
     Rescaled(window::Id),
     Back,
@@ -479,6 +535,10 @@ pub enum Msg {
     Hold(Box<Msg>),
     /// A finger came down on the question or approval card.
     PromptTouched,
+    /// On a list of models, efforts or folders.
+    PickerTouched,
+    /// On what can complete a command.
+    OffersTouched,
     /// The touch with this number has been down for [`LONG_PRESS`].
     LongPress(u64),
     /// Puts the text of the row with this key on the clipboard.
@@ -568,6 +628,10 @@ pub enum Msg {
     Control(controls::ControlMsg),
     /// Shows or hides the composer's model, effort, folder and image controls.
     ToggleControls,
+    /// The list's edge is dragged to here, let go, or put back.
+    Sidebar(f32),
+    SidebarDone,
+    SidebarReset,
 }
 
 fn scroller_id() -> iced::widget::Id {
@@ -580,6 +644,21 @@ fn list_id() -> iced::widget::Id {
 
 fn prompt_scroller_id() -> iced::widget::Id {
     iced::widget::Id::new("prompt")
+}
+
+/// No wider than a line is easy to follow, in the middle of what there is.
+fn centered(content: Element<'_, Msg>) -> Element<'_, Msg> {
+    container(container(content).max_width(COLUMN_WIDTH).width(Fill)).center_x(Fill).into()
+}
+
+/// The models, efforts or folders to choose from.
+fn picker_scroller_id() -> iced::widget::Id {
+    iced::widget::Id::new("picker")
+}
+
+/// What can complete the word being typed.
+fn offers_id() -> iced::widget::Id {
+    iced::widget::Id::new("offers")
 }
 
 fn signin_id() -> iced::widget::Id {
@@ -595,6 +674,30 @@ fn platform_event(event: iced::Event, status: iced::event::Status, window: windo
         iced::Event::Window(window::Event::Rescaled(_)) => Some(Msg::Rescaled(window)),
         iced::Event::Window(window::Event::Focused) => Some(Msg::Focused(true)),
         iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focused(false)),
+        iced::Event::Window(window::Event::FileHovered(_)) => Some(Msg::ImageOp(images::ImageMsg::Hovered(true))),
+        iced::Event::Window(window::Event::FilesHoveredLeft) => Some(Msg::ImageOp(images::ImageMsg::Hovered(false))),
+        iced::Event::Window(window::Event::FileDropped(path)) => Some(Msg::ImageOp(images::ImageMsg::Dropped(path))),
+        iced::Event::Window(window::Event::Moved(at)) => Some(Msg::Moved(at)),
+        iced::Event::Window(window::Event::CloseRequested) => Some(Msg::CloseRequested(window)),
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { ref key, ref modified_key, physical_key, modifiers, .. })
+            if frame::shortcut(key, modified_key, physical_key, modifiers).is_some() =>
+        {
+            frame::shortcut(key, modified_key, physical_key, modifiers).map(Msg::Shortcut)
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(Named::Escape), .. })
+            if status == iced::event::Status::Captured =>
+        {
+            Some(Msg::Escape)
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), modifiers, .. })
+            if status == iced::event::Status::Ignored && matches!(named, Named::Tab | Named::ArrowUp | Named::ArrowDown) =>
+        {
+            Some(match named {
+                Named::Tab => Msg::Tab(modifiers.shift()),
+                Named::ArrowUp => Msg::Step(-1),
+                _ => Msg::Step(1),
+            })
+        }
         iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), .. })
             if status == iced::event::Status::Ignored && matches!(named, Named::Escape | Named::BrowserBack | Named::GoBack) =>
         {
@@ -648,6 +751,7 @@ impl App {
             startup_reported: false,
             width: 1120.0,
             height: 760.0,
+            held_rows: None,
             pane: Pane::List,
             gesture: None,
             pending_tap: None,
@@ -685,6 +789,10 @@ impl App {
             opts,
         };
         app.watch_insets();
+        if let Some(place) = app.settings.place.filter(|_| !app.opts.touch) {
+            let scale = app.settings.scale;
+            (app.width, app.height) = (place.size.width / scale, place.size.height / scale);
+        }
         app.read_night();
         app.report_bars();
         app.login = app.opts.vault.as_ref().and_then(|v| v.load()).and_then(|data| SavedLogin::from_bytes(&data));
@@ -701,7 +809,8 @@ impl App {
         if app.opts.night.is_none() {
             task = Task::batch([task, iced::system::theme().map(Msg::SystemTheme)]);
         }
-        (app, task)
+        let focus = app.focus_sign_in();
+        (app, Task::batch([task, focus]))
     }
 
     /// At start: connects with the saved session, unless the command line names another server or
@@ -911,6 +1020,9 @@ impl App {
         if let Some(shares) = self.opts.shares {
             subs.push(Subscription::run(shares).map(Msg::Shared));
         }
+        if let Some(announced) = self.opts.announced {
+            subs.push(Subscription::run(announced).map(Msg::Announced));
+        }
         if let Some(picked) = self.opts.picked {
             subs.push(Subscription::run(picked).map(Msg::Picked));
         }
@@ -929,6 +1041,16 @@ impl App {
         self.width - self.insets.left - self.insets.right < NARROW_WIDTH
     }
 
+    /// What bars and the keyboard leave of the window's height.
+    fn visible_height(&self) -> f32 {
+        self.height - self.insets.top - self.insets.bottom
+    }
+
+    /// A phone on its side with the keyboard up. A narrow one keeps the way back to the list.
+    fn short(&self) -> bool {
+        self.opts.touch && !self.narrow() && self.visible_height() < SHORT
+    }
+
     /// In a narrow window, the conversation is in front: it is chosen and its pane is up.
     fn thread_in_front(&self) -> bool {
         self.pane == Pane::Thread && self.thread.is_some()
@@ -944,7 +1066,10 @@ impl App {
 
     fn read_insets(&mut self) {
         if let Some(insets) = self.opts.insets {
-            self.insets = insets();
+            // The platform measures them without the text's size.
+            let Insets { top, right, bottom, left } = insets();
+            let scale = self.settings.scale;
+            self.insets = Insets { top: top / scale, right: right / scale, bottom: bottom / scale, left: left / scale };
         }
         self.read_night();
     }
@@ -969,12 +1094,22 @@ impl App {
                 operation::scroll_to(scroller_id(), scrollable::AbsoluteOffset { x: 0.0, y: self.window.from_bottom })
             }
             // Its scroller is not one that comes and goes with a pane.
-            Some(Scroller::Prompt) | None => Task::none(),
+            Some(Scroller::Prompt | Scroller::Picker | Scroller::Offers) | None => Task::none(),
         }
     }
 
     fn back(&mut self) -> Task<Msg> {
+        if self.close_menu() {
+            return Task::none();
+        }
+        if self.thread_in_front() && (self.close_offers() || self.close_picker()) {
+            return self.focus_composer();
+        }
         if self.thread_in_front() && (self.close_selection() || self.close_panel()) {
+            return Task::none();
+        }
+        if crate::select::clear() {
+            self.held_rows = None;
             return Task::none();
         }
         if self.list_visible() && (self.close_actions() || std::mem::take(&mut self.settings.shown)) {
@@ -991,8 +1126,15 @@ impl App {
     }
 
     fn scroller_at(&self, at: Point) -> Scroller {
-        let thread = if self.narrow() { self.thread_in_front() } else { at.x - self.insets.left >= SIDEBAR_WIDTH };
+        let thread = if self.narrow() { self.thread_in_front() } else { at.x - self.insets.left >= self.sidebar_width() };
         if thread { Scroller::Thread } else { Scroller::List }
+    }
+
+    /// The list was scrolled near its end.
+    fn list_near_end(&mut self) {
+        if self.list.shows_all() {
+            self.read_older_list();
+        }
     }
 
     /// Follows one finger: how far it moved (for taps and long presses) and how fast it left (for
@@ -1093,6 +1235,8 @@ impl App {
             Scroller::Thread => scroller_id(),
             Scroller::List => list_id(),
             Scroller::Prompt => prompt_scroller_id(),
+            Scroller::Picker => picker_scroller_id(),
+            Scroller::Offers => offers_id(),
         };
         if fling.velocity.abs() < FLING_STOP_SPEED {
             self.fling = None;
@@ -1144,12 +1288,15 @@ impl App {
             self.refresh_cron();
         }
         self.list_error = None;
+        // What a search found is as old as the list.
+        self.find();
         // Running conversations are not among the saved ones until they end: both are read.
         self.call("session.list", json!({"scope": "live", "limit": LIST_LIMIT, "picker": true}), Decode::Sessions, Call::LiveSessions);
     }
 
     /// The running and the saved conversations as one list, the most recently active first.
-    fn show_list(&mut self, running: Vec<SessionRow>, saved: Vec<SessionRow>) {
+    fn show_list(&mut self, running: Vec<SessionRow>, saved: Vec<SessionRow>, next: Option<String>) {
+        let last = list::oldest(&saved).unwrap_or(f64::INFINITY);
         let mut rows = running;
         for row in saved {
             match rows.iter_mut().find(|r| r.id == row.id) {
@@ -1159,6 +1306,17 @@ impl App {
                 Some(known) if row.last_active > known.last_active => *known = row,
                 Some(_) => {}
             }
+        }
+        // What was read further down stays until its page is read again.
+        let below = self.sessions.iter().filter(|s| s.last_active <= last && !rows.iter().any(|r| r.id == s.id));
+        let below: Vec<_> = below.filter(|s| !self.unsaved(s)).cloned().collect();
+        match next {
+            Some(next) if self.list.deep && !below.is_empty() => {
+                let seen = rows.iter().map(|r| r.id.clone()).collect();
+                rows.extend(below);
+                self.recheck_list(next, last, seen);
+            }
+            next => (self.list.older, self.list.deep) = (next, false),
         }
         rows.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
         // A conversation just made is not listed until its first prompt: it stays on top while it
@@ -1170,10 +1328,7 @@ impl App {
             .sessions
             .iter()
             .filter(|s| !rows.iter().any(|r| r.id == s.id))
-            .filter(|s| {
-                let open = self.list.fresh.as_deref() == Some(&s.id) && self.selected.as_deref() == Some(&s.id);
-                open || (s.messages == 0 && self.chat.has_draft(&s.id))
-            })
+            .filter(|s| self.unsaved(s))
             .cloned()
             .collect();
         rows.splice(0..0, unlisted);
@@ -1186,6 +1341,12 @@ impl App {
                 thread.title = row.title.clone();
             }
         }
+    }
+
+    /// One the Gateway does not list yet, but that is open or has something typed in it.
+    fn unsaved(&self, row: &SessionRow) -> bool {
+        let open = self.list.fresh.as_deref() == Some(&row.id) && self.selected.as_deref() == Some(&row.id);
+        open || (row.messages == 0 && self.chat.has_draft(&row.id))
     }
 
     /// The conversation the reader has in front of them.
@@ -1260,7 +1421,7 @@ impl App {
     /// Records what the list says is new, and asks whether the unread ones ended in failure.
     fn check_unread(&mut self) {
         let apart = self.history_only_rows();
-        self.marks.listed_with(&self.sessions, &apart, self.list.requested);
+        self.marks.listed_with(&self.sessions, &apart, self.list.requested, self.list.older.is_some());
         self.check_more();
     }
 
@@ -1318,8 +1479,18 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let signing_in = self.signing_in();
+        let selected = self.selected.clone();
         let reads = matches!(msg, Msg::Describe | Msg::Described(_));
-        let task = self.apply(msg);
+        let mut task = self.apply(msg);
+        // The form came up, or came back: typing goes to it.
+        if !signing_in && self.signing_in() {
+            task = Task::batch([task, self.focus_sign_in()]);
+        }
+        // Another conversation came up: typing goes to it.
+        if self.selected != selected {
+            task = Task::batch([task, self.focus_composer()]);
+        }
         self.note_viewed();
         self.report_viewing();
         self.report_bars();
@@ -1340,8 +1511,29 @@ impl App {
                 self.width = size.width;
                 self.height = size.height;
                 self.watch_insets();
-                return Task::batch([self.restore(self.reappearing(was_narrow)), self.reveal_field()]);
+                return Task::batch([self.restore(self.reappearing(was_narrow)), self.reveal_field(), self.ask_place(None)]);
             }
+            Msg::Sidebar(x) => self.settings.sidebar = (x - self.insets.left).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+            Msg::SidebarDone => self.settings.keep(),
+            Msg::SidebarReset => {
+                self.settings.sidebar = SIDEBAR_WIDTH;
+                self.settings.keep();
+            }
+            Msg::Moved(at) => return self.ask_place(Some(at)),
+            Msg::Placed(place) => self.placed(place),
+            Msg::CloseRequested(id) => {
+                self.settings.keep();
+                return window::close(id);
+            }
+            Msg::Shortcut(shortcut) => return self.on_shortcut(shortcut),
+            Msg::Escape => return self.escape(),
+            Msg::Paste => {
+                let scope = self.image_scope();
+                return iced::clipboard::read().map(move |text| Msg::ImageOp(images::ImageMsg::Pasted(scope.clone(), text)));
+            }
+            Msg::Announced(session) => return self.open_announced(session),
+            Msg::Tab(back) => return if back { operation::focus_previous() } else { operation::focus_next() },
+            Msg::Step(by) => return self.on_control(controls::ControlMsg::Step(by)),
             Msg::Rescaled(id) => return window::size(id).map(Msg::Resized),
             Msg::Back => return self.back(),
             Msg::Touch(event) => {
@@ -1375,6 +1567,11 @@ impl App {
                     self.list_offset = view.offset;
                 }
                 self.list_sizes = Some(sizes);
+                // Near the end, what comes after is read before it is reached.
+                let left = view.content.height - view.bounds.height - view.offset;
+                if view.offset > 0.0 && left < 200.0 {
+                    self.list_near_end();
+                }
             }
             Msg::Insets(now) => {
                 let was_narrow = self.narrow();
@@ -1396,6 +1593,8 @@ impl App {
             // press starts.
             Msg::Hold(msg) => self.pending_hold = Some(msg),
             Msg::PromptTouched => self.pending_scroller = Some(Scroller::Prompt),
+            Msg::PickerTouched => self.pending_scroller = Some(Scroller::Picker),
+            Msg::OffersTouched => self.pending_scroller = Some(Scroller::Offers),
             Msg::LongPress(seq) => return self.long_press(seq),
             Msg::CopyEntry(key) => {
                 let entry = self.thread.as_ref().and_then(|t| t.entries.iter().find(|e| e.key == key));
@@ -1442,8 +1641,7 @@ impl App {
                 self.chat.controls_open = !self.chat.controls_open;
                 if !self.chat.controls_open {
                     // A picker left open would float over the now-empty controls row.
-                    self.chat.picker = controls::Picker::Closed;
-                    self.chat.pending_folders.clear();
+                    self.close_picker();
                 }
             }
             // One asked for by an account or profile since left is for nobody.
@@ -1468,7 +1666,12 @@ impl App {
                 self.reading_due = false;
                 return access::read().map(Msg::Described);
             }
-            Msg::Described(nodes) => {
+            Msg::Described(mut nodes) => {
+                // Told in the window's own pixels, which larger text is not measured in.
+                let scale = self.scale();
+                for side in nodes.iter_mut().flat_map(|node| &mut node.bounds) {
+                    *side *= scale;
+                }
                 if let Some(tell) = self.opts.reader.filter(|_| self.reading && nodes != self.read) {
                     tell(&nodes);
                     self.read = nodes;
@@ -1501,6 +1704,9 @@ impl App {
                 // Back in front: catch up on what happened meanwhile.
                 let back = focused && !self.focused;
                 self.focused = focused;
+                if !focused {
+                    self.settings.keep();
+                }
                 if back && self.phase == Phase::Online {
                     self.list_changed();
                 }
@@ -1554,23 +1760,23 @@ impl App {
                     return self.on_gateway(event);
                 }
             }
-            Msg::Select(id) => return self.select(id),
+            Msg::Select(id) => {
+                self.close_menu();
+                return self.select(id);
+            }
             Msg::ReloadList => self.read_list(),
             Msg::LoadOlder => self.load_older(transcript::MANUAL_TOOL_SKIPS),
             Msg::Scrolled(viewport) => {
                 // Anchored to the bottom, the scrollable's own offset counts from the bottom edge.
-                self.window = ViewWindow {
+                self.scrolled(ViewWindow {
                     from_bottom: viewport.absolute_offset().y,
                     from_top: viewport.absolute_offset_reversed().y,
                     height: viewport.bounds().height,
                     width: viewport.bounds().width,
-                };
-                if self.window.from_top < self.window.height * 0.5 {
-                    // Scrolled to the top: the reader asked for more.
-                    self.load_older(transcript::MANUAL_TOOL_SKIPS);
-                }
-                self.prepare_markdown();
+                });
             }
+            Msg::Selecting(true) => self.hold_rows(),
+            Msg::Selecting(false) => self.held_rows = None,
             Msg::Measured(key, size) => {
                 if let Some(thread) = &mut self.thread {
                     let old = thread.heights.insert(key, size.height);
@@ -1698,11 +1904,18 @@ impl App {
         match (purpose, reply) {
             (Call::LiveSessions, Reply::Sessions(rows)) => {
                 let params = json!({"scope": "stored", "limit": LIST_LIMIT, "picker": true});
-                self.call("session.list", params, Decode::Sessions, Call::Sessions(rows));
+                self.call("session.list", params, Decode::SessionPage, Call::Sessions(rows));
             }
+            (Call::OlderSessions, reply) => self.on_older_list(reply),
+            (Call::Recheck { read, cursor, above, seen }, reply) => self.on_rechecked(read, cursor, above, seen, reply),
+            (Call::Find { query, cursor, read, until }, reply) => self.on_found(query, cursor, read, until, reply),
+            (Call::FindOlder { query }, reply) => self.on_found_older(query, reply),
             (Call::Sessions(running), Reply::Sessions(rows)) => {
+                return self.on_reply(Call::Sessions(running), Reply::SessionPage(rows, None), received, decoded);
+            }
+            (Call::Sessions(running), Reply::SessionPage(rows, next)) => {
                 let first = self.sessions.is_empty();
-                self.show_list(running, rows);
+                self.show_list(running, rows, next);
                 if self.list.stale {
                     self.read_list();
                 }
@@ -1717,7 +1930,7 @@ impl App {
             (Call::LiveSessions | Call::Sessions(_), Reply::Failed(reason)) => {
                 // Not asked again by itself: it would fail as fast as it was answered.
                 self.list.stale = false;
-                self.list_error = Some(reason);
+                self.list_error = Some(say(&reason));
             }
             (Call::Activities, reply) => self.on_activities(reply),
             (Call::Jobs, reply) => return self.on_jobs(reply),
@@ -1725,8 +1938,7 @@ impl App {
             (Call::Leaving { profile }, reply) => self.on_left(profile, reply),
             (Call::Check { session, count, again }, reply) => self.on_checked(session, count, again, reply),
             (Call::Projects { session }, reply) => self.on_projects(&session, reply),
-            (Call::ModelOptions { session }, reply) => self.on_model_options(&session, reply),
-            (Call::SetModel { session, model }, reply) => self.on_model_set(&session, model, reply),
+            (Call::ModelOptions { session }, reply) => return self.on_model_options(&session, reply),
             (Call::SetEffort { session, level }, reply) => self.on_effort_set(&session, &level, reply),
             (Call::ListFolders { session }, reply) => self.on_folders(&session, reply),
             (Call::SetCwd { session, path, name }, reply) => self.on_cwd_set(&session, path, name, reply),
@@ -1838,7 +2050,7 @@ impl App {
             return Task::none();
         }
         self.opening = false;
-        self.open_error = Some(reason);
+        self.open_error = Some(say(&reason));
         self.bench_fail()
     }
 
@@ -2142,7 +2354,7 @@ impl App {
     /// Parses Markdown for the rows about to be built, so `view` only reads the cache.
     fn prepare_markdown(&mut self) {
         let Some(thread) = &self.thread else { return };
-        let (first, end, _, _) = visible_range(thread, &self.rows_window());
+        let (first, end, _, _) = self.rows_shown(thread);
         let wanted: Vec<(i64, String)> = thread.entries[first..end]
             .iter()
             .filter(|e| e.is_markdown())
@@ -2160,20 +2372,24 @@ impl App {
     pub fn view(&self) -> Element<'_, Msg> {
         let main = match &self.phase {
             Phase::SignIn(error) => self.sign_in(error.as_deref()),
-            // Two places in every layout, each pane always in its own. Containers are transparent
+            // Three places in every layout, each pane always in its own. Containers are transparent
             // in iced's widget tree, so with one place the list's scroller would take over the
             // conversation's scroll position, and the other way round.
             _ if self.narrow() => {
                 let hidden = || space::horizontal().width(0).into();
                 let (list, thread) =
                     if self.thread_in_front() { (hidden(), self.thread_view()) } else { (self.sidebar(), hidden()) };
-                row![list, thread].height(Fill).into()
+                row![list, hidden(), thread].height(Fill).into()
             }
-            _ => row![self.sidebar(), self.thread_view()].height(Fill).into(),
+            _ => {
+                let edge = crate::pane::divider(Msg::Sidebar, Msg::SidebarDone, Msg::SidebarReset);
+                row![self.sidebar(), edge, self.thread_view()].height(Fill).into()
+            }
         };
         // Always wrapped, so that insets arriving later do not rebuild (and reset) what is inside.
         let Insets { top, right, bottom, left } = self.insets;
-        container(main).padding(Padding { top, right, bottom, left }).into()
+        let main = container(main).padding(Padding { top, right, bottom, left });
+        iced::widget::stack![main, self.menu_view()].width(Fill).height(Fill).into()
     }
 
     /// Padding for something tapped: larger by touch, where a target is a finger wide.
@@ -2231,9 +2447,13 @@ impl App {
         let mut form = column![
             text(if self.opts.touch { "Hermes Lite" } else { "Hermes Desktop Lite" }).size(24),
             text("Webapp のサーバー URL とアカウントでサインインします。パスワードは保存しません。").size(13).style(text::secondary),
-            text_input("https://hermes.example.com", &self.url_input).on_input(Msg::UrlChanged).padding(8),
-            text_input("ユーザー名", &self.user_input).on_input(Msg::UserChanged).padding(8),
-            text_input("パスワード", &self.password_input).on_input(Msg::PasswordChanged).on_submit(Msg::SignIn).secure(true).padding(8),
+            text_input("https://hermes.example.com", &self.url_input)
+                .id(frame::field_id("url"))
+                .on_input(Msg::UrlChanged)
+                .on_submit(Msg::Tab(false))
+                .padding(8),
+            text_input("ユーザー名", &self.user_input).id(frame::field_id("user")).on_input(Msg::UserChanged).on_submit(Msg::Tab(false)).padding(8),
+            text_input("パスワード", &self.password_input).id(frame::field_id("password")).on_input(Msg::PasswordChanged).on_submit(Msg::SignIn).secure(true).padding(8),
             self.action(text("サインイン"), Msg::SignIn, [8, 16]),
         ]
         .spacing(12)
@@ -2242,7 +2462,7 @@ impl App {
             form = form.push(text(error).style(text::danger));
         }
         if let Some(error) = &self.save_error {
-            form = form.push(text(error.as_str()).size(12).style(text::danger));
+            form = form.push(text(error.as_str()).size(13).style(text::danger));
         }
         if self.login.is_some() {
             let label = text("保存した接続先を削除").size(13);
@@ -2276,8 +2496,21 @@ impl App {
         } else {
             title.into()
         };
-        let header = container(header).padding(if self.narrow() { [2, 4] } else { [10, 16] }).width(Fill);
-        column![header, self.thread_body(thread), self.todo_card(), self.prompt_view(), self.composer_view()].width(Fill).into()
+        // Little is in view: the room goes to what is written, and to what is offered for it.
+        let header = if self.short() {
+            container(Column::new())
+        } else {
+            container(header).padding(if self.narrow() { [2, 4] } else { [10, 16] }).width(Fill)
+        };
+        column![
+            centered(header.into()),
+            self.thread_body(thread),
+            centered(self.todo_card()),
+            centered(self.prompt_view()),
+            centered(self.composer_view()),
+        ]
+        .width(Fill)
+        .into()
     }
 
     fn thread_body<'a>(&'a self, thread: &'a Thread) -> Element<'a, Msg> {
@@ -2308,7 +2541,9 @@ impl App {
             };
             return container(body).center(Fill).into();
         }
-        let (first, end, above, below) = visible_range(thread, &self.rows_window());
+        let (first, end, above, below) = self.rows_shown(thread);
+        // Every part in its own place, and the rows by their keys: what is selected in them stays
+        // as rows come and go around them.
         let mut items = Column::new().width(Fill);
         if thread.has_older() {
             let label = text(if self.older_pending { "読み込み中…" } else { "以前のメッセージを表示" }).size(13);
@@ -2318,29 +2553,73 @@ impl App {
                 self.tappable(label, Msg::LoadOlder, false, Length::Shrink, self.target([5, 10], [12, 16]))
             };
             items = items.push(container(control).center_x(Fill).padding(6));
+        } else {
+            items = items.push(container(Column::new()));
         }
-        items = items.push(space::vertical().height(above));
+        let gap = |height: f32| container(space::vertical().height(height));
+        items = items.push(gap(above));
+        let mut rows = iced::widget::keyed::Column::new().width(Fill);
         for entry in &thread.entries[first..end] {
             let key = entry.key;
-            items = items.push(
+            rows = rows.push(
+                key,
                 sensor(self.entry_view(&thread.session_id, entry))
                     .key(key)
                     .on_show(move |size| Msg::Measured(key, size))
                     .on_resize(move |size| Msg::Measured(key, size)),
             );
         }
-        items = items.push(space::vertical().height(below));
+        items = items.push(rows).push(gap(below));
         if let Some(tail) = self.tail_view() {
             items = items.push(tail);
         }
-        let rows = scrollable(items).id(scroller_id()).anchor_bottom().on_scroll(Msg::Scrolled).height(Fill).width(Fill);
+        let rows = scrollable(self.selectable(centered(items.into()))).id(scroller_id()).anchor_bottom().on_scroll(Msg::Scrolled).height(Fill).width(Fill);
         self.with_latest_button(rows.into())
+    }
+
+    /// Where the mouse selects text; a finger scrolls.
+    fn selectable<'a>(&self, content: Element<'a, Msg>) -> Element<'a, Msg> {
+        if self.opts.touch { content } else { crate::select::area(content, Msg::Selecting) }
+    }
+
+    /// The rows to build: those in view, and those a selection was dragged over, which would lose
+    /// what is selected in them.
+    fn rows_shown(&self, thread: &Thread) -> (usize, usize, f32, f32) {
+        let (first, end, above, below) = visible_range(thread, &self.rows_window());
+        let Some((from, to)) = self.held_rows else { return (first, end, above, below) };
+        let at = |key: i64| thread.entries.iter().position(|e| e.key == key);
+        let (Some(from), Some(to)) = (at(from), at(to)) else { return (first, end, above, below) };
+        let height = |of: std::ops::Range<usize>| -> f32 {
+            thread.entries[of].iter().map(|e| thread.heights.get(&e.key).copied().unwrap_or_else(|| estimate(e, self.window.width))).sum()
+        };
+        let (from, to) = (from.min(first), (to + 1).max(end));
+        (from, to, above - height(from..first), below - height(end..to))
+    }
+
+    fn scrolled(&mut self, window: ViewWindow) {
+        self.window = window;
+        if self.window.from_top < self.window.height * 0.5 {
+            // Scrolled to the top: the reader asked for more.
+            self.load_older(transcript::MANUAL_TOOL_SKIPS);
+        }
+        // Once the button is let go of, no more rows come to be in the selection.
+        if self.held_rows.is_some() && crate::select::dragging() {
+            self.hold_rows();
+        }
+        self.prepare_markdown();
+    }
+
+    /// The rows shown now are kept while something is selected.
+    fn hold_rows(&mut self) {
+        let Some(thread) = &self.thread else { return };
+        let (first, end, _, _) = self.rows_shown(thread);
+        self.held_rows = thread.entries.get(first).zip(thread.entries.get(end.saturating_sub(1))).map(|(a, b)| (a.key, b.key));
     }
 
     fn entry_view<'a>(&'a self, session: &str, entry: &'a Entry) -> Element<'a, Msg> {
         let body: Element<'a, Msg> = match entry.role {
             Role::User => container(
-                container(text(entry.text.as_str()).size(15)).padding([8, 12]).style(container::rounded_box).max_width(620),
+                container(self.plain_view(&entry.text, 15, text::default)).padding([8, 12]).style(container::rounded_box).max_width(620),
             )
             .align_right(Fill)
             .into(),
@@ -2352,7 +2631,7 @@ impl App {
                 if !entry.text.is_empty() {
                     let content: Element<'a, Msg> = match self.md.get(session, entry.key) {
                         Some(items) => self.markdown_view(items),
-                        None => text(entry.text.as_str()).size(15).into(),
+                        None => self.plain_view(&entry.text, 15, text::default),
                     };
                     parts = parts.push(content);
                 }
@@ -2361,8 +2640,8 @@ impl App {
                 }
                 parts.into()
             }
-            Role::Notice => text(entry.text.as_str()).size(13).style(text::secondary).into(),
-            Role::Error => text(entry.text.as_str()).size(14).style(text::danger).into(),
+            Role::Notice => self.plain_view(&entry.text, 13, text::secondary),
+            Role::Error => self.plain_view(&entry.text, 14, text::danger),
         };
         let body: Element<'a, Msg> = match self.message_actions(entry) {
             Some(actions) => column![body, actions].spacing(2).into(),
@@ -2370,7 +2649,7 @@ impl App {
         };
         let row = container(body).padding([8, 16]).width(Fill);
         if self.opts.touch && !entry.text.is_empty() {
-            // A long press copies what was said: text in iced cannot be selected.
+            // A long press copies what was said: a finger does not select.
             crate::touch::on_hold(row, Msg::Hold(Box::new(Msg::CopyEntry(entry.key))))
         } else {
             row.into()
@@ -2474,7 +2753,7 @@ fn overlap(shown: &[Entry], page: &[Entry]) -> Option<(usize, usize)> {
 
 /// Rough height before a row is measured: wrapped lines at the current width.
 fn estimate(entry: &Entry, width: f32) -> f32 {
-    let columns = ((width - 64.0) / 8.0).max(16.0);
+    let columns = ((width.min(COLUMN_WIDTH) - 64.0) / 8.0).max(16.0);
     let lines: f32 = entry
         .text
         .lines()
@@ -2670,6 +2949,29 @@ mod tests {
         assert_eq!(app.open_error, None);
         assert!(app.thread.as_ref().unwrap().loaded);
         assert_eq!(keys(&app), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn scrolling_holds_more_rows_only_while_a_selection_is_dragged() {
+        let mut app = showing(1..=1, None);
+        app.thread = Some(Thread { loaded: true, ..thread(300) });
+        let at = |from_bottom: f32| ViewWindow { from_bottom, from_top: 29_000.0 - from_bottom, height: 1000.0, width: 800.0 };
+        let built = |app: &App| {
+            let (first, end, _, _) = app.rows_shown(app.thread.as_ref().unwrap());
+            end - first
+        };
+        app.scrolled(at(0.0));
+        let few = built(&app);
+        let _ = app.update(Msg::Selecting(true));
+        crate::select::drag(false);
+        app.scrolled(at(10_000.0));
+        app.scrolled(at(0.0));
+        assert_eq!(built(&app), few, "let go of: only what was selected is held");
+        crate::select::drag(true);
+        app.scrolled(at(10_000.0));
+        app.scrolled(at(0.0));
+        assert!(built(&app) > 100, "dragged over");
+        crate::select::clear();
     }
 
     #[test]
@@ -2874,7 +3176,7 @@ mod tests {
         app.password_input = "p".into();
         let _ = app.update(Msg::SignIn);
         let task = app.update(Msg::SignOut);
-        assert_eq!(task.units(), 0, "no logout request");
+        assert_eq!(task.units(), 1, "only the form's focus: no logout request");
         assert_eq!(app.phase, Phase::SignIn(None));
         assert_eq!(kept(&vault), Some(saved_login()));
         // Signing out of the saved account does send one.
@@ -3001,7 +3303,7 @@ mod tests {
     fn a_conversation_listed_twice_keeps_the_later_news() {
         let (mut app, _) = App::new(Options::default(), Instant::now());
         let running = SessionRow { running: true, ..list_row("s", 100.0) };
-        app.show_list(vec![running], vec![list_row("s", 300.0), list_row("t", 200.0)]);
+        app.show_list(vec![running], vec![list_row("s", 300.0), list_row("t", 200.0)], None);
         assert_eq!(app.sessions.iter().map(|r| (r.id.as_str(), r.running)).collect::<Vec<_>>(), vec![("s", false), ("t", false)]);
     }
 
@@ -3159,6 +3461,18 @@ mod tests {
         // The reader scrolling at that size counts again.
         let _ = app.update(Msg::ListScrolled(view(1000.0, 900.0)));
         assert_eq!(app.list_offset, 1000.0);
+    }
+
+    #[test]
+    fn typing_and_the_models_bring_a_narrow_window_to_the_conversation() {
+        for shortcut in [Shortcut::Compose, Shortcut::Models] {
+            let mut app = showing(1..=3, None);
+            resize(&mut app, 400.0);
+            app.phase = Phase::Online;
+            app.pane = Pane::List;
+            let _ = app.on_shortcut(shortcut);
+            assert!(app.thread_in_front());
+        }
     }
 
     #[test]

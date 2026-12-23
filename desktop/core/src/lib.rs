@@ -13,6 +13,7 @@ pub mod gateway;
 pub mod images;
 pub mod live;
 pub mod net;
+pub mod reason;
 pub mod session;
 pub mod transcript;
 pub mod watch;

@@ -17,6 +17,10 @@
     <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize" DowngradeErrorMessage="新しいバージョンの Hermes Lite がインストールされています。" />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- In the list of installed apps. The Start menu shows the program's own. -->
+    <Icon Id="hermes.ico" SourceFile="$(sys.SOURCEFILEDIR)..\..\assets\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="hermes.ico" />
+
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="Hermes Lite" />

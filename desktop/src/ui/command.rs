@@ -1,7 +1,7 @@
 //! Slash commands, the completion of commands and `@` references, and the panel that shows what a
 //! command said: its output, the usage of the context, and the checkpoints to roll back to.
 
-use iced::widget::{Column, Row, column, container, mouse_area, row, scrollable, text, text_editor};
+use iced::widget::{Column, column, container, mouse_area, row, scrollable, text, text_editor};
 use iced::widget::text_editor::{Cursor, Position};
 use serde_json::Value;
 
@@ -12,9 +12,13 @@ use super::list::Mutation;
 use super::*;
 
 /// How many completions are offered at once.
-const SHOWN: usize = 12;
+const SHOWN: usize = 40;
 /// The commands this client runs itself; the Gateway's own are offered besides them.
-const BUILT_IN: [&str; 3] = ["/compact", "/usage", "/rollback"];
+const BUILT_IN: [(&str, &str); 3] = [
+    ("/compact", "会話を要約して、使えるコンテキストを増やす"),
+    ("/usage", "トークンの使用量を見る"),
+    ("/rollback", "ファイルをチェックポイントの状態に戻す"),
+];
 /// How tall a panel's contents are at most, and at least where the window is short.
 const PANEL_HEIGHT: (f32, f32) = (48.0, 220.0);
 /// What the panel leaves of the window for the title, its own heading and the composer.
@@ -24,6 +28,8 @@ const PANEL_REST: f32 = 190.0;
 pub(super) struct Commands {
     /// What can complete the word at the cursor.
     items: Vec<Item>,
+    /// The one the arrow keys are on; none until they are used, so that Enter still sends.
+    marked: Option<usize>,
     /// The word `items` were asked for.
     offered_for: Option<Word>,
     panel: Option<Panel>,
@@ -39,8 +45,9 @@ impl Commands {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
-    /// Shown on the chip.
     label: String,
+    /// What it does, where that is known.
+    about: String,
     /// What takes the word's place.
     insert: String,
 }
@@ -94,6 +101,10 @@ pub enum CommandMsg {
     /// drawn: the touch that presses it makes the keyboard enter what it was composing, and the
     /// completions are asked for anew meanwhile.
     Choose(Item, Word),
+    /// The arrow keys, up or down the completions.
+    Step(i32),
+    /// Takes the completion the arrow keys are on, or the first.
+    ChooseMarked,
     ClosePanel,
     Compact,
     Checkpoint(usize),
@@ -144,28 +155,33 @@ fn word_at(content: &text_editor::Content, preedit: &str) -> Option<Word> {
 
 fn items(word: &Word, result: &Value) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
-    let add = |out: &mut Vec<Item>, value: &str| {
+    let add = |out: &mut Vec<Item>, value: &str, about: &str| {
         let insert = match word {
             Word::Command(_) if !value.starts_with('/') => format!("/{value}"),
             Word::Path { .. } if !value.starts_with('@') => format!("@{value}"),
             _ => value.to_string(),
         };
         if !value.is_empty() && out.len() < SHOWN && !out.iter().any(|i| i.insert == insert) {
-            out.push(Item { label: insert.clone(), insert });
+            let about = about.split_whitespace().collect::<Vec<_>>().join(" ");
+            out.push(Item { label: insert.clone(), about, insert });
         }
     };
     // This client's own come first: the Gateway's list is long.
     if let Word::Command(typed) = word {
-        for built in BUILT_IN.iter().filter(|b| b.starts_with(typed.as_str()) && typed.len() > 1) {
-            add(&mut out, built);
+        for (built, about) in BUILT_IN.iter().filter(|(b, _)| b.starts_with(typed.as_str()) && typed.len() > 1) {
+            add(&mut out, built, about);
         }
     }
     for item in result.get("items").and_then(Value::as_array).into_iter().flatten() {
-        add(&mut out, item.get("text").and_then(Value::as_str).unwrap_or_default());
+        let field = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
+        let text = field("text");
+        // This client's own words for the commands it runs itself.
+        let own = BUILT_IN.iter().find(|(b, _)| b.trim_start_matches('/') == text.trim_start_matches('/')).map(|(_, about)| *about);
+        add(&mut out, text, own.unwrap_or(field("meta")));
     }
     if let Word::Command(typed) = word {
-        for built in BUILT_IN.iter().filter(|b| b.starts_with(typed.as_str())) {
-            add(&mut out, built);
+        for (built, about) in BUILT_IN.iter().filter(|(b, _)| b.starts_with(typed.as_str())) {
+            add(&mut out, built, about);
         }
     }
     out
@@ -218,6 +234,7 @@ impl App {
         let word = word_at(&self.chat.composer, &self.commands.preedit).filter(|_| free);
         if word != self.commands.offered_for {
             self.commands.items.clear();
+            self.commands.marked = None;
         }
         let Some(word) = word else {
             self.commands.offered_for = None;
@@ -385,7 +402,7 @@ impl App {
                     self.read_latest(&session, Fetch::Refresh);
                 }
             }
-            (_, Reply::Failed(reason)) => self.note(&session, format!("コマンドを実行できませんでした（{reason}）")),
+            (_, Reply::Failed(reason)) => self.note(&session, format!("コマンドを実行できませんでした（{}）", say(&reason))),
             _ => {}
         }
         Task::none()
@@ -437,6 +454,12 @@ impl App {
             CommandMsg::Compact => {
                 self.commands.panel = None;
                 self.compact();
+            }
+            CommandMsg::Step(by) => return self.step_offers(by),
+            CommandMsg::ChooseMarked => {
+                if let Some(chosen) = self.offered(self.commands.marked.unwrap_or(0)) {
+                    return self.command_update(chosen);
+                }
             }
             CommandMsg::Checkpoint(at) => {
                 if let Some(Panel::Checkpoints(list)) = &self.commands.panel {
@@ -498,6 +521,43 @@ impl App {
         operation::focus(composer_id())
     }
 
+    /// How tall what is offered above the composer may be: a phone on its side with the keyboard up
+    /// has little to spare, and the composer stays.
+    fn above_height(&self) -> f32 {
+        (self.visible_height() - PANEL_REST).clamp(PANEL_HEIGHT.0, PANEL_HEIGHT.1)
+    }
+
+    pub(super) fn offer_height(&self) -> f32 {
+        if self.opts.touch { 46.0 } else { 30.0 }
+    }
+
+    /// Whether completions are shown, and whether the arrow keys are on one.
+    pub(super) fn offering(&self) -> (bool, bool) {
+        (!self.commands.items.is_empty(), self.commands.marked.is_some())
+    }
+
+    /// Puts the completions away until the word changes. True if there were some.
+    pub(super) fn close_offers(&mut self) -> bool {
+        self.commands.marked = None;
+        !std::mem::take(&mut self.commands.items).is_empty()
+    }
+
+    fn step_offers(&mut self, by: i32) -> Task<Msg> {
+        let count = self.commands.items.len();
+        if count == 0 {
+            return Task::none();
+        }
+        let next = match self.commands.marked {
+            None if by > 0 => 0,
+            None => count - 1,
+            // Around the ends, as in other lists of completions.
+            Some(at) => (at as i32 + by).rem_euclid(count as i32) as usize,
+        };
+        self.commands.marked = Some(next);
+        let y = (next as f32 * self.offer_height() - self.above_height() * 0.35).max(0.0);
+        operation::scroll_to(offers_id(), scrollable::AbsoluteOffset { x: 0.0, y })
+    }
+
     /// What goes above the composer: the panel a command opened, and the completions.
     pub(super) fn command_view(&self) -> Option<Element<'_, Msg>> {
         let mut parts = Column::new().spacing(6);
@@ -507,41 +567,40 @@ impl App {
             any = true;
         }
         if !self.commands.items.is_empty() {
-            let mut chips = Row::new().spacing(4);
+            let mut list = Column::new().width(Fill);
             for (at, item) in self.commands.items.iter().enumerate() {
                 if let Some(choose) = self.offered(at) {
-                    chips = chips.push(self.chip(item.label.as_str(), Msg::Command(choose)));
+                    let marked = self.commands.marked == Some(at);
+                    list = list.push(self.completion(item, Msg::Command(choose), marked));
                 }
             }
-            parts = parts.push(scrollable(chips).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden())));
+            let list = scrollable(list).id(offers_id()).width(Fill);
+            let list = container(list).max_height(self.above_height()).width(Fill).style(container::bordered_box);
+            // A flick on them scrolls them, not the conversation behind.
+            let list = if self.opts.touch { crate::touch::on_hold(list, Msg::OffersTouched) } else { list.into() };
+            parts = parts.push(list);
             any = true;
         }
         any.then(|| parts.into())
     }
 
-    /// A completion's button. By touch it is chosen when a finger that came down on it lifts
-    /// without having moved, wherever the button is by then: the touch first makes the keyboard
+    /// A completion and what it does. By touch it is chosen when a finger that came down on it lifts
+    /// without having moved, wherever the row is by then: the touch first makes the keyboard
     /// enter what it was composing, and putting its suggestions away moves everything.
-    fn chip<'a>(&self, label: &'a str, msg: Msg) -> Element<'a, Msg> {
+    fn completion<'a>(&self, item: &'a Item, msg: Msg, marked: bool) -> Element<'a, Msg> {
+        let name = text(item.label.as_str()).size(14).wrapping(text::Wrapping::None);
+        let about = text(item.about.as_str()).size(13).style(text::secondary).wrapping(text::Wrapping::None);
+        let line = row![name, about].spacing(12).align_y(iced::Alignment::Center);
         if !self.opts.touch {
-            return self.action(text(label).size(12), msg, [3, 8]);
+            return self.offer(line, msg, marked, self.offer_height());
         }
-        let filled = |theme: &iced::Theme| {
-            let pair = theme.extended_palette().primary.base;
-            container::Style {
-                background: Some(pair.color.into()),
-                text_color: Some(pair.text),
-                border: iced::border::rounded(2),
-                ..container::Style::default()
-            }
-        };
-        let face = container(text(label).size(12)).padding(self.target([3, 8], [10, 12])).style(filled);
+        let face = container(line).align_y(iced::alignment::Vertical::Center).height(self.offer_height()).width(Fill).padding([0, 12]).clip(true);
         crate::access::pressable(mouse_area(face).on_press(Msg::Tap(Box::new(msg))))
     }
 
     fn panel_view<'a>(&'a self, panel: &'a Panel) -> Element<'a, Msg> {
         let msg = Msg::Command;
-        let small = |label: &'static str, of: CommandMsg| self.action(text(label).size(12), Msg::Command(of), [3, 8]);
+        let small = |label: &'static str, of: CommandMsg| self.action(text(label).size(13), Msg::Command(of), [3, 8]);
         let (title, body): (&str, Element<'a, Msg>) = match panel {
             Panel::Said { title, body } => (title, text(body.as_str()).size(13).wrapping(text::Wrapping::WordOrGlyph).into()),
             Panel::Usage(lines) => ("使用量", column![text(lines.as_str()).size(13), small("会話を圧縮", CommandMsg::Compact)].spacing(6).into()),
@@ -557,17 +616,14 @@ impl App {
                 let mut held = column![text(label.as_str()).size(13).wrapping(text::Wrapping::WordOrGlyph)].spacing(6);
                 held = held.push(row![small("差分を見る", CommandMsg::Diff), small("この状態に戻す", CommandMsg::Restore)].spacing(6));
                 if let Some(diff) = diff {
-                    held = held.push(text(diff.as_str()).size(11).font(Font::MONOSPACE).wrapping(text::Wrapping::WordOrGlyph));
+                    held = held.push(text(diff.as_str()).size(12).font(Font::MONOSPACE).wrapping(text::Wrapping::WordOrGlyph));
                 }
                 ("チェックポイント", held.into())
             }
         };
         let head = row![text(title).size(13).width(Fill), small("閉じる", CommandMsg::ClosePanel)].align_y(iced::Alignment::Center);
         let scroller = scrollable(container(body).width(Fill).padding([0, 10])).height(Length::Shrink);
-        // A phone on its side with the keyboard up has little to spare: the composer stays.
-        let visible = self.height - self.insets.top - self.insets.bottom;
-        let tallest = (visible - PANEL_REST).clamp(PANEL_HEIGHT.0, PANEL_HEIGHT.1);
-        let held = column![head, container(scroller).max_height(tallest)].spacing(6);
+        let held = column![head, container(scroller).max_height(self.above_height())].spacing(6);
         container(held).padding(8).width(Fill).style(container::bordered_box).into()
     }
 
@@ -612,6 +668,33 @@ mod tests {
         let labels = |typed: &str| items(&Word::Command(typed.into()), &result).into_iter().map(|i| i.insert).collect::<Vec<_>>();
         assert_eq!(labels("/co"), ["/compact", "/compose"]);
         assert_eq!(labels("/"), ["/compose", "/compact", "/usage", "/rollback"]);
+        let said = json!({"items": [{"text": "/review", "display": "review", "meta": "Review  the\n diff"}, {"text": "/usage", "meta": "Show usage"}]});
+        let about: Vec<_> = items(&Word::Command("/".into()), &said).into_iter().map(|i| i.about).collect();
+        assert_eq!(about[0], "Review the diff");
+        assert!(about[1].contains("トークン"), "this client's own words");
+    }
+
+    #[test]
+    fn the_arrows_mark_a_completion_and_choosing_it_writes_it() {
+        let mut app = App::new(Options::default(), Instant::now()).0;
+        app.chat.composer = text_editor::Content::with_text("/");
+        app.chat.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        let _ = app.update(Msg::Command(CommandMsg::Step(1)));
+        assert_eq!(app.commands.marked, None, "nothing is offered");
+        app.commands.items = items(&Word::Command("/".into()), &json!({"items": [{"text": "/one"}, {"text": "/two"}]}));
+        app.commands.offered_for = Some(Word::Command("/".into()));
+        let marks = |app: &mut App, by| {
+            let _ = app.update(Msg::Command(CommandMsg::Step(by)));
+            app.commands.marked
+        };
+        let first = app.commands.marked;
+        assert_eq!(marks(&mut app, 1), Some(first.map_or(0, |at| at + 1)));
+        while app.commands.marked != Some(1) {
+            let _ = marks(&mut app, 1);
+        }
+        let _ = app.update(Msg::Command(CommandMsg::ChooseMarked));
+        assert_eq!(app.chat.composer.text().trim_end(), "/two");
+        assert_eq!(app.offering(), (false, false));
     }
 
     #[test]

@@ -103,19 +103,27 @@ impl Marks {
     /// The list was read, by the read numbered `request`, and held `rows` (the tests').
     #[cfg(test)]
     pub fn listed(&mut self, rows: &[SessionRow], request: u64) {
-        self.listed_with(rows, &[], request);
+        self.listed_with(rows, &[], request, false);
     }
 
     /// The list was read, by the read numbered `request`, and held `rows`. `apart` are rows that
     /// only a cron job's run history names, as last read: they are noted with the list (the first
     /// list holds no news for them either), but only their own history can say what of them was
-    /// seen, so they use up nothing of what is owed to this read.
-    pub fn listed_with(&mut self, rows: &[SessionRow], apart: &[SessionRow], request: u64) {
+    /// seen, so they use up nothing of what is owed to this read. `cut`: older ones were left out.
+    pub fn listed_with(&mut self, rows: &[SessionRow], apart: &[SessionRow], request: u64, cut: bool) {
         // The first list of a server, account or profile holds no news.
         let first = !self.all.contains_key(&self.scope);
+        // As one goes from a list that was cut, the next older one moves up into it: that is no
+        // news either.
+        let known = self.all.get(&self.scope).filter(|_| cut);
+        let oldest = known.and_then(|marks| {
+            let known = rows.iter().filter(|r| !r.pinned && r.last_active > 0.0 && marks.contains_key(&r.id));
+            known.map(|r| r.last_active).min_by(f64::total_cmp)
+        });
         for row in rows {
             let just_left = self.left.get(&row.id).is_some_and(|left| request >= left.first);
-            self.note(row, first, just_left);
+            let moved_up = oldest.is_some_and(|oldest| row.last_active > 0.0 && row.last_active < oldest);
+            self.note(row, first || moved_up, just_left);
         }
         for row in apart {
             self.note(row, first, false);
@@ -130,6 +138,17 @@ impl Marks {
             self.dirty = true;
         }
         self.dirty |= first;
+    }
+
+    /// Conversations further down than the list was read before: what is not known of them is no
+    /// news, only old.
+    pub fn listed_below(&mut self, rows: &[SessionRow]) {
+        for row in rows {
+            let known = self.all.get(&self.scope).is_some_and(|marks| marks.contains_key(&row.id));
+            if !known {
+                self.note(row, true, false);
+            }
+        }
     }
 
     /// A cron job's run history was read, and held these runs that the list does not hold. `sent`
@@ -253,6 +272,20 @@ mod tests {
     }
 
     #[test]
+    fn an_old_one_that_moves_up_into_the_list_is_not_unread() {
+        let at = |id: &str, last_active: f64| SessionRow { last_active, ..row(id, 4, false) };
+        let mut marks = Marks::load(None);
+        marks.scope("server#me".into());
+        marks.listed_with(&[at("a", 9.0), at("b", 8.0)], &[], 1, true);
+        marks.listed_with(&[at("new", 10.0), at("a", 9.0), at("old", 7.0)], &[], 2, true);
+        assert_eq!(marks.badge(&at("old", 7.0)), None);
+        assert!(marks.badge(&at("new", 10.0)).is_some());
+        // Nothing was left out of this list: what it did not hold before was made since.
+        marks.listed_with(&[at("a", 9.0), at("made", 6.0)], &[], 3, false);
+        assert!(marks.badge(&at("made", 6.0)).is_some());
+    }
+
+    #[test]
     fn what_came_since_it_was_on_screen_is_unread() {
         let path = std::env::temp_dir().join(format!("hermes-seen-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -306,7 +339,7 @@ mod tests {
         let idle = |_: &str| false;
         // Before the first list there is nothing to compare with: the runs are noted with it.
         marks.listed_apart(&[row("h", 3, false)], 0);
-        marks.listed_with(&[row("a", 2, false)], &[row("h", 3, false)], 1);
+        marks.listed_with(&[row("a", 2, false)], &[row("h", 3, false)], 1, false);
         assert_eq!(marks.badge(&row("h", 3, false)), None, "the first list holds no news, runs of a history included");
 
         // "a" was on screen with 4 messages and left; the list read numbered 3 is still in flight.
@@ -323,7 +356,7 @@ mod tests {
         marks.viewing(None, &[row("h", 2, false)], idle, 4);
         let sent = marks.stamp();
         // A list read comes back first, with that stale run: it cannot say what the run holds now.
-        marks.listed_with(&[row("a", 4, false)], &[row("h", 2, false)], 4);
+        marks.listed_with(&[row("a", 4, false)], &[row("h", 2, false)], 4, false);
         // The history asked for after leaving says 4: all of it was on screen.
         marks.listed_apart(&[row("h", 4, false)], sent);
         assert_eq!(marks.badge(&row("h", 4, false)), None);

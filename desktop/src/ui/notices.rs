@@ -136,7 +136,7 @@ impl App {
             self.command(preview, msg(NoticeMsg::Preview(!self.notices.preview)), false),
             self.command("テスト通知を送る", test, false),
             self.command("通知の設定を開く", msg(NoticeMsg::Settings), false),
-            text(note).size(12).style(text::secondary),
+            text(note).size(13).style(text::secondary),
         ]
         .spacing(10)
         .width(Fill);

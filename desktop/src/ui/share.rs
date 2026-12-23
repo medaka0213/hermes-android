@@ -34,8 +34,8 @@ impl App {
         if self.shared.is_none() {
             return Column::new().into();
         }
-        let said = text("共有された文があります。入れる会話を選んでください。").size(12).style(text::warning);
-        let drop = self.tappable(text("取り消す").size(12), Msg::DropShared, true, Length::Shrink, self.target([4, 10], [10, 12]));
+        let said = text("共有された文があります。入れる会話を選んでください。").size(13).style(text::warning);
+        let drop = self.tappable(text("取り消す").size(13), Msg::DropShared, true, Length::Shrink, self.target([4, 10], [10, 12]));
         column![said, drop].spacing(4).into()
     }
 }

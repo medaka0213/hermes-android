@@ -38,6 +38,22 @@ fn format(at: Local, today: Local) -> String {
     }
 }
 
+/// The day of the calendar, counted from one long past.
+fn day_number(at: Local) -> i64 {
+    // Years begin in March here, so that a leap day is a year's last.
+    let (year, month) = if at.month <= 2 { (at.year - 1, at.month + 9) } else { (at.year, at.month - 3) };
+    let year = i64::from(year);
+    year * 365 + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400) + i64::from((153 * month + 2) / 5) + i64::from(at.day)
+}
+
+/// How many midnights lie between a moment and now; none for a moment that is not known.
+pub fn days_ago(epoch: f64, now: f64) -> Option<i64> {
+    if epoch <= 0.0 {
+        return None;
+    }
+    Some(day_number(local(now)?) - day_number(local(epoch)?))
+}
+
 /// `9:05` today, with the date before it otherwise; nothing for a moment that is not known.
 pub fn said(epoch: f64) -> Option<String> {
     if epoch <= 0.0 {
@@ -49,6 +65,16 @@ pub fn said(epoch: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_are_counted_by_the_calendar() {
+        let at = |year, month, day| Local { year, month, day, hour: 0, minute: 0 };
+        assert_eq!(day_number(at(2027, 1, 1)) - day_number(at(2026, 12, 31)), 1);
+        assert_eq!(day_number(at(2028, 3, 1)) - day_number(at(2028, 2, 28)), 2);
+        assert_eq!(day_number(at(2027, 1, 1)) - day_number(at(2026, 1, 1)), 365);
+        assert_eq!(days_ago(now(), now()), Some(0));
+        assert_eq!(days_ago(0.0, now()), None);
+    }
 
     #[test]
     fn the_date_is_said_only_for_another_day() {

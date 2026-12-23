@@ -131,6 +131,10 @@ impl App {
                 call,
                 Call::LiveSessions
                     | Call::Sessions(_)
+                    | Call::OlderSessions
+                    | Call::Recheck { .. }
+                    | Call::Find { .. }
+                    | Call::FindOlder { .. }
                     | Call::Activities
                     | Call::Jobs
                     | Call::Profiles
@@ -139,7 +143,6 @@ impl App {
                     | Call::Older { .. }
                     | Call::Command(_)
                     | Call::ModelOptions { .. }
-                    | Call::SetModel { .. }
                     | Call::SetEffort { .. }
                     | Call::ListFolders { .. }
                     | Call::SetCwd { .. }
@@ -175,12 +178,12 @@ impl App {
         if self.profiles.known.len() < 2 {
             return Column::new().into();
         }
-        let mut chips = row![text("プロフィール").size(12).style(text::secondary)].spacing(4).align_y(iced::Alignment::Center);
+        let mut chips = row![text("プロフィール").size(13).style(text::secondary)].spacing(4).align_y(iced::Alignment::Center);
         for profile in &self.profiles.known {
             let name = (!profile.is_default).then(|| profile.name.clone());
             let chosen = self.profiles.chosen == name;
             let msg = Msg::List(list::ListMsg::Profile(name));
-            let chip = self.tappable(text(profile.label.as_str()).size(12), msg, chosen, Length::Shrink, self.target([4, 8], [9, 10]));
+            let chip = self.tappable(text(profile.label.as_str()).size(13), msg, chosen, Length::Shrink, self.target([4, 8], [9, 10]));
             chips = chips.push(crate::access::choice(chip, chosen));
         }
         chips.wrap().into()
