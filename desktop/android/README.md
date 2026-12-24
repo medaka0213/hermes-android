@@ -4,7 +4,7 @@ Rust 版クライアント（[`desktop/`](../README.md)）の画面を、その�
 UI は PC 版と同じ iced のコード（`hermes-desktop`）で、この crate は GameActivity の入口（`android_main`）と、Android でしか要らないもの（フォント、画面の余白、クリップボード、リンクを開く、サインインの保存、引数の読み方、通知の受信）だけを持ちます。Java 側は `apk/` の `HermesActivity`（GameActivity を継承し、余白の通知、クリップボード、リンク、Android Keystore、通知の操作を受け持つ）、通知を受信する `WatchService`、通知を組み立てる `Notices` です。
 
 - パッケージ名は `io.github.medaka0213.hermes.lite`。Java 版（`io.github.medaka0213.hermes.trial`）とは別のアプリなので、並べて入れられます
-- 会話一覧（検索・絞り込み・要対応の表示・名前変更と削除など）と履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約、追加質問と承認への回答、通知の受信、入力欄からの画像添付（`ACTION_OPEN_DOCUMENT`）、返信内の画像プレビュー、モデル・労力・作業フォルダーの切り替え、サブエージェントと Todo の進捗ができます。Java 版 v0.5.0-trial との対応は [docs/rust-migration.md](../../docs/rust-migration.md) にまとめています
+- 会話一覧（検索・絞り込み・要対応の表示・名前変更と削除など）と履歴の表示、新しい会話、送信・停止・ストリーミング、実行中の方針変更と予約、追加質問と承認への回答、通知の受信、入力欄からの画像・ファイルの添付（`ACTION_OPEN_DOCUMENT`）、音声入力（`MediaRecorder`。初回にマイクの許可を聞く）と返信の読み上げ、返信内の画像プレビュー、モデル・労力・作業フォルダーの切り替え、サブエージェントと Todo の進捗ができます。Java 版 v0.5.0-trial との対応は [docs/rust-migration.md](../../docs/rust-migration.md) にまとめています
 - 対応 ABI は arm64-v8a のみです
 - 配布版は `vX.Y.Z-trial` タグで CI が作ります（[README の「配布」](../../README.md#配布)）。`apk/build.gradle` の `versionName` をタグに合わせます
 

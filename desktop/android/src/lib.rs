@@ -22,7 +22,7 @@ use std::time::Instant;
 use hermes_core::session::Vault;
 use hermes_desktop::access::Node;
 use hermes_desktop::cli::{self, Cli};
-use hermes_desktop::ui::{Insets, Notices, Options, Reception};
+use hermes_desktop::ui::{Insets, Notices, Options, Reception, Voice, VoiceEvent};
 use iced::futures::channel::mpsc;
 use iced::futures::stream::BoxStream;
 use jni::EnvUnowned;
@@ -101,6 +101,8 @@ fn options(files: Option<&Path>) -> Options {
     opts.select = Some(select);
     opts.show_image = Some(show_image);
     opts.pick_images = Some(pick_image);
+    opts.pick_files = Some(pick_file);
+    opts.voice = Some(Arc::new(AndroidVoice));
     opts.picked = Some(picked_images);
     opts.reader = Some(describe);
     opts.reading = Some(reading_changes);
@@ -234,6 +236,90 @@ fn pick_image(id: u64) {
         env.call_method(activity, jni::jni_str!("pickImage"), jni::jni_sig!("(J)V"), &[jni::JValue::Long(id as jni::sys::jlong)])?;
         Ok(())
     });
+}
+
+fn pick_file(id: u64) {
+    with_activity(|env, activity| {
+        env.call_method(activity, jni::jni_str!("pickFile"), jni::jni_sig!("(J)V"), &[jni::JValue::Long(id as jni::sys::jlong)])?;
+        Ok(())
+    });
+}
+
+type Voices = (mpsc::UnboundedSender<VoiceEvent>, Mutex<Option<mpsc::UnboundedReceiver<VoiceEvent>>>);
+
+/// What came of recording and playing, on its way from the activity's thread to the app's.
+fn voices() -> &'static Voices {
+    static VOICES: OnceLock<Voices> = OnceLock::new();
+    VOICES.get_or_init(|| {
+        let (tx, rx) = mpsc::unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+/// `HermesActivity.onVoice`: `kind` is one of the numbers in `Voices.java`.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_medaka0213_hermes_lite_HermesActivity_onVoice<'caller>(
+    mut env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    kind: jni::sys::jint,
+    id: jni::sys::jlong,
+    text: JString<'caller>,
+    sound: JByteArray<'caller>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let id = id as u64;
+        let event = match kind {
+            0 => VoiceEvent::Started { id },
+            1 => VoiceEvent::Recorded { id, mime: text.try_to_string(env)?, sound: env.convert_byte_array(&sound)? },
+            2 => VoiceEvent::Played { id },
+            _ => VoiceEvent::Failed { id, reason: text.try_to_string(env)? },
+        };
+        let _ = voices().0.unbounded_send(event);
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
+}
+
+/// The microphone and the player, through `HermesActivity`.
+#[derive(Debug)]
+struct AndroidVoice;
+
+impl Voice for AndroidVoice {
+    fn record(&self, id: u64) {
+        with_activity(|env, activity| {
+            env.call_method(activity, jni::jni_str!("record"), jni::jni_sig!("(J)V"), &[jni::JValue::Long(id as jni::sys::jlong)])?;
+            Ok(())
+        });
+    }
+
+    fn finish(&self) {
+        call_plain(jni::jni_str!("finishRecording"));
+    }
+
+    fn cancel(&self) {
+        call_plain(jni::jni_str!("cancelRecording"));
+    }
+
+    fn play(&self, id: u64, mime: String, sound: Vec<u8>) {
+        with_activity(|env, activity| {
+            let mime = env.new_string(&mime)?;
+            let sound = env.byte_array_from_slice(&sound)?;
+            let arguments = [jni::JValue::Long(id as jni::sys::jlong), jni::JValue::Object(&mime), jni::JValue::Object(&sound)];
+            env.call_method(activity, jni::jni_str!("playSound"), jni::jni_sig!("(JLjava/lang/String;[B)V"), &arguments)?;
+            Ok(())
+        });
+    }
+
+    fn silence(&self) {
+        call_plain(jni::jni_str!("stopSound"));
+    }
+
+    fn events(&self) -> BoxStream<'static, VoiceEvent> {
+        match voices().1.lock().ok().and_then(|mut taken| taken.take()) {
+            Some(receiver) => Box::pin(receiver),
+            None => Box::pin(iced::futures::stream::pending()),
+        }
+    }
 }
 
 /// Shows an image full screen, to zoom into (`HermesActivity.showImage`).

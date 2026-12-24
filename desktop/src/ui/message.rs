@@ -14,6 +14,8 @@ pub enum MessageOp {
     Regenerate,
     /// Makes a conversation of this one up to this reply.
     Branch,
+    /// Asks whether to take back this message and what came after it.
+    Rewind,
     /// Shows the message to copy parts of it.
     Select,
 }
@@ -37,12 +39,18 @@ impl App {
         line = line.push(button("選択", Msg::Message(MessageOp::Select, entry.key)));
         if entry.role == Role::User {
             line = line.push(button("編集", Msg::Message(MessageOp::Edit, entry.key)));
+            if entry.key > 0 {
+                line = line.push(button("取り消す", Msg::Message(MessageOp::Rewind, entry.key)));
+            }
             return Some(iced::widget::container(line.wrap()).width(Length::Fill).align_x(iced::Alignment::End).into());
         }
         line = line.push(button("再生成", Msg::Message(MessageOp::Regenerate, entry.key)));
         // A row the server does not have yet cannot be branched from.
         if !transcript::synthetic(entry.key) {
             line = line.push(button("分岐", Msg::Message(MessageOp::Branch, entry.key)));
+        }
+        if let Some(label) = self.speak_label(entry.key) {
+            line = line.push(button(label, Msg::Voice(super::voice::VoiceMsg::Speak(entry.key))));
         }
         // Large text on a phone does not leave room for all of them side by side.
         Some(line.wrap().into())
@@ -67,6 +75,9 @@ impl App {
                 }
             }
             MessageOp::Branch => self.branch(key),
+            MessageOp::Rewind => {
+                self.ask_rewind(Some(key));
+            }
             MessageOp::Select => {
                 let said = thread.entries[at].text.clone();
                 self.select_text(said);
@@ -92,7 +103,7 @@ impl App {
     fn send_again(&mut self, prompt: String) -> Task<Msg> {
         let idle = self.chat.live.as_ref().is_some_and(|l| !l.running && !l.waiting());
         if self.chat.has_attachments() {
-            self.chat.notice = Some("再生成する前に添付画像を外してください。".into());
+            self.chat.notice = Some("再生成する前に添付を外してください。".into());
             return Task::none();
         }
         if !idle || self.chat.submitting() {
@@ -101,6 +112,69 @@ impl App {
         }
         self.send_text(prompt, false, false);
         Task::none()
+    }
+
+    /// Asks before taking back this message, or the last one said. False when there is none that
+    /// could be.
+    pub(super) fn ask_rewind(&mut self, key: Option<i64>) -> bool {
+        let idle = self.chat.live.as_ref().is_some_and(|l| !l.running && !l.waiting()) && !self.chat.submitting();
+        if !idle || self.gateway.is_none() {
+            self.chat.notice = Some("いまは取り消せません。返信が終わってから試してください".into());
+            return false;
+        }
+        let said = self.thread.as_ref().and_then(|t| {
+            t.entries.iter().rev().find(|e| e.role == Role::User && key.is_none_or(|key| e.key == key))
+        });
+        // Only the server's own rows can be named to it.
+        let Some(entry) = said.filter(|e| e.key > 0) else {
+            self.chat.notice = Some("取り消せる発言がありません".into());
+            return false;
+        };
+        let (row, said) = (entry.key, entry.text.clone());
+        let generation = self.chat.live.as_ref().map_or(0, |l| l.execution_generation.max(0) as u64);
+        self.show_rewind(row, said, generation);
+        true
+    }
+
+    /// Takes back the message the reader agreed to in `generation`, and what came after it.
+    pub(super) fn rewind(&mut self, row: i64, generation: u64) {
+        let Some(live) = self.chat.live.as_ref().filter(|l| !l.running && !l.waiting()) else {
+            self.chat.notice = Some("いまは取り消せません。返信が終わってから試してください".into());
+            return;
+        };
+        if live.execution_generation.max(0) as u64 != generation {
+            self.chat.notice = Some(WENT_ON.into());
+            return;
+        }
+        let session = live.session_id.clone();
+        let under_way = self.calls.values().any(|c| matches!(c, Call::Mutate { change: Mutation::Rewind { .. }, .. }));
+        if !under_way && self.mutate(session, Mutation::Rewind { row, generation }, 0, Some(generation), false) {
+            self.chat.notice = Some("取り消しています…".into());
+        }
+    }
+
+    /// The server took back `row` and what came after it.
+    pub(super) fn rewound(&mut self, session: &str, row: i64) -> Task<Msg> {
+        if self.selected.as_deref() != Some(session) {
+            self.history.take(session);
+            self.note(session, "発言を取り消しました".into());
+            return Task::none();
+        }
+        self.chat.drop_finished_stream();
+        let mut said = String::new();
+        if let Some(thread) = &mut self.thread {
+            if let Some(at) = thread.entries.iter().position(|e| e.key == row) {
+                said = std::mem::take(&mut thread.entries[at].text);
+                thread.entries.truncate(at);
+            }
+        }
+        self.chat.notice = Some("発言を取り消しました".into());
+        self.read_latest(session, Fetch::Refresh);
+        // To be said another way, unless something else is being written.
+        if said.trim().is_empty() || self.chat.answering() || !self.chat.composer.text().trim().is_empty() {
+            return Task::none();
+        }
+        self.edit(said)
     }
 
     fn branch(&mut self, key: i64) {
@@ -115,6 +189,9 @@ impl App {
         }
     }
 }
+
+/// Something ran since the reader agreed to take a message back.
+pub(super) const WENT_ON: &str = "会話が進んでいました。内容を確かめて、もう一度試してください";
 
 /// What was said has actions; notices, errors and a row of tool work alone have none.
 pub(super) fn has_actions(entry: &Entry) -> bool {

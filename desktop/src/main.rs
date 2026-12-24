@@ -68,6 +68,8 @@ fn main() -> iced::Result {
     opts.open = Some(platform::open_url);
     opts.show_image = Some(platform::show_image);
     opts.pick_images = Some(platform::pick_images);
+    opts.pick_files = Some(platform::pick_files);
+    opts.voice = platform::voice();
     opts.picked = Some(platform::picked_images);
     opts.settings = platform::settings_path();
     opts.paste_images = Some(platform::paste_images);

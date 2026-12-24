@@ -14,10 +14,13 @@ use super::*;
 /// How many completions are offered at once.
 const SHOWN: usize = 40;
 /// The commands this client runs itself; the Gateway's own are offered besides them.
-const BUILT_IN: [(&str, &str); 3] = [
+const BUILT_IN: [(&str, &str); 6] = [
     ("/compact", "会話を要約して、使えるコンテキストを増やす"),
     ("/usage", "トークンの使用量を見る"),
     ("/rollback", "ファイルをチェックポイントの状態に戻す"),
+    ("/undo", "最後の発言と、その後のやり取りを取り消す"),
+    ("/btw", "会話に残さず、ついでに質問する（実行中も使える）"),
+    ("/tasks", "バックグラウンドの処理とサブエージェントを見る"),
 ];
 /// How tall a panel's contents are at most, and at least where the window is short.
 const PANEL_HEIGHT: (f32, f32) = (48.0, 220.0);
@@ -69,6 +72,9 @@ enum Panel {
     /// The checkpoints as (reference, label).
     Checkpoints(Vec<(String, String)>),
     Checkpoint { reference: String, label: String, diff: Option<String> },
+    /// The message to take back, once agreed to.
+    /// The generation is the one it was agreed to in: what ran since would go too.
+    Rewind { row: i64, said: String, generation: u64 },
 }
 
 /// The conversation a call of a command was made for, when its answer may mean something ran.
@@ -108,6 +114,7 @@ pub enum CommandMsg {
     ClosePanel,
     Compact,
     Checkpoint(usize),
+    Rewind,
     Diff,
     Restore,
 }
@@ -272,13 +279,13 @@ impl App {
         let typed = self.chat.composer.text().trim().to_string();
         let Some((name, arguments)) = parse(&typed) else { return false };
         if self.chat.has_attachments() {
-            self.chat.notice = Some("コマンドは、実行中でなく添付画像がないときに使えます。".into());
+            self.chat.notice = Some("コマンドは、添付がないときに使えます。".into());
             return true;
         }
         let Some(live) = &self.chat.live else { return true };
         let (session, idle) = (live.session_id.clone(), !live.running && !live.waiting());
-        let built_in = arguments.is_empty().then_some(name);
-        if !idle && built_in != Some("usage") {
+        let built_in = (arguments.is_empty() || name == "btw").then_some(name);
+        if !idle && !matches!(built_in, Some("usage" | "btw" | "tasks")) {
             self.chat.notice = Some("返信が終わってからコマンドを実行してください".into());
             return true;
         }
@@ -288,6 +295,13 @@ impl App {
             Some("rollback") => {
                 self.command_call("rollback.list", json!({"session_id": session}), Asked::Checkpoints { session: session.clone() })
             }
+            Some("undo") => self.ask_rewind(None),
+            Some("tasks") => self.open_tasks(),
+            Some("btw") if arguments.is_empty() => {
+                self.chat.notice = Some("/btw に続けて質問を入力してください".into());
+                false
+            }
+            Some("btw") => self.ask_aside(arguments.to_string()),
             _ => self.run_slash(session, typed.clone(), false),
         };
         if sent {
@@ -321,7 +335,7 @@ impl App {
             .calls
             .values()
             .filter_map(|call| match call {
-                Call::Mutate { session, change: list::Mutation::Compress | list::Mutation::Branch(_), .. } => Some(session.clone()),
+                Call::Mutate { session, change: Mutation::Compress | Mutation::Branch(_) | Mutation::Rewind { .. }, .. } => Some(session.clone()),
                 call => ran_for(call).map(str::to_string),
             })
             .collect();
@@ -443,7 +457,7 @@ impl App {
     fn submit_to(&mut self, session: String, text: String) {
         let params = json!({"session_id": session, "input_id": self.chat.new_id(), "text": text, "queued": true});
         // Its answer leaves what the composer is sending alone.
-        let call = Call::Submit { session, text, queued: true, composed: false, locks: false };
+        let call = Call::Submit { session, text, files: String::new(), queued: true, composed: false, locks: false };
         self.call("prompt.submit", params, Decode::Value, call);
     }
 
@@ -466,6 +480,12 @@ impl App {
                     if let Some((reference, label)) = list.get(at).cloned() {
                         self.commands.panel = Some(Panel::Checkpoint { reference, label, diff: None });
                     }
+                }
+            }
+            CommandMsg::Rewind => {
+                if let Some(Panel::Rewind { row, generation, .. }) = self.commands.panel {
+                    self.commands.panel = None;
+                    self.rewind(row, generation);
                 }
             }
             CommandMsg::Diff | CommandMsg::Restore => {
@@ -523,7 +543,7 @@ impl App {
 
     /// How tall what is offered above the composer may be: a phone on its side with the keyboard up
     /// has little to spare, and the composer stays.
-    fn above_height(&self) -> f32 {
+    pub(super) fn above_height(&self) -> f32 {
         (self.visible_height() - PANEL_REST).clamp(PANEL_HEIGHT.0, PANEL_HEIGHT.1)
     }
 
@@ -620,11 +640,21 @@ impl App {
                 }
                 ("チェックポイント", held.into())
             }
+            Panel::Rewind { said, .. } => {
+                let about = "この発言と、それより後のやり取りを会話から取り除きます。変更されたファイルは元に戻りません。";
+                let said = transcript::truncate(said.trim(), 200);
+                let mut held = column![text(about).size(13)].spacing(6);
+                if !said.is_empty() {
+                    held = held.push(text(said).size(13).style(text::secondary).wrapping(text::Wrapping::WordOrGlyph));
+                }
+                ("発言を取り消しますか？", held.push(small("取り消す", CommandMsg::Rewind)).into())
+            }
         };
-        let head = row![text(title).size(13).width(Fill), small("閉じる", CommandMsg::ClosePanel)].align_y(iced::Alignment::Center);
-        let scroller = scrollable(container(body).width(Fill).padding([0, 10])).height(Length::Shrink);
-        let held = column![head, container(scroller).max_height(self.above_height())].spacing(6);
-        container(held).padding(8).width(Fill).style(container::bordered_box).into()
+        self.card(title, msg(CommandMsg::ClosePanel), body)
+    }
+
+    pub(super) fn show_rewind(&mut self, row: i64, said: String, generation: u64) {
+        self.commands.panel = Some(Panel::Rewind { row, said, generation });
     }
 
     /// Closes the panel: `true` when one was open.
@@ -667,7 +697,7 @@ mod tests {
         let result = json!({"items": [{"text": "compose"}, {"text": "compact"}, {"text": ""}]});
         let labels = |typed: &str| items(&Word::Command(typed.into()), &result).into_iter().map(|i| i.insert).collect::<Vec<_>>();
         assert_eq!(labels("/co"), ["/compact", "/compose"]);
-        assert_eq!(labels("/"), ["/compose", "/compact", "/usage", "/rollback"]);
+        assert_eq!(labels("/"), ["/compose", "/compact", "/usage", "/rollback", "/undo", "/btw", "/tasks"]);
         let said = json!({"items": [{"text": "/review", "display": "review", "meta": "Review  the\n diff"}, {"text": "/usage", "meta": "Show usage"}]});
         let about: Vec<_> = items(&Word::Command("/".into()), &said).into_iter().map(|i| i.about).collect();
         assert_eq!(about[0], "Review the diff");

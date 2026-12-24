@@ -13,6 +13,8 @@ use image::ImageEncoder;
 
 /// Bytes read from a file or a document before it is refused.
 pub const MAX_UPLOAD_INPUT: usize = 12_000_000;
+/// The same for a file sent as it is (`file.attach`).
+pub const MAX_FILE: usize = 20_000_000;
 /// The longest side sent to the Gateway.
 pub const MAX_UPLOAD_EDGE: u32 = 1600;
 /// JPEG bytes sent to the Gateway.

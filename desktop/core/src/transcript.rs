@@ -399,6 +399,22 @@ pub fn truncate(value: &str, max: usize) -> &str {
     &value[..end]
 }
 
+/// What was said, without what the gateway adds below it about the files it names. Only a message
+/// that names something with `@` gets that: any other is kept as it was typed.
+fn said(text: String) -> String {
+    let added = ["\n\n--- Context Warnings ---\n", "\n\n--- Attached Context ---\n"];
+    match added.iter().filter_map(|mark| text.find(mark)).min() {
+        Some(at) if names_context(&text[..at]) => text[..at].to_string(),
+        _ => text,
+    }
+}
+
+/// Whether the gateway looks something up for this message.
+fn names_context(said: &str) -> bool {
+    let kinds = ["file:", "folder:", "url:", "git:", "diff", "staged"];
+    said.match_indices('@').any(|(at, _)| kinds.iter().any(|kind| said[at + 1..].starts_with(kind)))
+}
+
 fn body(row: &Value) -> String {
     let direct = text(row, "text");
     if !direct.is_empty() {
@@ -760,7 +776,7 @@ pub fn entries(rows: &[Value]) -> (Vec<Entry>, Work) {
         if role != "user" && role != "assistant" && role != "error" {
             continue;
         }
-        let body = body(row);
+        let body = if role == "user" { said(body(row)) } else { body(row) };
         if body.trim().is_empty() {
             pending.calls.extend(made);
             continue;
@@ -983,6 +999,19 @@ mod tests {
         let roles: Vec<_> = entries.iter().map(|e| e.role).collect();
         assert_eq!(roles, vec![Role::Notice, Role::Error, Role::Notice]);
         assert!(entries[2].text.contains("40"));
+    }
+
+    #[test]
+    fn what_the_gateway_adds_about_a_file_is_not_what_was_said() {
+        let added = "要約して\n\n@file:`C:\\a.pdf`\n\n--- Attached Context ---\n\n📎 @file:`C:\\a.pdf` (application/pdf, 14 B)";
+        let warned = "見て @file:x\n\n--- Context Warnings ---\n- not found\n\n--- Attached Context ---\n\nx";
+        let typed = "説明 a@b.c\n\n--- Attached Context ---\nここも質問です";
+        let row = |role: &str, text: &str, id: i64| json!({"role": role, "text": text, "row_id": id});
+        let (entries, _) = entries(&[row("user", added, 1), row("user", warned, 2), row("assistant", added, 3), row("user", typed, 4)]);
+        assert_eq!(entries[0].text, "要約して\n\n@file:`C:\\a.pdf`");
+        assert_eq!(entries[1].text, "見て @file:x");
+        assert_eq!(entries[2].text, added, "a reply is shown as it is");
+        assert_eq!(entries[3].text, typed, "typed, with nothing named");
     }
 
     #[test]
