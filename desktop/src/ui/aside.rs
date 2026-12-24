@@ -9,9 +9,6 @@ use super::*;
 
 const LOST: &str = "ついでの質問の回答は受け取れませんでした";
 
-/// Answers kept until the Gateway says which is the one asked for.
-const EARLY: usize = 8;
-
 pub(super) struct Aside {
     /// This app's own name for it.
     id: String,
@@ -42,9 +39,7 @@ impl Aside {
     fn take(&mut self, payload: &serde_json::Value) {
         let mine = match &self.task {
             Named::Waiting => {
-                if self.early.len() < EARLY {
-                    self.early.push(payload.clone());
-                }
+                self.early.push(payload.clone());
                 false
             }
             Named::As(known) => known == field(payload, "task_id"),
@@ -146,10 +141,8 @@ impl App {
                 self.chat.asides.remove(session);
                 self.unpark_idle(session);
                 self.note(session, format!("質問できませんでした（{}）", say(&reason)));
-                // Back where it was typed, unless something else is there by now.
-                if self.selected.as_deref() == Some(session) && !self.chat.answering() && self.chat.composer.text().trim().is_empty() {
-                    self.chat.composer = text_editor::Content::with_text(typed);
-                }
+                let shown = self.selected.as_deref() == Some(session);
+                self.chat.untake(session, shown, typed);
             }
             _ => {}
         }

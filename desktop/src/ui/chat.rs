@@ -136,6 +136,19 @@ impl Chat {
         }
     }
 
+    /// Puts back what was typed in `session` and not taken, unless something else is there by now.
+    pub(super) fn untake(&mut self, session: &str, shown: bool, typed: &str) {
+        if !shown {
+            self.drafts.entry(session.to_string()).or_insert_with(|| typed.to_string());
+        } else if self.answering() {
+            if self.set_aside.trim().is_empty() {
+                self.set_aside = typed.to_string();
+            }
+        } else if self.composer.text().trim().is_empty() {
+            self.composer = text_editor::Content::with_text(typed);
+        }
+    }
+
     /// Whether the composer is answering a question rather than holding a prompt.
     pub(super) fn answering(&self) -> bool {
         self.answering.is_some()
@@ -2941,8 +2954,10 @@ mod tests {
         t.answer(first, Reply::Failed("no_agent".into()));
         assert!(t.app.aside_pending("s"), "the first one's refusal");
         // The same words: only the name tells them apart, also for an answer ahead of the reply.
-        t.event(1, "btw.complete", json!({"task_id": "b1", "question": "今どこ？", "text": "古い"}));
-        t.event(2, "btw.complete", json!({"task_id": "b2", "question": "今どこ？", "text": "新しい"}));
+        for seq in 0..20 {
+            t.event(seq + 1, "btw.complete", json!({"task_id": "b1", "question": "今どこ？", "text": "古い"}));
+        }
+        t.event(21, "btw.complete", json!({"task_id": "b2", "question": "今どこ？", "text": "新しい"}));
         assert!(t.app.aside_pending("s"));
         t.answer(second, Reply::Value(json!({"task_id": "b2"})));
         assert_eq!(t.app.chat.asides["s"].said(), Some("新しい"));
@@ -2988,6 +3003,15 @@ mod tests {
         let (id, _) = t.call("prompt.btw");
         t.event(1, "session.replay_gap", json!({}));
         t.answer(id, Reply::Failed("no_agent".into()));
+        assert_eq!(t.typed(), typed);
+        // In the conversation it was asked in, also when that was left meanwhile.
+        t.answer_attach("s");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.btw");
+        let _ = t.app.select("t".into());
+        t.answer(id, Reply::Failed("no_agent".into()));
+        assert_eq!(t.typed().trim_end(), "");
+        let _ = t.app.select("s".into());
         assert_eq!(t.typed(), typed);
     }
 
