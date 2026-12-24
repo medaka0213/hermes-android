@@ -122,7 +122,11 @@ final class Voices {
                         }
                     })
                     .build();
-            activity.getSystemService(AudioManager.class).requestAudioFocus(focus);
+            int granted = activity.getSystemService(AudioManager.class).requestAudioFocus(focus);
+            if (granted != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                ended(id, FAILED, "いまは再生できません（通話中など、ほかの音声が優先されています）");
+                return;
+            }
             player.prepareAsync();
         } catch (IOException | RuntimeException broken) {
             ended(id, FAILED, "音声を再生できませんでした（" + mime + "）");

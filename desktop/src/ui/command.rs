@@ -73,7 +73,8 @@ enum Panel {
     Checkpoints(Vec<(String, String)>),
     Checkpoint { reference: String, label: String, diff: Option<String> },
     /// The message to take back, once agreed to.
-    Rewind { row: i64, said: String },
+    /// The generation is the one it was agreed to in: what ran since would go too.
+    Rewind { row: i64, said: String, generation: u64 },
 }
 
 /// The conversation a call of a command was made for, when its answer may mean something ran.
@@ -482,9 +483,9 @@ impl App {
                 }
             }
             CommandMsg::Rewind => {
-                if let Some(Panel::Rewind { row, .. }) = self.commands.panel {
+                if let Some(Panel::Rewind { row, generation, .. }) = self.commands.panel {
                     self.commands.panel = None;
-                    self.rewind(row);
+                    self.rewind(row, generation);
                 }
             }
             CommandMsg::Diff | CommandMsg::Restore => {
@@ -652,8 +653,8 @@ impl App {
         self.card(title, msg(CommandMsg::ClosePanel), body)
     }
 
-    pub(super) fn show_rewind(&mut self, row: i64, said: String) {
-        self.commands.panel = Some(Panel::Rewind { row, said });
+    pub(super) fn show_rewind(&mut self, row: i64, said: String, generation: u64) {
+        self.commands.panel = Some(Panel::Rewind { row, said, generation });
     }
 
     /// Closes the panel: `true` when one was open.

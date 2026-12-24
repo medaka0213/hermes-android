@@ -50,8 +50,18 @@ pub(super) struct Waiting {
     session: String,
     name: String,
     bytes: Vec<u8>,
-    /// Goes with `file.attach`.
-    file: bool,
+    send: As,
+}
+
+/// How what was picked goes to the Gateway.
+#[derive(Clone, Copy, PartialEq)]
+enum As {
+    /// `image.attach_bytes`.
+    Picture,
+    /// `file.attach`.
+    File,
+    /// It starts like a picture: a file when it turns out not to be one.
+    Either,
 }
 
 #[derive(Clone)]
@@ -363,13 +373,13 @@ impl App {
                     self.chat.notice = Some(TOO_MANY.into());
                     return Task::none();
                 }
-                let file = match self.chat.pick_kind {
-                    PickKind::Pictures => false,
-                    PickKind::Files => true,
-                    PickKind::Any => !images::sniff(&bytes),
+                let send = match self.chat.pick_kind {
+                    PickKind::Pictures => As::Picture,
+                    PickKind::Any if images::sniff(&bytes) => As::Either,
+                    PickKind::Files | PickKind::Any => As::File,
                 };
-                let name = if file && name.trim().is_empty() { "file".to_string() } else { images::attachment_name(&name) };
-                self.chat.attach_queue.push_back(Waiting { session, name, bytes, file });
+                let name = if send != As::Picture && name.trim().is_empty() { "file".to_string() } else { images::attachment_name(&name) };
+                self.chat.attach_queue.push_back(Waiting { session, name, bytes, send });
                 return self.pump_images();
             }
         }
@@ -419,21 +429,20 @@ impl App {
         if self.chat.image_busy() {
             return Task::none();
         }
-        let Some(Waiting { session, name, bytes, file }) = self.chat.attach_queue.pop_front() else { return Task::none() };
+        let Some(Waiting { session, name, bytes, send }) = self.chat.attach_queue.pop_front() else { return Task::none() };
         if self.selected.as_deref() != Some(session.as_str()) || self.gateway.is_none() {
             return self.pump_images();
         }
         self.image_seq = self.image_seq.wrapping_add(1);
         let id = self.image_seq;
         self.chat.encoding = Some(id);
-        if file {
+        if send == As::File {
             self.chat.notice = Some(ATTACHING_FILE.into());
             return Task::perform(wrap_file(bytes), move |data_url| Msg::ImageOp(ImageMsg::Wrapped { id, session, name, data_url }));
         }
         self.chat.notice = Some(ATTACHING.into());
-        Task::perform(encode_image(session, name, bytes), move |(session, name, result)| {
-            Msg::ImageOp(ImageMsg::Encoded { id, session, name, result })
-        })
+        let spare = (send == As::Either).then(|| bytes.clone());
+        Task::perform(encode_or_wrap(id, session, name, bytes, spare), Msg::ImageOp)
     }
 
     fn begin_attach(&mut self, session: String, name: String, encoded: images::Encoded) -> Task<Msg> {
@@ -623,6 +632,15 @@ fn text_of(value: &serde_json::Value, key: &str) -> String {
     value.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
 }
 
+/// `spare` goes as a file when `bytes` are no picture after all.
+async fn encode_or_wrap(id: u64, session: String, name: String, bytes: Vec<u8>, spare: Option<Vec<u8>>) -> ImageMsg {
+    let (session, name, result) = encode_image(session, name, bytes).await;
+    match (result, spare) {
+        (Err(_), Some(bytes)) => ImageMsg::Wrapped { id, session, name, data_url: wrap_file(bytes).await },
+        (result, _) => ImageMsg::Encoded { id, session, name, result },
+    }
+}
+
 async fn wrap_file(bytes: Vec<u8>) -> String {
     let wrap = move || format!("data:application/octet-stream;base64,{}", images::base64_encode(&bytes));
     tokio::task::spawn_blocking(wrap).await.unwrap_or_default()
@@ -634,4 +652,20 @@ async fn encode_image(session: String, name: String, bytes: Vec<u8>) -> (String,
         .unwrap_or(Err("画像を添付できませんでした"))
         .map_err(str::to_string);
     (session, name, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_only_starts_like_a_picture_goes_as_a_file() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let text = b"BMabcdefghijklmnopqrstuvwxyz0123456789".to_vec();
+        assert!(images::sniff(&text));
+        let sent = |spare| runtime.block_on(encode_or_wrap(1, "s".into(), "report.txt".into(), text.clone(), spare));
+        let ImageMsg::Wrapped { name, data_url, .. } = sent(Some(text.clone())) else { panic!("not a file") };
+        assert_eq!((name.as_str(), data_url.ends_with(&images::base64_encode(&text))), ("report.txt", true));
+        assert!(matches!(sent(None), ImageMsg::Encoded { result: Err(_), .. }), "picked as a picture, it is refused");
+    }
 }

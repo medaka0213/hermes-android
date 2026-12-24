@@ -59,7 +59,8 @@ struct Panel {
     tail: Option<String>,
     /// Those a stop was asked for.
     stopping: HashSet<(Kind, String)>,
-    notice: Option<String>,
+    /// What went wrong, and the one that was to stop: gone once the list says it ended.
+    notice: Option<(String, Option<(Kind, String)>)>,
 }
 
 #[derive(Debug, Default)]
@@ -118,7 +119,7 @@ impl App {
                         panel.notice = None;
                         panel.stopping.insert((kind, id));
                     } else {
-                        panel.notice = Some("接続していません".into());
+                        panel.notice = Some(("接続していません".into(), None));
                     }
                 }
             }
@@ -173,13 +174,15 @@ impl App {
             Asked::List(Kind::Process, _) => {
                 panel.processes = listed(reply, tasks::processes, std::mem::replace(&mut panel.processes, Listed::Waiting));
                 if let Listed::Read(list) = &panel.processes {
-                    panel.stopping.retain(|(kind, id)| *kind != Kind::Process || list.iter().any(|p| p.running && p.id == *id));
+                    let on: HashSet<String> = list.iter().filter(|p| p.running).map(|p| p.id.clone()).collect();
+                    panel.still_running(Kind::Process, &on);
                 }
             }
             Asked::List(Kind::Agent, _) => {
                 panel.agents = listed(reply, tasks::agents, std::mem::replace(&mut panel.agents, Listed::Waiting));
                 if let Listed::Read(list) = &panel.agents {
-                    panel.stopping.retain(|(kind, id)| *kind != Kind::Agent || list.iter().any(|a| a.running() && a.id == *id));
+                    let on: HashSet<String> = list.iter().filter(|a| a.running()).map(|a| a.id.clone()).collect();
+                    panel.still_running(Kind::Agent, &on);
                 }
             }
             Asked::Tail { id, .. } => {
@@ -202,15 +205,16 @@ impl App {
                         error.map(|e| format!("停止できませんでした（{e}）"))
                     }
                     Reply::Value(result) if result.get("found").and_then(Value::as_bool) == Some(false) => {
-                        Some("このサブエージェントはもう終わっています".to_string())
+                        Some("停止できませんでした（Gateway がこのサブエージェントを見つけられません）".to_string())
                     }
+                    Reply::Failed(reason) if reason == hermes_core::gateway::UNANSWERED => Some("停止できたか確認できませんでした".to_string()),
                     Reply::Failed(reason) => Some(format!("停止できませんでした（{}）", say(reason))),
                     _ => None,
                 };
                 if refused.is_some() {
-                    panel.stopping.remove(&(kind, id));
+                    panel.stopping.remove(&(kind, id.clone()));
                 }
-                panel.notice = refused;
+                panel.notice = refused.map(|said| (said, Some((kind, id))));
                 self.read_tasks();
             }
         }
@@ -219,7 +223,7 @@ impl App {
     pub(super) fn tasks_view(&self) -> Option<Element<'_, Msg>> {
         let panel = self.tasks.0.as_ref()?;
         let mut body = Column::new().spacing(6).width(Fill);
-        if let Some(notice) = &panel.notice {
+        if let Some((notice, _)) = &panel.notice {
             body = body.push(text(notice.as_str()).size(13).style(text::danger));
         }
         let small = |label: String| text(label).size(13).style(text::secondary);
@@ -293,6 +297,17 @@ impl App {
     }
 }
 
+impl Panel {
+    /// Those of `kind` the list says run on: nothing more is said of stopping another.
+    fn still_running(&mut self, kind: Kind, on: &HashSet<String>) {
+        let ended = |(of, id): &(Kind, String)| *of == kind && !on.contains(id);
+        self.stopping.retain(|key| !ended(key));
+        if matches!(&self.notice, Some((_, Some(key))) if ended(key)) {
+            self.notice = None;
+        }
+    }
+}
+
 /// A list that was read once stays through a read that gets no answer.
 fn listed<T>(reply: Reply, read: fn(&Value) -> Option<Vec<T>>, before: Listed<T>) -> Listed<T> {
     match reply {
@@ -321,6 +336,19 @@ mod tests {
         assert_eq!(end_of("short"), "short");
         let long = format!("{}\nlast", "あ".repeat(TAIL));
         assert_eq!(end_of(&long), "last");
+    }
+
+    #[test]
+    fn a_stop_that_was_not_confirmed_is_settled_by_the_list() {
+        let key = (Kind::Agent, "a".to_string());
+        let notice = Some(("?".to_string(), Some(key.clone())));
+        let lists = (Listed::Waiting, Listed::Waiting);
+        let mut panel = Panel { session: "s".into(), processes: lists.0, agents: lists.1, open: None, tail: None, stopping: HashSet::from([key]), notice };
+        panel.still_running(Kind::Process, &HashSet::new());
+        panel.still_running(Kind::Agent, &HashSet::from(["a".to_string()]));
+        assert!(panel.notice.is_some() && panel.stopping.len() == 1);
+        panel.still_running(Kind::Agent, &HashSet::new());
+        assert!(panel.notice.is_none() && panel.stopping.is_empty());
     }
 
     #[test]

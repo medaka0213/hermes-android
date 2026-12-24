@@ -131,17 +131,22 @@ impl App {
             return false;
         };
         let (row, said) = (entry.key, entry.text.clone());
-        self.show_rewind(row, said);
+        let generation = self.chat.live.as_ref().map_or(0, |l| l.execution_generation.max(0) as u64);
+        self.show_rewind(row, said, generation);
         true
     }
 
-    /// Takes back the message the reader agreed to, and what came after it.
-    pub(super) fn rewind(&mut self, row: i64) {
+    /// Takes back the message the reader agreed to in `generation`, and what came after it.
+    pub(super) fn rewind(&mut self, row: i64, generation: u64) {
         let Some(live) = self.chat.live.as_ref().filter(|l| !l.running && !l.waiting()) else {
             self.chat.notice = Some("いまは取り消せません。返信が終わってから試してください".into());
             return;
         };
-        let (session, generation) = (live.session_id.clone(), live.execution_generation.max(0) as u64);
+        if live.execution_generation.max(0) as u64 != generation {
+            self.chat.notice = Some(WENT_ON.into());
+            return;
+        }
+        let session = live.session_id.clone();
         let under_way = self.calls.values().any(|c| matches!(c, Call::Mutate { change: Mutation::Rewind { .. }, .. }));
         if !under_way && self.mutate(session, Mutation::Rewind { row, generation }, 0, Some(generation), false) {
             self.chat.notice = Some("取り消しています…".into());
@@ -184,6 +189,9 @@ impl App {
         }
     }
 }
+
+/// Something ran since the reader agreed to take a message back.
+pub(super) const WENT_ON: &str = "会話が進んでいました。内容を確かめて、もう一度試してください";
 
 /// What was said has actions; notices, errors and a row of tool work alone have none.
 pub(super) fn has_actions(entry: &Entry) -> bool {

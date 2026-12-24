@@ -9,12 +9,59 @@ use super::*;
 
 const LOST: &str = "ついでの質問の回答は受け取れませんでした";
 
+/// Answers kept until the Gateway says which is the one asked for.
+const EARLY: usize = 8;
+
 pub(super) struct Aside {
+    /// This app's own name for it.
+    id: String,
     question: String,
-    /// The Gateway's name for it, once it said.
-    task: Option<String>,
+    task: Named,
+    /// Answers that came before the reply that names it.
+    early: Vec<serde_json::Value>,
     /// What was answered, as it came and as it is drawn.
     answer: Option<(String, markdown::Content)>,
+}
+
+/// The Gateway's name for a side question.
+enum Named {
+    /// Not said yet.
+    Waiting,
+    /// The reply was lost: its answer is told by the question alone.
+    Lost,
+    As(String),
+}
+
+impl Aside {
+    #[cfg(test)]
+    pub(super) fn said(&self) -> Option<&str> {
+        self.answer.as_ref().map(|(said, _)| said.as_str())
+    }
+
+    /// Takes the answer, if this is the one to this question.
+    fn take(&mut self, payload: &serde_json::Value) {
+        let mine = match &self.task {
+            Named::Waiting => {
+                if self.early.len() < EARLY {
+                    self.early.push(payload.clone());
+                }
+                false
+            }
+            Named::As(known) => known == field(payload, "task_id"),
+            Named::Lost => field(payload, "question").trim() == self.question,
+        };
+        if !mine || self.answer.is_some() {
+            return;
+        }
+        let said = field(payload, "text").trim();
+        let said = match said.strip_prefix("error:") {
+            Some(why) => format!("回答できませんでした（{}）", say(why)),
+            None if said.is_empty() => "回答は空でした".to_string(),
+            None => said.to_string(),
+        };
+        let drawn = markdown::Content::parse(&said);
+        self.answer = Some((said, drawn));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -64,27 +111,34 @@ impl App {
             return false;
         }
         let params = json!({"session_id": session, "text": question});
-        if !self.call("prompt.btw", params, Decode::Value, Call::Aside { session: session.clone() }) {
+        let id = self.chat.new_id();
+        if !self.call("prompt.btw", params, Decode::Value, Call::Aside { session: session.clone(), id: id.clone() }) {
             return false;
         }
         self.chat.notice = None;
-        self.chat.asides.insert(session, Aside { question, task: None, answer: None });
+        self.chat.asides.insert(session, Aside { id, question, task: Named::Waiting, early: Vec::new(), answer: None });
         true
     }
 
-    pub(super) fn on_aside_asked(&mut self, session: &str, reply: Reply) {
-        let Some(aside) = self.chat.asides.get_mut(session) else { return };
+    pub(super) fn on_aside_asked(&mut self, session: &str, id: &str, reply: Reply) {
+        let Some(aside) = self.chat.asides.get_mut(session).filter(|a| a.id == id) else { return };
         match reply {
-            Reply::Value(result) => aside.task = Some(field(&result, "task_id").to_string()).filter(|t| !t.is_empty()),
+            Reply::Value(result) => {
+                aside.task = match field(&result, "task_id") {
+                    "" => Named::Lost,
+                    task => Named::As(task.to_string()),
+                };
+                self.take_early(session);
+            }
             // It may have been taken all the same: the answer is still waited for.
-            Reply::Failed(reason) if reason == hermes_core::gateway::UNANSWERED => {}
+            Reply::Failed(reason) if reason == hermes_core::gateway::UNANSWERED => {
+                aside.task = Named::Lost;
+                self.take_early(session);
+            }
             Reply::Failed(reason) => {
                 let question = std::mem::take(&mut aside.question);
                 self.chat.asides.remove(session);
-                // Left meanwhile, and followed on for the answer alone.
-                if self.chat.parked(session).is_some_and(|live| !live.running) {
-                    self.unpark(session);
-                }
+                self.unpark_idle(session);
                 self.note(session, format!("質問できませんでした（{}）", say(&reason)));
                 // Back where it was typed, unless something else is there by now.
                 if self.selected.as_deref() == Some(session) && !self.chat.answering() && self.chat.composer.text().trim().is_empty() {
@@ -95,26 +149,37 @@ impl App {
         }
     }
 
+    /// The question has its name: its answer may be here already.
+    fn take_early(&mut self, session: &str) {
+        let Some(aside) = self.chat.asides.get_mut(session) else { return };
+        for payload in std::mem::take(&mut aside.early) {
+            aside.take(&payload);
+        }
+        if aside.answer.is_some() {
+            self.unpark_idle(session);
+        }
+    }
+
+    /// A conversation left meanwhile, and followed on for the answer alone, is left now.
+    fn unpark_idle(&mut self, session: &str) {
+        if self.chat.parked(session).is_some_and(|live| !live.running) {
+            self.unpark(session);
+        }
+    }
+
+    /// Nothing more is heard of this conversation: neither is the answer still to come.
+    pub(super) fn aside_lost(&mut self, session: &str) {
+        if self.aside_pending(session) {
+            self.chat.asides.remove(session);
+            self.note(session, LOST.into());
+        }
+    }
+
     /// `btw.complete`: the answer to a side question.
     pub(super) fn aside_answered(&mut self, event: &GatewayEvent) {
-        let Some(aside) = self.chat.asides.get_mut(&event.session_id).filter(|a| a.answer.is_none()) else { return };
-        let task = field(&event.payload, "task_id");
-        // The answer can come before the reply that names it: then its question tells it.
-        let mine = match &aside.task {
-            Some(known) => known == task,
-            None => field(&event.payload, "question").trim() == aside.question,
-        };
-        if !mine {
-            return;
+        if let Some(aside) = self.chat.asides.get_mut(&event.session_id).filter(|a| a.answer.is_none()) {
+            aside.take(&event.payload);
         }
-        let said = field(&event.payload, "text").trim();
-        let said = match said.strip_prefix("error:") {
-            Some(why) => format!("回答できませんでした（{}）", say(why)),
-            None if said.is_empty() => "回答は空でした".to_string(),
-            None => said.to_string(),
-        };
-        let drawn = markdown::Content::parse(&said);
-        aside.answer = Some((said, drawn));
     }
 
     /// Whether the answer to a side question of this conversation is still to come.
@@ -126,8 +191,7 @@ impl App {
     pub(super) fn asides_disconnected(&mut self) {
         let lost: Vec<String> = self.chat.asides.iter().filter(|(_, a)| a.answer.is_none()).map(|(s, _)| s.clone()).collect();
         for session in lost {
-            self.chat.asides.remove(&session);
-            self.note(&session, LOST.into());
+            self.aside_lost(&session);
         }
     }
 

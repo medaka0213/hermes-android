@@ -612,6 +612,8 @@ impl App {
         // Its turn over (or events missed), nothing is left to follow: it is attached anew on return.
         if outcome.0 {
             self.chat.stopped.remove(&outcome.2);
+            // Still without its answer: events were missed, and it may have been among them.
+            self.aside_lost(&outcome.2);
             if let Some(live) = self.chat.parked.remove(&outcome.2) {
                 self.detach(&live);
                 self.read_list();
@@ -2864,6 +2866,10 @@ mod tests {
         let (id, params) = t.call("session.mutate");
         assert_eq!(params["payload"]["target_message_id"], 3, "the last one said");
         t.answer(id, Reply::Stale { revision: 7, generation: 2 });
+        // What ran while the reader was asked is not part of what is agreed to.
+        let _ = t.app.update(Msg::Message(MessageOp::Rewind, 3));
+        t.app.chat.live.as_mut().unwrap().execution_generation = 3;
+        let _ = t.app.update(Msg::Command(command::CommandMsg::Rewind));
         assert!(t.drain().iter().all(|c| c.1 != "session.mutate"), "more would go than was agreed to");
         assert_eq!(t.rows().len(), 4);
         assert!(t.app.chat.notice.as_deref().unwrap().contains("会話が進んでいました"));
@@ -2917,6 +2923,37 @@ mod tests {
         t.app.chat_disconnected();
         assert!(!t.app.aside_pending("s"));
         assert!(t.app.chat.notice.as_deref().unwrap().contains("受け取れませんでした"));
+    }
+
+    #[test]
+    fn a_side_question_closed_does_not_answer_for_the_next() {
+        let mut t = talking();
+        let ask = |t: &mut Bench| {
+            t.type_text("/btw 今どこ？");
+            let _ = t.app.update(Msg::Submit);
+            t.call("prompt.btw").0
+        };
+        let first = ask(&mut t);
+        let _ = t.app.update(Msg::Aside(aside::AsideMsg::Close));
+        let second = ask(&mut t);
+        t.answer(first, Reply::Failed("no_agent".into()));
+        assert!(t.app.aside_pending("s"), "the first one's refusal");
+        // The same words: only the name tells them apart, also for an answer ahead of the reply.
+        t.event(1, "btw.complete", json!({"task_id": "b1", "question": "今どこ？", "text": "古い"}));
+        t.event(2, "btw.complete", json!({"task_id": "b2", "question": "今どこ？", "text": "新しい"}));
+        assert!(t.app.aside_pending("s"));
+        t.answer(second, Reply::Value(json!({"task_id": "b2"})));
+        assert_eq!(t.app.chat.asides["s"].said(), Some("新しい"));
+    }
+
+    #[test]
+    fn a_side_question_is_not_waited_for_once_events_were_missed() {
+        let mut t = talking();
+        t.type_text("/btw 今どこ？");
+        let _ = t.app.update(Msg::Submit);
+        let _ = t.app.select("t".into());
+        t.event(1, "session.replay_gap", json!({}));
+        assert!(t.app.chat.parked("s").is_none() && !t.app.aside_pending("s"));
     }
 
     #[test]

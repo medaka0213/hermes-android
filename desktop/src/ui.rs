@@ -367,7 +367,8 @@ enum Call {
     /// `file.attach`, with the same fields.
     AttachFile { id: u64, session: String, name: String, profile: Option<String>, account: Option<String> },
     /// `prompt.btw`.
-    Aside { session: String },
+    /// `id` is `Aside::id`: another may have been asked since.
+    Aside { session: String, id: String },
     /// The background processes and subagents.
     Tasks(tasks::Asked),
     /// `image.detach`.
@@ -1985,7 +1986,7 @@ impl App {
                 let done = images::ImageAttach { id, session, name, thumb: None, profile, account };
                 return self.on_image_attached(done, reply);
             }
-            (Call::Aside { session }, reply) => self.on_aside_asked(&session, reply),
+            (Call::Aside { session, id }, reply) => self.on_aside_asked(&session, &id, reply),
             (Call::Tasks(asked), reply) => self.on_tasks_reply(asked, reply),
             (Call::DetachImage { session, path }, reply) => self.on_image_detached(&session, &path, reply),
             (Call::Mutate { session, change, again, profile }, reply) => return self.on_mutated(session, change, again, profile, reply),

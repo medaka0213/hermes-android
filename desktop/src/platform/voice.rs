@@ -455,12 +455,14 @@ mod programs {
         left: std::vec::IntoIter<(&'static str, Vec<String>)>,
         running: Option<Running>,
         samples: Arc<Mutex<Vec<u8>>>,
+        /// Puts what the program writes in `samples`, until it ends.
+        reader: Option<std::thread::JoinHandle<()>>,
     }
 
     impl Recorder {
         pub fn start() -> Result<Self, String> {
             let left = Vec::from(recorders()).into_iter();
-            let mut recorder = Self { left, running: None, samples: Arc::default() };
+            let mut recorder = Self { left, running: None, samples: Arc::default(), reader: None };
             recorder.next()?;
             Ok(recorder)
         }
@@ -473,7 +475,7 @@ mod programs {
                 // Its own: what a program that failed wrote is not mixed in.
                 let samples: Arc<Mutex<Vec<u8>>> = Arc::default();
                 self.samples = Arc::clone(&samples);
-                std::thread::spawn(move || {
+                let reader = std::thread::spawn(move || {
                     let mut chunk = [0; 4096];
                     while let Ok(count @ 1..) = output.read(&mut chunk) {
                         if let Ok(mut samples) = samples.lock() {
@@ -481,7 +483,7 @@ mod programs {
                         }
                     }
                 });
-                self.running = Some(running);
+                (self.running, self.reader) = (Some(running), Some(reader));
                 return Ok(());
             }
             Err("録音できませんでした。マイクの接続と、parecord か arecord が入っているかを確認してください".into())
@@ -502,6 +504,12 @@ mod programs {
 
         pub fn finish(mut self) -> Vec<u8> {
             self.running = None;
+            // The last of it may still be on its way. Not waited for long: a program this one
+            // started could hold the pipe open.
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while self.reader.as_ref().is_some_and(|r| !r.is_finished()) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             let mut samples = self.samples.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
             // Whole samples only.
             samples.truncate(samples.len() / 2 * 2);

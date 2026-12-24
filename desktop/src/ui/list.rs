@@ -1070,7 +1070,7 @@ impl App {
                 if self.selected.as_deref() == Some(session.as_str()) {
                     self.read_latest(&session, Fetch::Refresh);
                 }
-                "会話が進んでいました。内容を確かめて、もう一度試してください".to_string()
+                message::WENT_ON.to_string()
             }
             Reply::Stale { revision, generation } if !again => {
                 let generation = matches!(change, Mutation::Delete | Mutation::Branch(_) | Mutation::Rewind { .. } | Mutation::Compress | Mutation::Model { .. }).then_some(generation);
