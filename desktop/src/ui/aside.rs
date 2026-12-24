@@ -16,6 +16,8 @@ pub(super) struct Aside {
     /// This app's own name for it.
     id: String,
     question: String,
+    /// What the composer held, for when it is refused.
+    typed: String,
     task: Named,
     /// Answers that came before the reply that names it.
     early: Vec<serde_json::Value>,
@@ -90,7 +92,7 @@ impl App {
         match msg {
             AsideMsg::Ask => {
                 let question = self.chat.composer.text().trim().to_string();
-                if self.ask_aside(question) {
+                if self.ask_aside(question.clone(), question) {
                     self.chat.composer = text_editor::Content::new();
                 }
             }
@@ -100,8 +102,8 @@ impl App {
         }
     }
 
-    /// Asks `question` beside the open conversation. False when it was not sent: it stays typed.
-    pub(super) fn ask_aside(&mut self, question: String) -> bool {
+    /// Asks `question`, typed as `typed`, beside the open conversation. False when it was not sent: it stays typed.
+    pub(super) fn ask_aside(&mut self, question: String, typed: String) -> bool {
         if question.is_empty() || self.chat.answering() {
             return false;
         }
@@ -116,7 +118,7 @@ impl App {
             return false;
         }
         self.chat.notice = None;
-        self.chat.asides.insert(session, Aside { id, question, task: Named::Waiting, early: Vec::new(), answer: None });
+        self.chat.asides.insert(session, Aside { id, question, typed, task: Named::Waiting, early: Vec::new(), answer: None });
         true
     }
 
@@ -136,13 +138,13 @@ impl App {
                 self.take_early(session);
             }
             Reply::Failed(reason) => {
-                let question = std::mem::take(&mut aside.question);
+                let typed = std::mem::take(&mut aside.typed);
                 self.chat.asides.remove(session);
                 self.unpark_idle(session);
                 self.note(session, format!("質問できませんでした（{}）", say(&reason)));
                 // Back where it was typed, unless something else is there by now.
                 if self.selected.as_deref() == Some(session) && !self.chat.answering() && self.chat.composer.text().trim().is_empty() {
-                    self.chat.composer = text_editor::Content::with_text(&question);
+                    self.chat.composer = text_editor::Content::with_text(&typed);
                 }
             }
             _ => {}

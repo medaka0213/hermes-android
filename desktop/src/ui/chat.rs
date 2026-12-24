@@ -674,6 +674,8 @@ impl App {
             }
             Change::Resync => {
                 let session = live.session_id.clone();
+                // An answer may be among what was missed, and nothing brings it back.
+                self.aside_lost(&session);
                 self.attach(&session);
                 self.read_latest(&session, Fetch::Refresh);
             }
@@ -2954,6 +2956,13 @@ mod tests {
         let _ = t.app.select("t".into());
         t.event(1, "session.replay_gap", json!({}));
         assert!(t.app.chat.parked("s").is_none() && !t.app.aside_pending("s"));
+        // Nor in the conversation shown.
+        let mut t = talking();
+        t.type_text("/btw 今どこ？");
+        let _ = t.app.update(Msg::Submit);
+        t.event(1, "session.replay_gap", json!({}));
+        assert!(!t.app.aside_pending("s"));
+        assert!(t.app.chat.notice.as_deref().unwrap().contains("受け取れませんでした"));
     }
 
     #[test]
@@ -2966,6 +2975,12 @@ mod tests {
         t.answer(id, Reply::Failed("no_agent".into()));
         assert_eq!(t.typed().trim_end(), "今どこ？");
         assert!(!t.app.aside_pending("s"));
+        // As it was typed: sent again, it is not said in the conversation.
+        t.type_text("/btw 今どこ？");
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.btw");
+        t.answer(id, Reply::Failed("no_agent".into()));
+        assert_eq!(t.typed().trim_end(), "/btw 今どこ？");
     }
 
     #[test]
