@@ -301,7 +301,7 @@ impl App {
                 self.chat.notice = Some("/btw に続けて質問を入力してください".into());
                 false
             }
-            Some("btw") => self.ask_aside(arguments.to_string(), typed.clone()),
+            Some("btw") => self.ask_aside(arguments.to_string()),
             _ => self.run_slash(session, typed.clone(), false),
         };
         if sent {

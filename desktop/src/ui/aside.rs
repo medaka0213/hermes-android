@@ -16,8 +16,6 @@ pub(super) struct Aside {
     /// This app's own name for it.
     id: String,
     question: String,
-    /// What the composer held, for when it is refused.
-    typed: String,
     task: Named,
     /// Answers that came before the reply that names it.
     early: Vec<serde_json::Value>,
@@ -92,7 +90,7 @@ impl App {
         match msg {
             AsideMsg::Ask => {
                 let question = self.chat.composer.text().trim().to_string();
-                if self.ask_aside(question.clone(), question) {
+                if self.ask_aside(question) {
                     self.chat.composer = text_editor::Content::new();
                 }
             }
@@ -102,8 +100,8 @@ impl App {
         }
     }
 
-    /// Asks `question`, typed as `typed`, beside the open conversation. False when it was not sent: it stays typed.
-    pub(super) fn ask_aside(&mut self, question: String, typed: String) -> bool {
+    /// Asks `question`, which the composer holds, beside the open conversation. False when it was not sent: it stays typed.
+    pub(super) fn ask_aside(&mut self, question: String) -> bool {
         if question.is_empty() || self.chat.answering() {
             return false;
         }
@@ -113,19 +111,23 @@ impl App {
             return false;
         }
         let params = json!({"session_id": session, "text": question});
-        let id = self.chat.new_id();
-        if !self.call("prompt.btw", params, Decode::Value, Call::Aside { session: session.clone(), id: id.clone() }) {
+        let (id, typed) = (self.chat.new_id(), self.chat.composer.text());
+        if !self.call("prompt.btw", params, Decode::Value, Call::Aside { session: session.clone(), id: id.clone(), typed }) {
             return false;
         }
         self.chat.notice = None;
-        self.chat.asides.insert(session, Aside { id, question, typed, task: Named::Waiting, early: Vec::new(), answer: None });
+        self.chat.asides.insert(session, Aside { id, question, task: Named::Waiting, early: Vec::new(), answer: None });
         true
     }
 
-    pub(super) fn on_aside_asked(&mut self, session: &str, id: &str, reply: Reply) {
-        let Some(aside) = self.chat.asides.get_mut(session).filter(|a| a.id == id) else { return };
-        match reply {
-            Reply::Value(result) => {
+    pub(super) fn on_aside_asked(&mut self, session: &str, id: &str, typed: &str, reply: Reply) {
+        let aside = self.chat.asides.get_mut(session);
+        // Another was asked since.
+        if aside.as_ref().is_some_and(|a| a.id != id) {
+            return;
+        }
+        match (reply, aside) {
+            (Reply::Value(result), Some(aside)) => {
                 aside.task = match field(&result, "task_id") {
                     "" => Named::Lost,
                     task => Named::As(task.to_string()),
@@ -133,18 +135,20 @@ impl App {
                 self.take_early(session);
             }
             // It may have been taken all the same: the answer is still waited for.
-            Reply::Failed(reason) if reason == hermes_core::gateway::UNANSWERED => {
-                aside.task = Named::Lost;
-                self.take_early(session);
+            (Reply::Failed(reason), aside) if reason == hermes_core::gateway::UNANSWERED => {
+                if let Some(aside) = aside {
+                    aside.task = Named::Lost;
+                    self.take_early(session);
+                }
             }
-            Reply::Failed(reason) => {
-                let typed = std::mem::take(&mut aside.typed);
+            // Also once it is not waited for any more: what was typed is not lost.
+            (Reply::Failed(reason), _) => {
                 self.chat.asides.remove(session);
                 self.unpark_idle(session);
                 self.note(session, format!("質問できませんでした（{}）", say(&reason)));
                 // Back where it was typed, unless something else is there by now.
                 if self.selected.as_deref() == Some(session) && !self.chat.answering() && self.chat.composer.text().trim().is_empty() {
-                    self.chat.composer = text_editor::Content::with_text(&typed);
+                    self.chat.composer = text_editor::Content::with_text(typed);
                 }
             }
             _ => {}

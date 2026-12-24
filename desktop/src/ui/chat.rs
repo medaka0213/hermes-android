@@ -2981,6 +2981,14 @@ mod tests {
         let (id, _) = t.call("prompt.btw");
         t.answer(id, Reply::Failed("no_agent".into()));
         assert_eq!(t.typed().trim_end(), "/btw 今どこ？");
+        // To the letter, and also when events were missed before the refusal.
+        t.type_text("/btw 今どこ？  ");
+        let typed = t.typed();
+        let _ = t.app.update(Msg::Submit);
+        let (id, _) = t.call("prompt.btw");
+        t.event(1, "session.replay_gap", json!({}));
+        t.answer(id, Reply::Failed("no_agent".into()));
+        assert_eq!(t.typed(), typed);
     }
 
     #[test]
