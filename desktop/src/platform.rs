@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use hermes_core::images::MAX_UPLOAD_INPUT;
+use hermes_core::images::{MAX_FILE, MAX_UPLOAD_INPUT};
 use hermes_core::session::Vault;
 use iced::futures::channel::mpsc;
 use iced::futures::stream::BoxStream;
@@ -17,8 +17,10 @@ use iced::futures::stream::BoxStream;
 use crate::ui::Picked;
 
 mod shell;
+mod voice;
 
 pub use shell::{announce, announced, drop_images, on_screen, paste_images};
+pub use voice::voice;
 
 #[derive(Debug)]
 struct FileVault {
@@ -239,45 +241,54 @@ pub fn picked_images() -> BoxStream<'static, Picked> {
     }
 }
 
-/// Pictures read from one dialog. More than this are left unread.
+/// Pictures and files read from one dialog. More than this are left unread.
 const MAX_PICK: usize = 4;
 
 /// Opens the system's file dialog and sends each chosen picture. A dialog that cannot be opened,
 /// or a file that cannot be read, is reported as [`Picked::Failed`]. Cancelling sends [`Picked::Expect`]
 /// with a count of zero. Files are read one at a time, and only [`MAX_PICK`] of them.
 pub fn pick_images(id: u64) {
+    pick(id, true);
+}
+
+/// The same for files of any kind.
+pub fn pick_files(id: u64) {
+    pick(id, false);
+}
+
+fn pick(id: u64, pictures: bool) {
     std::thread::spawn(move || {
-        let paths = match dialog_paths() {
+        let paths = match dialog_paths(pictures) {
             Ok(paths) => paths,
             Err(()) => {
                 let _ = picked_channel().0.unbounded_send(Picked::Failed { id });
                 return;
             }
         };
-        send_pictures(id, paths.into_iter().take(MAX_PICK).collect());
+        send_files(id, paths.into_iter().take(MAX_PICK).collect(), if pictures { MAX_UPLOAD_INPUT } else { MAX_FILE });
     });
 }
 
-/// Sends the pictures in these files, one read at a time, for the pick `id`.
-fn send_pictures(id: u64, paths: Vec<PathBuf>) {
+/// Sends these files, none larger than `cap`, one read at a time, for the pick `id`.
+fn send_files(id: u64, paths: Vec<PathBuf>, cap: usize) {
     let _ = picked_channel().0.unbounded_send(Picked::Expect { id, count: paths.len() as u32 });
     for path in paths {
-        let Some(bytes) = read_capped(&path) else {
+        let Some(bytes) = read_capped(&path, cap) else {
             let _ = picked_channel().0.unbounded_send(Picked::Failed { id });
             continue;
         };
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg").to_string();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
         let _ = picked_channel().0.unbounded_send(Picked::File { id, name, bytes });
     }
 }
 
-fn read_capped(path: &Path) -> Option<Vec<u8>> {
+fn read_capped(path: &Path, cap: usize) -> Option<Vec<u8>> {
     let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_UPLOAD_INPUT as u64 {
+    if !meta.is_file() || meta.len() == 0 || meta.len() > cap as u64 {
         return None;
     }
     let bytes = fs::read(path).ok()?;
-    (bytes.len() <= MAX_UPLOAD_INPUT && !bytes.is_empty()).then_some(bytes)
+    (bytes.len() <= cap && !bytes.is_empty()).then_some(bytes)
 }
 
 /// What a file dialog did. A missing program is [`Dialog::Failed`], so the next one can be tried.
@@ -289,8 +300,8 @@ enum Dialog {
 }
 
 /// Paths from the file dialog. `Err` when every dialog failed to run. An empty list is a cancel.
-fn dialog_paths() -> Result<Vec<PathBuf>, ()> {
-    let output = match dialog_output() {
+fn dialog_paths(pictures: bool) -> Result<Vec<PathBuf>, ()> {
+    let output = match dialog_output(pictures) {
         Dialog::Cancel => return Ok(Vec::new()),
         Dialog::Chosen(output) => output,
         Dialog::Failed => return Err(()),
@@ -307,24 +318,26 @@ fn dialog_paths() -> Result<Vec<PathBuf>, ()> {
     Ok(paths)
 }
 
-fn dialog_output() -> Dialog {
-    let title = "画像を添付";
+fn dialog_output(pictures: bool) -> Dialog {
+    let title = if pictures { "画像を添付" } else { "ファイルを添付" };
     if cfg!(windows) {
         let script = r#"
 Add-Type -AssemblyName System.Windows.Forms
 $d = New-Object System.Windows.Forms.OpenFileDialog
-$d.Filter = '画像|*.png;*.jpg;*.jpeg;*.gif;*.webp'
+$d.Filter = 'FILTER'
 $d.Multiselect = $true
-$d.Title = '画像を添付'
+$d.Title = 'TITLE'
 if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
   $d.FileNames -join [char]0x1e
 }
 "#;
+        let filter = if pictures { "画像|*.png;*.jpg;*.jpeg;*.gif;*.webp" } else { "すべてのファイル|*.*" };
+        let script = script.replace("FILTER", filter).replace("TITLE", title);
         // Cancelling the dialog leaves a successful process with no paths. Any other exit is a failure.
-        return command_output("powershell.exe", &["-NoProfile", "-STA", "-Command", script], false);
+        return command_output("powershell.exe", &["-NoProfile", "-STA", "-Command", &script], false);
     }
-    let filter = "画像 | *.png *.jpg *.jpeg *.gif *.webp";
+    let filter = if pictures { "画像 | *.png *.jpg *.jpeg *.gif *.webp" } else { "すべてのファイル | *" };
     // Zenity and KDialog use exit code 1 for cancel. A missing program, or any other exit, falls
     // through to the next dialog and then to a reported failure.
     match command_output("zenity", &["--file-selection", "--multiple", "--separator", "\u{1e}", "--title", title, "--file-filter", filter], true) {

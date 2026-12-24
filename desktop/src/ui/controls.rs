@@ -442,24 +442,38 @@ impl App {
         let model = self.command(model, model_msg, false);
         let effort = self.command(effort, effort_msg, false);
         let folder = self.command(folder, folder_msg, false);
-        let attach = self.image_attach_button();
+        let tasks = self.command("処理", self.gateway.is_some().then_some(Msg::Tasks(super::tasks::TaskMsg::Open)), false);
+        let voice = self.record_button();
         if self.narrow() {
-            column![model, effort, folder, attach].spacing(4).width(Fill).into()
+            // What is chosen by name takes a line; the short ones share one.
+            let short = row![self.image_attach_button()].push(self.file_attach_button()).push(voice).push(tasks);
+            column![model, effort, folder, short.spacing(6).wrap()].spacing(4).width(Fill).into()
         } else {
-            row![model, effort, folder, attach].spacing(8).into()
+            let all = row![model, effort, folder, self.image_attach_button()].push(self.file_attach_button()).push(voice).push(tasks);
+            all.spacing(8).wrap().into()
         }
     }
 
-    /// The image button, with the same idle and busy rules as the composer's send path.
-    fn image_attach_button(&self) -> Element<'_, Msg> {
+    /// Whether something can be attached now: the same idle and busy rules as the composer's send
+    /// path.
+    fn attach_free(&self) -> bool {
         let live = self.chat.live.as_ref();
         let waiting = live.is_some_and(|l| l.waiting());
         let steering = self.selected.as_ref().is_some_and(|s| self.chat.steering.contains(s));
-        let busy_image = self.chat.image_busy();
         let idle = self.gateway.is_some() && live.is_some()
-            && self.chat.sending.is_none() && !steering && !waiting && !busy_image;
-        let can_attach = idle && !self.chat.answering() && self.opts.pick_images.is_some();
-        let label = if busy_image { "画像を添付中…" } else { "画像" };
+            && self.chat.sending.is_none() && !steering && !waiting && !self.chat.image_busy();
+        idle && !self.chat.answering()
+    }
+
+    fn file_attach_button(&self) -> Option<Element<'_, Msg>> {
+        self.opts.pick_files?;
+        let pick = self.attach_free().then_some(Msg::ImageOp(super::images::ImageMsg::PickFiles));
+        Some(self.command("ファイル", pick, false))
+    }
+
+    fn image_attach_button(&self) -> Element<'_, Msg> {
+        let can_attach = self.attach_free() && self.opts.pick_images.is_some();
+        let label = if self.chat.image_busy() { "添付中…" } else { "画像" };
         self.command(label, can_attach.then_some(Msg::ImageOp(super::images::ImageMsg::Pick)), false)
     }
 

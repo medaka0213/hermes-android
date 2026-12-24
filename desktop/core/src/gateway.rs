@@ -24,6 +24,8 @@ pub const UNANSWERED: &str = "Gateway が時間内に応答しませんでした
 
 /// A call the Gateway has not answered by then fails, though the socket stays open.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+/// A call that carries a file: megabytes over a phone's connection.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often the socket is pinged. Two pings in a row unanswered, and it is given up.
 const PING: Duration = Duration::from_secs(25);
 
@@ -170,7 +172,8 @@ where
         tokio::select! {
             command = rx.recv() => {
                 let Some(Command { id, method, params, decode }) = command else { return };
-                pending.insert(id, Pending { decode, deadline: tokio::time::Instant::now() + CALL_TIMEOUT });
+                let time = if matches!(method, "file.attach" | "image.attach_bytes") { UPLOAD_TIMEOUT } else { CALL_TIMEOUT };
+                pending.insert(id, Pending { decode, deadline: tokio::time::Instant::now() + time });
                 let packet = json!({"jsonrpc": "2.0", "id": id.to_string(), "method": method, "params": params});
                 if sink.send(Ws::text(packet.to_string())).await.is_err() {
                     break "Gateway に送信できませんでした";

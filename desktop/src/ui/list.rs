@@ -107,6 +107,9 @@ pub(super) enum Mutation {
     Delete,
     /// A conversation of this one up to the row given.
     Branch(i64),
+    /// This row, which the reader said, and everything after it taken back. Only as long as the
+    /// conversation is at the generation the reader saw.
+    Rewind { row: i64, generation: u64 },
     /// The conversation's history summarised to free its context.
     Compress,
     /// `token`: the Gateway asked first, and this is the yes to it.
@@ -122,6 +125,7 @@ impl Mutation {
             Self::Archive => ("archive", json!({"archived": true})),
             Self::Delete => ("delete", json!({})),
             Self::Branch(row) => ("branch", json!({"through_message_id": row})),
+            Self::Rewind { row, .. } => ("rewind", json!({"target_message_id": row})),
             Self::Compress => ("compress", json!({})),
             Self::Model { model, provider, token } => {
                 let mut payload = json!({"model": model});
@@ -141,6 +145,7 @@ impl Mutation {
         if reason == "session_busy" {
             return match self {
                 Self::Branch(_) => "実行中の会話は分岐できません。返信が終わってから、もう一度試してください。".into(),
+                Self::Rewind { .. } => "実行中の会話は取り消せません。返信が終わってから、もう一度試してください。".into(),
                 Self::Compress => "実行中の会話は圧縮できません。返信が終わってから、もう一度試してください。".into(),
                 Self::Model { .. } => "実行中の会話のモデルは変更できません。返信が終わってから、もう一度試してください。".into(),
                 _ => "実行中の会話は削除できません。停止してから、もう一度試してください。".into(),
@@ -152,6 +157,7 @@ impl Mutation {
             Self::Archive => "アーカイブできませんでした",
             Self::Delete => "削除できませんでした",
             Self::Branch(_) => "分岐できませんでした",
+            Self::Rewind { .. } => "取り消せませんでした",
             Self::Compress => "圧縮できませんでした",
             Self::Model { .. } => "モデルを変更できませんでした",
             Self::Project(_) => "プロジェクトを移動できませんでした",
@@ -1056,8 +1062,18 @@ impl App {
         let reason = match reply {
             // Sent for the profile left: not sent again to the one shown.
             Reply::Stale { .. } if !again && profile != self.profiles.chosen => "プロフィールを切り替えたため、変更は送り直しませんでした".to_string(),
+            // Something ran there since the reader asked: more would go than was agreed to.
+            Reply::Stale { generation: now, .. } if matches!(change, Mutation::Rewind { generation, .. } if generation != now) => {
+                if let Some(live) = self.chat.live.as_mut().filter(|l| l.session_id == session) {
+                    live.execution_generation = i64::try_from(now).unwrap_or(live.execution_generation);
+                }
+                if self.selected.as_deref() == Some(session.as_str()) {
+                    self.read_latest(&session, Fetch::Refresh);
+                }
+                "会話が進んでいました。内容を確かめて、もう一度試してください".to_string()
+            }
             Reply::Stale { revision, generation } if !again => {
-                let generation = matches!(change, Mutation::Delete | Mutation::Branch(_) | Mutation::Compress | Mutation::Model { .. }).then_some(generation);
+                let generation = matches!(change, Mutation::Delete | Mutation::Branch(_) | Mutation::Rewind { .. } | Mutation::Compress | Mutation::Model { .. }).then_some(generation);
                 if self.mutate(session.clone(), change.clone(), revision, generation, true) {
                     return Task::none();
                 }
@@ -1071,7 +1087,7 @@ impl App {
         let text = change.failed(&reason);
         if matches!(change, Mutation::Model { .. }) {
             self.model_refused(&session, text);
-        } else if matches!(change, Mutation::Branch(_) | Mutation::Compress) {
+        } else if matches!(change, Mutation::Branch(_) | Mutation::Rewind { .. } | Mutation::Compress) {
             self.note(&session, text);
         } else {
             // The panel shows the reason only while it is up: it was closed, or its conversation left
@@ -1107,6 +1123,10 @@ impl App {
                     self.read_latest(session, Fetch::Refresh);
                 }
                 return Task::none();
+            }
+            Mutation::Rewind { row, .. } => {
+                self.read_list();
+                return self.rewound(session, row);
             }
             Mutation::Branch(_) => {
                 self.read_list();

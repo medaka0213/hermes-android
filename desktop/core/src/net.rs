@@ -293,6 +293,19 @@ async fn request(ep: &Endpoint, path: &str, headers: &[(&str, &str)], body: &[u8
 
 /// [`request`] with its method and the most of a reply that is read.
 async fn exchange(ep: &Endpoint, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], limit: u64) -> io::Result<Response> {
+    exchange_within(HTTP_TIMEOUT, ep, method, path, headers, body, limit).await
+}
+
+/// [`exchange`] with how long it may take once connected.
+pub(crate) async fn exchange_within(
+    time: Duration,
+    ep: &Endpoint,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    limit: u64,
+) -> io::Result<Response> {
     let mut conn = connect(ep).await?;
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nAccept: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -319,12 +332,12 @@ async fn exchange(ep: &Endpoint, method: &str, path: &str, headers: &[(&str, &st
         };
         parse_response(&raw, closed).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "http"))
     };
-    tokio::time::timeout(HTTP_TIMEOUT, exchange)
+    tokio::time::timeout(time, exchange)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "http"))?
 }
 
-fn io_reason(e: io::Error) -> String {
+pub(crate) fn io_reason(e: io::Error) -> String {
     let text = e.to_string().to_ascii_lowercase();
     if e.kind() == io::ErrorKind::TimedOut {
         "サーバーが時間内に応答しませんでした".into()
@@ -361,7 +374,7 @@ pub fn encode_query(value: &str) -> String {
 }
 
 /// How and as whom to read a Gateway API, or why not.
-fn auth_header(ep: &Endpoint, auth: &Auth) -> Result<(&'static str, String), String> {
+pub(crate) fn auth_header(ep: &Endpoint, auth: &Auth) -> Result<(&'static str, String), String> {
     match auth {
         Auth::Session(cookies) => Ok(("Cookie", cookies.header())),
         Auth::Token(token) if ep.is_loopback() => Ok(("X-Hermes-Session-Token", token.clone())),

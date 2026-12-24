@@ -163,25 +163,38 @@ public final class HermesActivity extends GameActivity {
 
     /** `ACTION_OPEN_DOCUMENT` for a picture to attach. The bytes come back through {@link #onImagePicked}. */
     private static final int PICK_IMAGE = 0x7101;
+    /** The same for a file of any kind. */
+    private static final int PICK_FILE = 0x7102;
     /** Launch ids still waiting on the document picker, oldest first. */
     private final ArrayDeque<Long> imagePicks = new ArrayDeque<>();
-    /** Pictures read from one picker. More than this are left unread. */
+    /** Pictures or files read from one picker. More than this are left unread. */
     private static final int MAX_PICKED = 4;
     /** Reads in flight. Each holds at most {@link #MAX_IMAGE_BYTES}. */
     private final Semaphore imageReads = new Semaphore(2);
     /** The most that is read from a document. Larger pictures are refused before they are decoded. */
     private static final int MAX_IMAGE_BYTES = 12_000_000;
+    /** The same for a file sent as it is ({@code MAX_FILE} in desktop/core/src/images.rs). */
+    private static final int MAX_FILE_BYTES = 20_000_000;
 
     /** Opens the document picker for one or more pictures: called by the native code. */
     public void pickImage(long id) {
+        pick(id, false);
+    }
+
+    /** The same for files of any kind: called by the native code. */
+    public void pickFile(long id) {
+        pick(id, true);
+    }
+
+    private void pick(long id, boolean file) {
         runOnUiThread(() -> {
             imagePicks.addLast(id);
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("image/*");
+            intent.setType(file ? "*/*" : "image/*");
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             try {
-                startActivityForResult(intent, PICK_IMAGE);
+                startActivityForResult(intent, file ? PICK_FILE : PICK_IMAGE);
             } catch (ActivityNotFoundException e) {
                 imagePicks.removeLast();
                 onImagePickExpected(id, 1);
@@ -193,7 +206,7 @@ public final class HermesActivity extends GameActivity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK_IMAGE || imagePicks.isEmpty()) {
+        if ((request != PICK_IMAGE && request != PICK_FILE) || imagePicks.isEmpty()) {
             return;
         }
         long id = imagePicks.removeFirst();
@@ -215,17 +228,19 @@ public final class HermesActivity extends GameActivity {
         }
         onImagePickExpected(id, uris.size());
         for (Uri uri : uris) {
-            takeImage(id, uri);
+            take(id, uri, request == PICK_FILE);
         }
     }
 
     /** Reads one document off the UI thread and hands the bytes to native code. Nothing about the URI is logged. */
-    private void takeImage(long id, Uri uri) {
+    private void take(long id, Uri uri, boolean file) {
         new Thread(() -> {
-            imageReads.acquireUninterruptibly();
+            // One file at a time: it may be larger than a picture.
+            int share = file ? 2 : 1;
+            imageReads.acquireUninterruptibly(share);
             try {
-                String name = displayName(uri);
-                byte[] data = readCapped(uri);
+                String name = displayName(uri, file ? "file" : "photo.jpg");
+                byte[] data = readCapped(uri, file);
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) {
                         return;
@@ -233,12 +248,12 @@ public final class HermesActivity extends GameActivity {
                     onImagePicked(id, name, data);
                 });
             } finally {
-                imageReads.release();
+                imageReads.release(share);
             }
         }, "hermes-image").start();
     }
 
-    private String displayName(Uri uri) {
+    private String displayName(Uri uri, String unnamed) {
         try (Cursor cursor = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
                 String name = cursor.getString(0);
@@ -249,16 +264,17 @@ public final class HermesActivity extends GameActivity {
         } catch (RuntimeException ignored) {
             // The bytes still go, under a plain name.
         }
-        return "photo.jpg";
+        return unnamed;
     }
 
-    private byte[] readCapped(Uri uri) {
+    private byte[] readCapped(Uri uri, boolean file) {
+        int most = file ? MAX_FILE_BYTES : MAX_IMAGE_BYTES;
         String type = getContentResolver().getType(uri);
-        if (type != null && !type.startsWith("image/")) {
+        if (!file && type != null && !type.startsWith("image/")) {
             return null;
         }
         try (Cursor cursor = getContentResolver().query(uri, new String[] {OpenableColumns.SIZE}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0) && cursor.getLong(0) > MAX_IMAGE_BYTES) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0) && cursor.getLong(0) > most) {
                 return null;
             }
         } catch (RuntimeException ignored) {
@@ -272,7 +288,7 @@ public final class HermesActivity extends GameActivity {
             byte[] buf = new byte[16384];
             int n;
             while ((n = in.read(buf)) >= 0) {
-                if (raw.size() + n > MAX_IMAGE_BYTES) {
+                if (raw.size() + n > most) {
                     return null;
                 }
                 raw.write(buf, 0, n);
@@ -281,6 +297,47 @@ public final class HermesActivity extends GameActivity {
         } catch (IOException | RuntimeException ignored) {
             return null;
         }
+    }
+
+    /** Recording, and playing a reply read aloud. */
+    private final Voices voices = new Voices(this);
+    /** The recording that waits for the reader to allow the microphone, or 0. */
+    private long recordOnceAllowed;
+    private static final int ASK_MICROPHONE = 2;
+
+    /** Starts recording, asking for the microphone first if need be: called by the native code. */
+    public void record(long id) {
+        runOnUiThread(() -> {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                voices.record(id);
+            } else {
+                recordOnceAllowed = id;
+                requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK_MICROPHONE);
+            }
+        });
+    }
+
+    /** Called by the native code. */
+    public void finishRecording() {
+        runOnUiThread(voices::finish);
+    }
+
+    /** Called by the native code. */
+    public void cancelRecording() {
+        runOnUiThread(() -> {
+            recordOnceAllowed = 0;
+            voices.cancel();
+        });
+    }
+
+    /** Called by the native code. */
+    public void playSound(long id, String mime, byte[] sound) {
+        runOnUiThread(() -> voices.play(id, mime, sound));
+    }
+
+    /** Called by the native code. */
+    public void stopSound() {
+        runOnUiThread(voices::silence);
     }
 
     /** An image of a reply, full screen: called by the native code once it is read. */
@@ -325,6 +382,8 @@ public final class HermesActivity extends GameActivity {
     protected void onStop() {
         // Whatever the native code last said: nothing is looked at from here on.
         Notices.setViewing(this, null);
+        // The system gives an app out of sight only silence: what was said until now is kept.
+        voices.finish();
         super.onStop();
     }
 
@@ -392,6 +451,19 @@ public final class HermesActivity extends GameActivity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == ASK_MICROPHONE) {
+            long id = recordOnceAllowed;
+            recordOnceAllowed = 0;
+            if (id == 0) {
+                return;
+            }
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                voices.record(id);
+            } else {
+                onVoice(Voices.FAILED, id, "マイクが許可されていません。Android のアプリの設定で許可できます", null);
+            }
+            return;
+        }
         startReception();
     }
 
@@ -445,6 +517,9 @@ public final class HermesActivity extends GameActivity {
     private static native void onImagePickExpected(long id, int count);
 
     private static native void onImagePicked(long id, String name, byte[] data);
+
+    /** One of the events of {@link Voices}. Implemented in desktop/android/src/lib.rs. */
+    static native void onVoice(int kind, long id, String text, byte[] sound);
 
     /** Implemented in desktop/android/src/lib.rs. */
     private static native void onOpen(String session);

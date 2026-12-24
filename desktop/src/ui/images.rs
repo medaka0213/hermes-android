@@ -1,8 +1,11 @@
-//! Pictures on the way into a conversation, and the small previews of pictures a reply names.
+//! Pictures and files on the way into a conversation, and the small previews of pictures a reply
+//! names.
 //!
-//! Choosing one is the platform's (`Options::pick_images`): Android opens a document, the desktop
-//! a file dialog. The bytes are checked and re-encoded here, then `image.attach_bytes` keeps them
-//! on the session until the message is accepted or `image.detach` drops one.
+//! Choosing one is the platform's (`Options::pick_images`, `Options::pick_files`): Android opens a
+//! document, the desktop a file dialog. A picture is checked and re-encoded here, then
+//! `image.attach_bytes` keeps it on the session until the message is accepted or `image.detach`
+//! drops one. Any other file, a PDF included, goes as it is with `file.attach`, which puts it among
+//! the conversation's files and gives the reference the message names it by.
 
 use std::collections::HashMap;
 
@@ -16,14 +19,49 @@ use super::*;
 /// How many previews are decoded at once, and how many are kept.
 const PREVIEW_CAP: usize = 16;
 const PREVIEW_IN_FLIGHT: usize = 3;
-/// Pictures waiting to be encoded, besides the one on its way.
+/// Pictures and files waiting to be encoded, besides the one on its way.
 const ATTACH_QUEUE: usize = 4;
+const ATTACHING: &str = "画像を添付中…";
+const ATTACHING_FILE: &str = "ファイルを添付中…";
+const TOO_MANY: &str = "一度に添付できるのは 4 件までです";
+
+/// What a pick was started for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PickKind {
+    #[default]
+    Pictures,
+    /// Sent as they are, pictures too.
+    Files,
+    /// Dropped or pasted: a picture is attached as one, anything else as a file.
+    Any,
+}
+
+impl PickKind {
+    fn failed(self) -> &'static str {
+        match self {
+            Self::Pictures => "画像を添付できませんでした",
+            Self::Files | Self::Any => "添付できませんでした（空のファイルと 20 MB を超えるファイルは添付できません）",
+        }
+    }
+}
+
+/// One chosen, not encoded yet.
+pub(super) struct Waiting {
+    session: String,
+    name: String,
+    bytes: Vec<u8>,
+    /// Goes with `file.attach`.
+    file: bool,
+}
 
 #[derive(Clone)]
 pub(super) struct Attachment {
     pub path: String,
     pub name: String,
-    pub thumb: Raster,
+    /// None for a file that is not a picture.
+    pub thumb: Option<Raster>,
+    /// How the message names a file (`@file:…`). Empty for a picture, which the server adds itself.
+    pub reference: String,
 }
 
 pub(super) struct Previews {
@@ -44,12 +82,13 @@ impl Previews {
     }
 }
 
-/// One `image.attach_bytes` that has been answered.
+/// One `image.attach_bytes` or `file.attach` that has been answered.
 pub(super) struct ImageAttach {
     pub id: u64,
     pub session: String,
     pub name: String,
-    pub thumb: Raster,
+    /// None for a file.
+    pub thumb: Option<Raster>,
     pub profile: Option<String>,
     pub account: Option<String>,
 }
@@ -65,6 +104,7 @@ pub struct ImageScope {
 #[derive(Clone)]
 pub enum ImageMsg {
     Pick,
+    PickFiles,
     /// What was on the clipboard as text; a picture there is looked for when there is none.
     /// The text on the clipboard, and the conversation it was asked for in.
     Pasted(Option<ImageScope>, Option<String>),
@@ -75,6 +115,8 @@ pub enum ImageMsg {
     /// All of those dropped together are here.
     DropSettled(u64),
     Encoded { id: u64, session: String, name: String, result: Result<images::Encoded, String> },
+    /// A file, as the data URL it is sent as.
+    Wrapped { id: u64, session: String, name: String, data_url: String },
     Remove(String),
     Retry(String),
     Preview { path: String, result: Result<Vec<u8>, String>, epoch: u64 },
@@ -84,6 +126,10 @@ impl std::fmt::Debug for ImageMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ImageMsg::Pick => f.write_str("Pick"),
+            ImageMsg::PickFiles => f.write_str("PickFiles"),
+            ImageMsg::Wrapped { id, session, name, data_url } => {
+                f.debug_struct("Wrapped").field("id", id).field("session", session).field("name", name).field("length", &data_url.len()).finish()
+            }
             ImageMsg::Pasted(_, text) => f.debug_tuple("Pasted").field(&text.is_some()).finish(),
             ImageMsg::Hovered(over) => f.debug_tuple("Hovered").field(over).finish(),
             ImageMsg::Dropped(_) => f.write_str("Dropped"),
@@ -152,7 +198,13 @@ impl App {
                     self.chat.notice = Some("この環境では画像を選べません".into());
                     return Task::none();
                 };
-                if let Some(id) = self.begin_pick() {
+                if let Some(id) = self.begin_pick(PickKind::Pictures) {
+                    pick(id);
+                }
+            }
+            ImageMsg::PickFiles => {
+                let Some(pick) = self.opts.pick_files else { return Task::none() };
+                if let Some(id) = self.begin_pick(PickKind::Files) {
                     pick(id);
                 }
             }
@@ -163,7 +215,7 @@ impl App {
             }
             ImageMsg::Pasted(..) => {
                 if let Some(paste) = self.opts.paste_images {
-                    if let Some(id) = self.begin_pick() {
+                    if let Some(id) = self.begin_pick(PickKind::Any) {
                         paste(id);
                     }
                 }
@@ -183,14 +235,14 @@ impl App {
                 }
                 let paths = std::mem::take(&mut self.chat.dropped);
                 let Some(read) = self.opts.drop_images else { return Task::none() };
-                match self.begin_pick() {
+                match self.begin_pick(PickKind::Any) {
                     Some(id) => {
                         if paths.len() > ATTACH_QUEUE {
-                            self.chat.notice = Some("一度に添付できる画像は 4 枚までです".into());
+                            self.chat.notice = Some(TOO_MANY.into());
                         }
                         read(id, paths);
                     }
-                    None if self.selected.is_some() => self.chat.notice = Some("今は画像を添付できません".into()),
+                    None if self.selected.is_some() => self.chat.notice = Some("今は添付できません".into()),
                     None => {}
                 }
             }
@@ -211,6 +263,16 @@ impl App {
                     }
                 };
                 return Task::batch([next, self.pump_images()]);
+            }
+            ImageMsg::Wrapped { id, session, name, data_url } => {
+                if self.chat.encoding != Some(id) {
+                    return Task::none();
+                }
+                self.chat.encoding = None;
+                if self.selected.as_deref() == Some(session.as_str()) && self.gateway.is_some() {
+                    self.begin_attach_file(session, name, data_url);
+                }
+                return self.pump_images();
             }
             ImageMsg::Remove(path) => return self.detach_image(path),
             ImageMsg::Retry(path) => {
@@ -239,13 +301,14 @@ impl App {
         Task::none()
     }
 
-    /// The number of a new pick of pictures for the conversation shown, if it takes any now.
-    fn begin_pick(&mut self) -> Option<u64> {
+    /// The number of a new pick for the conversation shown, if it takes any now.
+    fn begin_pick(&mut self, kind: PickKind) -> Option<u64> {
         if !self.can_attach() {
             return None;
         }
         self.image_seq = self.image_seq.wrapping_add(1);
         self.chat.pick_id = Some(self.image_seq);
+        self.chat.pick_kind = kind;
         self.chat.pick_scope = self.image_scope();
         self.chat.pick_id
     }
@@ -256,9 +319,9 @@ impl App {
             return column![].into();
         }
         let (what, style): (_, fn(&Theme) -> text::Style) = if self.can_attach() {
-            ("ここにドロップすると画像を添付します", text::success)
+            ("ここにドロップすると添付します", text::success)
         } else {
-            ("今は画像を添付できません", text::secondary)
+            ("今は添付できません", text::secondary)
         };
         container(text(what).size(14).style(style)).padding(12).center_x(Fill).style(container::bordered_box).into()
     }
@@ -290,17 +353,23 @@ impl App {
         match picked {
             Picked::Expect { .. } => return Task::none(),
             Picked::Failed { .. } => {
-                self.chat.notice = Some("画像を添付できませんでした".into());
+                self.chat.notice = Some(self.chat.pick_kind.failed().into());
                 // The last read of this launch may have failed after earlier pictures were queued.
                 return self.pump_images();
             }
             Picked::File { name, bytes, .. } => {
                 let Some(session) = self.selected.clone().filter(|_| self.gateway.is_some()) else { return Task::none() };
                 if self.chat.attach_queue.len() >= ATTACH_QUEUE {
-                    self.chat.notice = Some("一度に添付できる画像は 4 枚までです".into());
+                    self.chat.notice = Some(TOO_MANY.into());
                     return Task::none();
                 }
-                self.chat.attach_queue.push_back((session, images::attachment_name(&name), bytes));
+                let file = match self.chat.pick_kind {
+                    PickKind::Pictures => false,
+                    PickKind::Files => true,
+                    PickKind::Any => !images::sniff(&bytes),
+                };
+                let name = if file && name.trim().is_empty() { "file".to_string() } else { images::attachment_name(&name) };
+                self.chat.attach_queue.push_back(Waiting { session, name, bytes, file });
                 return self.pump_images();
             }
         }
@@ -350,14 +419,18 @@ impl App {
         if self.chat.image_busy() {
             return Task::none();
         }
-        let Some((session, name, bytes)) = self.chat.attach_queue.pop_front() else { return Task::none() };
+        let Some(Waiting { session, name, bytes, file }) = self.chat.attach_queue.pop_front() else { return Task::none() };
         if self.selected.as_deref() != Some(session.as_str()) || self.gateway.is_none() {
             return self.pump_images();
         }
         self.image_seq = self.image_seq.wrapping_add(1);
         let id = self.image_seq;
         self.chat.encoding = Some(id);
-        self.chat.notice = Some("画像を添付中…".into());
+        if file {
+            self.chat.notice = Some(ATTACHING_FILE.into());
+            return Task::perform(wrap_file(bytes), move |data_url| Msg::ImageOp(ImageMsg::Wrapped { id, session, name, data_url }));
+        }
+        self.chat.notice = Some(ATTACHING.into());
         Task::perform(encode_image(session, name, bytes), move |(session, name, result)| {
             Msg::ImageOp(ImageMsg::Encoded { id, session, name, result })
         })
@@ -378,8 +451,21 @@ impl App {
         Task::none()
     }
 
+    fn begin_attach_file(&mut self, session: String, name: String, data_url: String) {
+        self.image_seq = self.image_seq.wrapping_add(1);
+        let id = self.image_seq;
+        let (profile, account) = (self.profiles.chosen.clone(), self.context.clone());
+        let params = json!({"session_id": session, "data_url": data_url, "name": name});
+        if self.call("file.attach", params, Decode::Value, Call::AttachFile { id, session, name, profile, account }) {
+            self.chat.attaching = Some(id);
+        } else {
+            self.chat.notice = Some("ファイルを添付できませんでした".into());
+        }
+    }
+
     pub(super) fn on_image_attached(&mut self, done: ImageAttach, reply: Reply) -> Task<Msg> {
         let ImageAttach { id, session, name: fallback, thumb, profile, account } = done;
+        let failed = if thumb.is_some() { "画像を添付できませんでした" } else { "ファイルを添付できませんでした" };
         let current = self.chat.attaching == Some(id) && self.context == account;
         if current {
             self.chat.attaching = None;
@@ -388,12 +474,16 @@ impl App {
         let notice = match reply {
             Reply::Value(result) if result.get("attached").and_then(serde_json::Value::as_bool) == Some(true) => {
                 let path = text_of(&result, "path");
-                if path.is_empty() {
-                    Some("画像を添付できませんでした".into())
+                let reference = if thumb.is_some() { String::new() } else { text_of(&result, "ref_text") };
+                if path.is_empty() || (thumb.is_none() && reference.is_empty()) {
+                    here.then(|| failed.into())
                 } else if here {
                     let given = text_of(&result, "name");
                     let name = if given.is_empty() { fallback } else { given };
-                    self.chat.attachments.push(Attachment { path, name, thumb });
+                    self.chat.attachments.push(Attachment { path, name, thumb, reference });
+                    None
+                } else if thumb.is_none() {
+                    // Among the conversation's files, and named by no message: nothing to take back.
                     None
                 } else {
                     // The conversation or profile changed while this was on its way.
@@ -401,8 +491,8 @@ impl App {
                     None
                 }
             }
-            Reply::Failed(reason) if here => Some(format!("画像を添付できませんでした（{}）", say(&reason))),
-            _ if here => Some("画像を添付できませんでした".into()),
+            Reply::Failed(reason) if here => Some(format!("{failed}（{}）", say(&reason))),
+            _ if here => Some(failed.into()),
             _ => None,
         };
         if here {
@@ -415,13 +505,18 @@ impl App {
     pub(super) fn detach_staged_images(&mut self) {
         let Some(session) = self.selected.clone() else { return };
         let profile = self.profiles.chosen.clone();
-        let paths: Vec<String> = self.chat.attachments.iter().map(|item| item.path.clone()).collect();
+        let paths: Vec<String> = self.chat.attachments.iter().filter(|a| a.reference.is_empty()).map(|item| item.path.clone()).collect();
         for path in paths {
             self.detach_image_as(&session, &path, profile.clone());
         }
     }
 
     fn detach_image(&mut self, path: String) -> Task<Msg> {
+        // The server keeps no list of files for the next message: leaving its name out is all.
+        if self.chat.attachments.iter().any(|a| a.path == path && !a.reference.is_empty()) {
+            self.chat.attachments.retain(|a| a.path != path);
+            return Task::none();
+        }
         let Some(session) = self.selected.clone() else { return Task::none() };
         if self.chat.attaching.is_some() || self.gateway.is_none() {
             return Task::none();
@@ -446,7 +541,7 @@ impl App {
         };
         if gone {
             self.chat.attachments.retain(|item| item.path != path);
-            if self.chat.notice.as_deref() == Some("画像を添付中…") {
+            if self.chat.notice.as_deref() == Some(ATTACHING) {
                 self.chat.notice = None;
             }
         } else {
@@ -458,20 +553,21 @@ impl App {
         }
     }
 
-    /// The pictures waiting to go with the next message.
+    /// The pictures and files waiting to go with the next message.
     pub(super) fn attachment_bar(&self) -> Element<'_, Msg> {
         if self.chat.attachments.is_empty() {
             return column![].into();
         }
         let mut chips = column![].spacing(6);
         for item in &self.chat.attachments {
-            let handle = handle_of(&item.thumb);
             let side = if self.opts.touch { 44.0 } else { 36.0 };
+            let face: Element<'_, Msg> = match &item.thumb {
+                Some(thumb) => image(handle_of(thumb)).content_fit(iced::ContentFit::Cover).width(Length::Fill).height(Length::Fill).into(),
+                None => text(kind_label(&item.name)).size(11).style(text::secondary).wrapping(text::Wrapping::None).into(),
+            };
             // Cover fills the square; the frame clips the rest, so a wide picture cannot
             // draw past the chip's rounded border.
-            let preview = container(
-                image(handle).content_fit(iced::ContentFit::Cover).width(Length::Fill).height(Length::Fill),
-            )
+            let preview = container(face)
             .width(Length::Fixed(side))
             .height(Length::Fixed(side))
             .align_x(iced::alignment::Horizontal::Center)
@@ -517,8 +613,19 @@ impl App {
     }
 }
 
+/// A file's kind as its extension says, short enough for its chip.
+fn kind_label(name: &str) -> String {
+    let kind = name.rsplit_once('.').map(|(_, kind)| kind).filter(|k| (1..=4).contains(&k.chars().count()));
+    kind.map_or_else(|| "FILE".to_string(), str::to_uppercase)
+}
+
 fn text_of(value: &serde_json::Value, key: &str) -> String {
     value.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+}
+
+async fn wrap_file(bytes: Vec<u8>) -> String {
+    let wrap = move || format!("data:application/octet-stream;base64,{}", images::base64_encode(&bytes));
+    tokio::task::spawn_blocking(wrap).await.unwrap_or_default()
 }
 
 async fn encode_image(session: String, name: String, bytes: Vec<u8>) -> (String, String, Result<images::Encoded, String>) {

@@ -6,8 +6,9 @@ use std::sync::{Mutex, OnceLock};
 use iced::futures::channel::mpsc;
 use iced::futures::stream::BoxStream;
 use iced::{Point, Size};
+use hermes_core::images::MAX_FILE;
 
-use super::{MAX_PICK, picked_channel, send_pictures};
+use super::{MAX_PICK, picked_channel, send_files};
 use crate::ui::Picked;
 
 type Clicks = (mpsc::UnboundedSender<String>, Mutex<Option<mpsc::UnboundedReceiver<String>>>);
@@ -85,7 +86,7 @@ fn x11_screen_at(x: i32, y: i32) -> Option<bool> {
     }))
 }
 
-/// Reads the picture on the clipboard, or the picture files copied there, for the pick `id`, and
+/// Reads the picture on the clipboard, or the files copied there, for the pick `id`, and
 /// sends them as [`super::pick_images`] does. Nothing there counts as a cancelled pick.
 pub fn paste_images(id: u64) {
     std::thread::spawn(move || match clipboard() {
@@ -97,18 +98,13 @@ pub fn paste_images(id: u64) {
             let _ = sender.unbounded_send(Picked::Expect { id, count: 1 });
             let _ = sender.unbounded_send(Picked::File { id, name: "clipboard.png".into(), bytes });
         }
-        Copied::Files(paths) => send_pictures(id, paths.into_iter().filter(|p| is_picture(p)).take(MAX_PICK).collect()),
+        Copied::Files(paths) => send_files(id, paths.into_iter().take(MAX_PICK).collect(), MAX_FILE),
     });
 }
 
 /// Reads dropped files for the pick `id`.
 pub fn drop_images(id: u64, paths: Vec<PathBuf>) {
-    std::thread::spawn(move || send_pictures(id, paths.into_iter().take(MAX_PICK).collect()));
-}
-
-fn is_picture(path: &std::path::Path) -> bool {
-    let kind = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    matches!(kind.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
+    std::thread::spawn(move || send_files(id, paths.into_iter().take(MAX_PICK).collect(), MAX_FILE));
 }
 
 enum Copied {
@@ -442,11 +438,5 @@ mod tests {
         let file = bitmap_file(&dib).unwrap();
         assert!(hermes_core::images::encode_for_upload(&file).is_ok());
         assert!(bitmap_file(&dib[..30]).is_none());
-    }
-
-    #[test]
-    fn only_picture_files_are_pasted() {
-        assert!(is_picture(std::path::Path::new("a/B.PNG")));
-        assert!(!is_picture(std::path::Path::new("a/notes.txt")) && !is_picture(std::path::Path::new("png")));
     }
 }

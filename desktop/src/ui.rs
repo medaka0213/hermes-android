@@ -40,6 +40,7 @@ use crate::clock;
 use crate::metrics::{Open, Record, Recorder};
 
 mod announce;
+mod aside;
 mod chat;
 mod clipboard;
 mod command;
@@ -54,9 +55,12 @@ mod profile;
 mod reply;
 mod settings;
 mod share;
+mod tasks;
+mod voice;
 
 pub use notices::{Notices, Reception};
 pub use settings::ThemeChoice;
+pub use voice::{Voice, VoiceEvent};
 
 type MarkdownCache = hermes_core::cache::MarkdownCache<Markdown>;
 
@@ -156,7 +160,11 @@ pub struct Options {
     /// Opens the platform's picture picker for this launch. What was chosen arrives on
     /// [`Options::picked`], carrying the same id. Cancelling sends nothing.
     pub pick_images: Option<fn(u64)>,
-    /// Reads the pictures on the clipboard, and these files, as a pick with this id.
+    /// The same for files of any kind.
+    pub pick_files: Option<fn(u64)>,
+    /// Records what is said and plays a reply read aloud, where the platform can.
+    pub voice: Option<Arc<dyn Voice>>,
+    /// Attaches the pictures and files on the clipboard, or those dropped, as a pick with this id.
     pub paste_images: Option<fn(u64)>,
     pub drop_images: Option<fn(u64, Vec<PathBuf>)>,
     /// Pictures the picker produced, once.
@@ -323,7 +331,8 @@ enum Call {
     Create { visit: u64 },
     /// `composed`: it came from the composer, which empties once it is accepted. `locks`: nothing
     /// else is sent until it is answered.
-    Submit { session: String, text: String, queued: bool, composed: bool, locks: bool },
+    /// `files`: the references of the files attached to it, sent after `text`.
+    Submit { session: String, text: String, files: String, queued: bool, composed: bool, locks: bool },
     Steer { session: String, text: String },
     /// `turn`: the one it was asked to stop.
     Interrupt { session: String, turn: u64 },
@@ -355,6 +364,12 @@ enum Call {
     /// `id` is the operation; a later one is not cleared by this reply. `profile` and `account`
     /// are where it was sent, so a success after a switch can still be detached there.
     AttachImage { id: u64, session: String, name: String, thumb: hermes_core::images::Raster, profile: Option<String>, account: Option<String> },
+    /// `file.attach`, with the same fields.
+    AttachFile { id: u64, session: String, name: String, profile: Option<String>, account: Option<String> },
+    /// `prompt.btw`.
+    Aside { session: String },
+    /// The background processes and subagents.
+    Tasks(tasks::Asked),
     /// `image.detach`.
     DetachImage { session: String, path: String },
     /// A change to a conversation; `again` once it has been sent with the current fences.
@@ -471,6 +486,9 @@ pub struct App {
     /// Completions, and the panel a command opened.
     commands: command::Commands,
     clip: clipboard::Clip,
+    /// The panel of background processes and subagents.
+    tasks: tasks::Tasks,
+    voice: voice::State,
     profiles: profile::Profiles,
     marks: marks::Marks,
     /// A screen reader is on: the screen is read for it after what changes it.
@@ -624,6 +642,12 @@ pub enum Msg {
     Picked(Picked),
     /// Attaching a picture, or a preview of one a reply names.
     ImageOp(images::ImageMsg),
+    /// The background processes and subagents.
+    Tasks(tasks::TaskMsg),
+    /// A side question.
+    Aside(aside::AsideMsg),
+    /// Recording, and reading a reply aloud.
+    Voice(voice::VoiceMsg),
     /// The model, the effort, the working directory, or the todo list.
     Control(controls::ControlMsg),
     /// Shows or hides the composer's model, effort, folder and image controls.
@@ -775,6 +799,8 @@ impl App {
             retry_pending: None,
             commands: command::Commands::default(),
             clip: clipboard::Clip::default(),
+            tasks: tasks::Tasks::default(),
+            voice: voice::State::default(),
             profiles: profile::Profiles::new(opts.settings.as_ref().map(|p| p.with_file_name("profile.json"))),
             marks: marks::Marks::load(opts.settings.as_ref().map(|p| p.with_file_name("seen.json"))),
             reading: false,
@@ -940,6 +966,8 @@ impl App {
         self.image_epoch += 1;
         self.fetching.clear();
         self.clear_previews();
+        self.leave_voice();
+        self.tasks.close();
         self.chat = chat::Chat::default();
         self.commands = command::Commands::default();
         self.clip = clipboard::Clip::default();
@@ -1014,6 +1042,10 @@ impl App {
         }
         subs.push(iced::event::listen_with(platform_event));
         subs.extend(self.notice_opens());
+        subs.extend(self.voice_events());
+        if self.tasks.shown() && self.gateway.is_some() && self.focused {
+            subs.push(iced::time::every(tasks::POLL).map(|_| Msg::Tasks(tasks::TaskMsg::Read)));
+        }
         if let Some(reading) = self.opts.reading {
             subs.push(Subscription::run(reading).map(Msg::Reading));
         }
@@ -1105,7 +1137,7 @@ impl App {
         if self.thread_in_front() && (self.close_offers() || self.close_picker()) {
             return self.focus_composer();
         }
-        if self.thread_in_front() && (self.close_selection() || self.close_panel()) {
+        if self.thread_in_front() && (self.close_selection() || self.close_panel() || self.tasks.close()) {
             return Task::none();
         }
         if crate::select::clear() {
@@ -1637,6 +1669,9 @@ impl App {
             Msg::Picked(picked) => return self.on_picked(picked),
             Msg::ImageOp(msg) => return self.on_image(msg),
             Msg::Control(msg) => return self.on_control(msg),
+            Msg::Tasks(msg) => self.on_tasks(msg),
+            Msg::Aside(msg) => self.on_aside(msg),
+            Msg::Voice(msg) => return self.on_voice(msg),
             Msg::ToggleControls => {
                 self.chat.controls_open = !self.chat.controls_open;
                 if !self.chat.controls_open {
@@ -1943,19 +1978,25 @@ impl App {
             (Call::ListFolders { session }, reply) => self.on_folders(&session, reply),
             (Call::SetCwd { session, path, name }, reply) => self.on_cwd_set(&session, path, name, reply),
             (Call::AttachImage { id, session, name, thumb, profile, account }, reply) => {
-                let done = images::ImageAttach { id, session, name, thumb, profile, account };
+                let done = images::ImageAttach { id, session, name, thumb: Some(thumb), profile, account };
                 return self.on_image_attached(done, reply);
             }
+            (Call::AttachFile { id, session, name, profile, account }, reply) => {
+                let done = images::ImageAttach { id, session, name, thumb: None, profile, account };
+                return self.on_image_attached(done, reply);
+            }
+            (Call::Aside { session }, reply) => self.on_aside_asked(&session, reply),
+            (Call::Tasks(asked), reply) => self.on_tasks_reply(asked, reply),
             (Call::DetachImage { session, path }, reply) => self.on_image_detached(&session, &path, reply),
             (Call::Mutate { session, change, again, profile }, reply) => return self.on_mutated(session, change, again, profile, reply),
             (Call::Command(asked), reply) => return self.on_command(asked, reply),
             (Call::Attach { session, visit }, reply) => return self.on_attached(session, visit, reply),
             (Call::Create { visit }, reply) => return self.on_created(visit, reply),
-            (Call::Submit { session, text, queued, composed, locks }, reply) => {
+            (Call::Submit { session, text, files, queued, composed, locks }, reply) => {
                 if locks && self.chat.sending.as_deref() == Some(session.as_str()) {
                     self.chat.sending = None;
                 }
-                return self.on_submitted(session, text, queued, composed, reply);
+                return self.on_submitted(session, text, files, queued, composed, reply);
             }
             (Call::Steer { session, text }, reply) => self.on_steered(&session, &text, reply),
             (Call::Interrupt { session, turn }, reply) => self.on_interrupted(&session, turn, reply),
