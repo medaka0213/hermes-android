@@ -605,9 +605,10 @@ impl Watcher {
             "message.complete" => {
                 let streamed = std::mem::take(&mut sub.streamed);
                 if !(std::mem::take(&mut sub.erred) && news(event) == Some(Kind::Failed)) {
-                    if let Some(step) = self.ended(&id, event, &streamed) {
+                    steps.extend(self.ended(&id, event, &streamed));
+                    // Also when it is not worth an alert: an older end is not told after it.
+                    if news(event).is_some() {
                         self.told_of(&id, event);
-                        steps.push(step);
                     }
                 }
                 steps.extend(self.detach(&id));
@@ -616,10 +617,8 @@ impl Watcher {
             // A turn that failed without a completion, or before it.
             "error" => {
                 sub.erred = true;
-                if let Some(step) = self.broke(&id, event) {
-                    self.told_of(&id, event);
-                    steps.push(step);
-                }
+                steps.extend(self.broke(&id, event));
+                self.told_of(&id, event);
                 self.dirty = true;
             }
             "approval.request" | "clarify.request" => {
@@ -1223,6 +1222,22 @@ mod tests {
         let steps = watcher.event(&event(5, "message.complete", "s", json!({"status": "complete", "text": "[SILENT]"})));
         assert_eq!(steps[0], Step::Cancel("s".into()));
         assert!(alerts(&steps).is_empty());
+    }
+
+    #[test]
+    fn a_late_replay_does_not_tell_what_came_before_a_quiet_end() {
+        let quiet = [("message.complete", json!({"status": "complete", "text": "[SILENT]"})), ("error", json!({"message": "x"}))];
+        for (kind, payload) in quiet {
+            let mut watcher = cron_run(json!([]));
+            watcher.event(&event(4, "message.delta", "s", json!({"text": "a"})));
+            watcher.connected();
+            let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
+            let replay = calls(&steps)[0].2.clone();
+            watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
+            assert!(alerts(&watcher.event(&event(9, kind, "s", payload))).is_empty());
+            let older = frame(6, "message.complete", json!({"status": "complete", "text": "前の報告"}));
+            assert!(alerts(&watcher.reply(replay, since(vec![older]))).is_empty(), "{kind}");
+        }
     }
 
     #[test]
