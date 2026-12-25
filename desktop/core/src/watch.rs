@@ -190,6 +190,8 @@ pub struct Watcher {
     /// The questions and approvals a subscribed conversation still waits on.
     open: HashMap<String, Vec<Prompt>>,
     titles: HashMap<String, String>,
+    /// The listed conversations that are cron runs: their failures and silent ends are not told.
+    cron: HashSet<String>,
     /// The newest turn end alerted from a subscription on this connection, as (epoch, sequence):
     /// a replay that answers later must not put an older one in its notification's place.
     told: HashMap<String, (String, i64)>,
@@ -312,6 +314,9 @@ impl Watcher {
         let name = if row.title.is_empty() { &row.preview } else { &row.title };
         if !name.is_empty() {
             self.titles.insert(id.clone(), name.clone());
+        }
+        if row.is_cron() {
+            self.cron.insert(id.clone());
         }
         let known = self.memory.sessions.get(id);
         let moved = match known {
@@ -443,7 +448,9 @@ impl Watcher {
             // The events are gone: the list's own words are all there is, and they are not newer
             // than an end already heard.
             let grew = known.as_ref().is_none_or(|k| row.messages > k.messages);
-            if grew && !row.last_reply.is_empty() && !self.told.contains_key(&row.id) {
+            if grew && self.unwanted(&row.id, Kind::Reply, &row.last_reply) {
+                steps.extend(self.withdraw(&row.id));
+            } else if grew && !row.last_reply.is_empty() && !self.told.contains_key(&row.id) {
                 let stamp = format!("count:{}", row.messages);
                 steps.extend(self.alert(&row.id, stamp, Kind::Reply, plain(&row.last_reply)));
             }
@@ -598,9 +605,10 @@ impl Watcher {
             "message.complete" => {
                 let streamed = std::mem::take(&mut sub.streamed);
                 if !(std::mem::take(&mut sub.erred) && news(event) == Some(Kind::Failed)) {
-                    if let Some(step) = self.ended(&id, event, &streamed) {
+                    steps.extend(self.ended(&id, event, &streamed));
+                    // Also when it is not worth an alert: an older end is not told after it.
+                    if news(event).is_some() {
                         self.told_of(&id, event);
-                        steps.push(step);
                     }
                 }
                 steps.extend(self.detach(&id));
@@ -609,10 +617,8 @@ impl Watcher {
             // A turn that failed without a completion, or before it.
             "error" => {
                 sub.erred = true;
-                if let Some(step) = self.broke(&id, event) {
-                    self.told_of(&id, event);
-                    steps.push(step);
-                }
+                steps.extend(self.broke(&id, event));
+                self.told_of(&id, event);
                 self.dirty = true;
             }
             "approval.request" | "clarify.request" => {
@@ -658,6 +664,9 @@ impl Watcher {
         if told && kind == Kind::Failed {
             return None;
         }
+        if self.unwanted(session, kind, body) {
+            return self.withdraw(session);
+        }
         let admission = text(payload, "admission_id");
         let stamp = if admission.is_empty() {
             format!("end:{}:{}", event.replay_epoch, event.seq.unwrap_or_default())
@@ -671,10 +680,20 @@ impl Watcher {
     /// The alert for an `error` event.
     fn broke(&mut self, session: &str, event: &GatewayEvent) -> Option<Step> {
         let stamp = format!("error:{}:{}", event.replay_epoch, event.seq.unwrap_or_default());
-        let body = plain(text(&event.payload, "message"));
-        let step = self.alert(session, stamp, Kind::Failed, body);
+        let body = text(&event.payload, "message");
+        let step = if self.unwanted(session, Kind::Failed, body) {
+            self.withdraw(session)
+        } else {
+            self.alert(session, stamp, Kind::Failed, plain(body))
+        };
         self.memory.sessions.entry(session.to_string()).or_default().failing = event.seq;
         step
+    }
+
+    /// Whether a turn's end is not worth an alert: a cron run that failed (the list of jobs shows
+    /// it) or that says it has nothing to report. `body` is as the server gave it.
+    fn unwanted(&self, session: &str, kind: Kind, body: &str) -> bool {
+        self.cron.contains(session) && (kind == Kind::Failed || body.trim_start().starts_with(CRON_FAILURE) || silent(body))
     }
 
     fn asked(&mut self, session: &str, prompt: &Prompt) -> Option<Step> {
@@ -699,6 +718,51 @@ impl Watcher {
         self.dirty = true;
         let title = self.title_of(session);
         Some(Step::Alert(Alert { session: session.to_string(), kind, title, body }))
+    }
+}
+
+/// What a cron run's reply begins with when the agent itself says the job failed.
+const CRON_FAILURE: &str = "[CRON_FAILURE]";
+/// What a reply says for "nothing to report". The bracketed ones may be followed by a note.
+const SILENCE: [&str; 10] =
+    ["[SILENT]", "[静默]", "[沉默]", "[审核]", "SILENT", "NO_REPLY", "NO REPLY", "静默", "沉默", "审核"];
+
+/// Whether a cron run's reply is one the Gateway does not deliver either (its
+/// `is_autonomous_silence_response`): a marker as the whole reply, as its first or last line, or a
+/// bracketed one that opens it. One in the middle of a sentence is part of a report.
+fn silent(reply: &str) -> bool {
+    let visible = |c: &char| !matches!(*c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}');
+    let reply: String = reply.chars().filter(visible).collect();
+    // One space between words, none just inside brackets, no emphasis or code marks around.
+    let bare = |part: &str| {
+        let words = part.to_uppercase().split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = words.replace("[ ", "[").replace(" ]", "]");
+        words.trim_matches(|c: char| !c.is_alphanumeric() && c != '[' && c != ']').to_string()
+    };
+    let whole = bare(&reply);
+    let mut lines = reply.lines().filter(|line| line.chars().any(|c| c.is_alphanumeric()));
+    let first = lines.next();
+    let edges = [first, lines.next_back()];
+    SILENCE.iter().any(|marker| marker.starts_with('[') && whole.starts_with(marker))
+        || SILENCE.contains(&whole.as_str())
+        || edges.into_iter().flatten().any(|line| SILENCE.contains(&bare(line).as_str()))
+        || misspelt(&whole)
+}
+
+/// `[SILENT]` alone, with one letter dropped, added, changed or swapped with the next.
+fn misspelt(reply: &str) -> bool {
+    let Some(word) = reply.strip_prefix('[').map(|rest| rest.strip_suffix(']').unwrap_or(rest)) else { return false };
+    let (word, right): (Vec<char>, Vec<char>) = (word.chars().collect(), "SILENT".chars().collect());
+    let same = |a: &[char], b: &[char]| a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let start = same(&word, &right);
+    let (word, right) = (&word[start..], &right[start..]);
+    match (word, right) {
+        ([], []) => true,
+        ([a, b, word @ ..], [c, d, right @ ..]) if a == d && b == c && word == right => true,
+        _ => {
+            let rest = |part: &[char]| part.get(1..).map(<[char]>::to_vec);
+            rest(word).is_some_and(|w| w == right || Some(w) == rest(right)) || rest(right).is_some_and(|r| r == word)
+        }
     }
 }
 
@@ -1115,6 +1179,92 @@ mod tests {
         assert_eq!((method, params["last_sequence"].as_i64()), ("session.events.since", Some(6)));
         let steps = watcher.reply(purpose, Ok(json!({"replay_epoch": "e", "latest_seq": 7, "snapshot_required": false, "events": []})));
         assert!(steps.is_empty());
+    }
+
+    /// A running cron run, subscribed to.
+    fn cron_run(prompts: Value) -> Watcher {
+        let cron = |running, messages, active| {
+            let mut row = row("s", running, messages, active, "");
+            row["source"] = json!("cron");
+            row
+        };
+        let mut watcher = ready(vec![cron(false, 2, 10.0)]);
+        watcher.reconcile();
+        compared(&mut watcher, vec![cron(true, 3, 11.0)], vec![]);
+        watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, prompts));
+        watcher
+    }
+
+    #[test]
+    fn a_cron_run_tells_its_report_but_not_silence_or_failure() {
+        let end = |text: &str, status: &str| event(6, "message.complete", "s", json!({"status": status, "text": text}));
+        assert_eq!(alerts(&cron_run(json!([])).event(&end("雨が降ります", "complete")))[0].body, "雨が降ります");
+        for quiet in [end("[SILENT]", "complete"), end("モデルに届きません", "error"), end("[CRON_FAILURE]\n取得できません", "complete")] {
+            let steps = cron_run(json!([])).event(&quiet);
+            assert!(alerts(&steps).is_empty(), "{quiet:?}");
+            assert_eq!(calls(&steps)[0].0, "session.detach");
+        }
+        // A failure told by its error, and the completion after it.
+        let mut watcher = cron_run(json!([]));
+        assert!(watcher.event(&event(5, "error", "s", json!({"message": "x"}))).is_empty());
+        assert!(alerts(&watcher.event(&end("x", "error"))).is_empty());
+        // Any other conversation tells both.
+        for (text, status, kind) in [("[SILENT]", "complete", Kind::Reply), ("x", "error", Kind::Failed)] {
+            assert_eq!(alerts(&following(json!([])).0.event(&end(text, status)))[0].kind, kind);
+        }
+    }
+
+    #[test]
+    fn a_cron_runs_question_is_told_and_goes_when_the_run_ends_quietly() {
+        let mut watcher = cron_run(json!([]));
+        let asked = watcher.event(&event(4, "clarify.request", "s", json!({"prompt_id": "q", "question": "どれ？"})));
+        assert_eq!(alerts(&asked)[0].kind, Kind::Question);
+        let steps = watcher.event(&event(5, "message.complete", "s", json!({"status": "complete", "text": "[SILENT]"})));
+        assert_eq!(steps[0], Step::Cancel("s".into()));
+        assert!(alerts(&steps).is_empty());
+    }
+
+    #[test]
+    fn a_late_replay_does_not_tell_what_came_before_a_quiet_end() {
+        let quiet = [("message.complete", json!({"status": "complete", "text": "[SILENT]"})), ("error", json!({"message": "x"}))];
+        for (kind, payload) in quiet {
+            let mut watcher = cron_run(json!([]));
+            watcher.event(&event(4, "message.delta", "s", json!({"text": "a"})));
+            watcher.connected();
+            let steps = compared(&mut watcher, vec![row("s", true, 7, 30.0, "")], vec![]);
+            let replay = calls(&steps)[0].2.clone();
+            watcher.reply(Purpose::Attach("s".into()), snapshot("s", true, json!([])));
+            assert!(alerts(&watcher.event(&event(9, kind, "s", payload))).is_empty());
+            let older = frame(6, "message.complete", json!({"status": "complete", "text": "前の報告"}));
+            assert!(alerts(&watcher.reply(replay, since(vec![older]))).is_empty(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_cron_run_missed_is_judged_from_its_events_or_the_list() {
+        for (id, reply, told) in [("cron_j_20261218_070000", "[SILENT]", 0), ("cron_j_20261218_080000", "晴れ", 1), ("chat", "[SILENT]", 1)] {
+            for lost in [true, false] {
+                let mut watcher = ready(vec![row("old", false, 2, 10.0, "")]);
+                watcher.reconcile();
+                let steps = compared(&mut watcher, vec![], vec![row(id, false, 2, 20.0, reply)]);
+                let done = json!({"type": "message.complete", "session_id": id, "seq": 2, "replay_epoch": "e", "payload": {"status": "complete", "text": reply}});
+                let events = if lost { json!([]) } else { json!([done]) };
+                let epoch = if lost { "" } else { "e" };
+                let result = json!({"replay_epoch": epoch, "latest_seq": 2, "snapshot_required": lost, "events": events});
+                assert_eq!(alerts(&watcher.reply(calls(&steps)[0].2.clone(), Ok(result))).len(), told, "{id} {lost}");
+            }
+        }
+    }
+
+    #[test]
+    fn silence_is_told_from_a_report_that_mentions_it() {
+        for quiet in ["[SILENT]", " silent. ", "`[SILENT]`", "```\n[SILENT]\n```", "[ SILENT ]", "[\u{200b}SILENT]", "**NO_REPLY**", "no reply",
+                      "[SILENT] 変化なし", "変化なし\n\n[SILENT]", "NO_REPLY\n変化なし", "【静默】", "[SLENT]", "[SLIENT]", "[SILENTT]", "[SILENT"] {
+            assert!(silent(quiet), "{quiet}");
+        }
+        for report in ["", "晴れ", "今回は [SILENT] を返しませんでした", "Silent retry succeeded", "[URGENT]", "[SILVER]", "[SLENT] 続き", "[1]", "[画像]"] {
+            assert!(!silent(report), "{report}");
+        }
     }
 
     #[test]
