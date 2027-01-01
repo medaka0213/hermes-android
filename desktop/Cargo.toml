@@ -49,9 +49,9 @@ x11rb = { version = "0.13", default-features = false, features = ["randr"] }
 default = []
 wgpu = ["iced/wgpu"]
 
-# iced_winit 0.14.1 with an Android start-up and suspend/resume fix (vendor/iced_winit/PATCH.md),
-# and winit 0.30.13 with the Android soft keyboard (vendor/winit/PATCH.md). The changes are under
-# cfg(target_os = "android"); other platforms build the code as released.
+# iced_winit 0.14.1 with Android start-up/suspend-resume and IME preedit range fixes
+# (vendor/iced_winit/PATCH.md), and winit 0.30.13 with the Android soft keyboard
+# (vendor/winit/PATCH.md).
 [patch.crates-io]
 iced_winit = { path = "vendor/iced_winit" }
 winit = { path = "vendor/winit" }

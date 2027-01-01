@@ -411,17 +411,23 @@ where
             ..background
         };
 
+        // PATCH (hermes-android): guard against inverted or invalid IME preedit byte ranges.
         let spans = match &preedit.selection {
             Some(selection) => {
+                let (before, selected, after) = crate::preedit::split_selection(
+                    &preedit.content,
+                    selection.start,
+                    selection.end,
+                );
                 vec![
-                    text::Span::new(&preedit.content[..selection.start]),
-                    text::Span::new(if selection.start == selection.end {
+                    text::Span::new(before),
+                    text::Span::new(if selected.is_empty() {
                         "\u{200A}"
                     } else {
-                        &preedit.content[selection.start..selection.end]
+                        selected
                     })
                     .color(background),
-                    text::Span::new(&preedit.content[selection.end..]),
+                    text::Span::new(after),
                 ]
             }
             _ => vec![text::Span::new(&preedit.content)],
