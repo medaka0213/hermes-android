@@ -851,6 +851,7 @@ impl App {
             }
             ListMsg::Search(query) => {
                 self.list.query = query;
+                self.list.scroll_y = 0.0;
                 self.list.searches += 1;
                 let search = self.list.searches;
                 if !self.list.query.trim().is_empty() && self.gateway.is_some() {
@@ -890,7 +891,10 @@ impl App {
                 let _ = self.list_update(ListMsg::Open(session));
                 return self.list_update(*msg);
             }
-            ListMsg::Filter(filter) => self.list.filter = filter,
+            ListMsg::Filter(filter) => {
+                self.list.filter = filter;
+                self.list.scroll_y = 0.0;
+            }
             ListMsg::Open(session) => {
                 if self.gateway.is_some() && self.listed_row(&session).is_some() {
                     self.fling = None;
@@ -1920,6 +1924,8 @@ fn list_visible_range(heights: &[f32], spacing: f32, offset: f32, screen: f32) -
         return (0, 0, 0.0, 0.0);
     }
     let screen = screen.max(400.0);
+    let total_height: f32 = heights.iter().sum::<f32>() + spacing * (n - 1) as f32;
+    let offset = offset.clamp(0.0, (total_height - screen).max(0.0));
     let low = (offset - screen).max(0.0);
     let high = offset + screen * 2.0;
     let mut i = 0;
@@ -2875,6 +2881,10 @@ mod tests {
         let children = (end - first) + 2; // above spacer + visible rows + below spacer
         let rendered_mid = above + heights[first..end].iter().sum::<f32>() + below + spacing * (children - 1) as f32;
         assert!((rendered_mid - full_height).abs() < 0.01);
+        // Shrinking the list while offset is large still renders all matching rows.
+        let short = vec![54.0; 3];
+        let (first, end, above, below) = list_visible_range(&short, spacing, 6_000.0, 500.0);
+        assert_eq!((first, end, above, below), (0, 3, 0.0, 0.0));
     }
 
     #[test]
