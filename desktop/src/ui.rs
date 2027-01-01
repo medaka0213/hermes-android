@@ -621,6 +621,8 @@ pub enum Msg {
     List(list::ListMsg),
     /// One cron job's runs, as read over HTTP for that job and account.
     CronRuns { job: String, result: Result<serde_json::Value, String>, epoch: u64, sent: u64 },
+    /// Non-cron conversations read over HTTP from `/api/sessions?exclude_sources=cron`.
+    StoredChats { offset: usize, result: Result<serde_json::Value, String>, epoch: u64 },
     /// The settings.
     Settings(settings::SettingsMsg),
     /// Update checking and installation.
@@ -1738,6 +1740,8 @@ impl App {
             Msg::List(msg) => return self.list_update(msg),
             Msg::CronRuns { epoch, .. } if epoch != self.image_epoch => {}
             Msg::CronRuns { job, result, sent, .. } => self.on_cron_runs_sent(job, result, sent),
+            Msg::StoredChats { epoch, .. } if epoch != self.image_epoch => {}
+            Msg::StoredChats { offset, result, .. } => return self.on_stored_chats(offset, result),
             Msg::Notify(msg) => self.notice_update(msg),
             Msg::Settings(msg) => return self.settings_update(msg),
             Msg::Update(msg) => return self.update_msg(msg),
@@ -1812,7 +1816,10 @@ impl App {
                 self.close_menu();
                 return self.select(id);
             }
-            Msg::ReloadList => self.read_list(),
+            Msg::ReloadList => {
+                self.read_list();
+                return self.read_chats(0);
+            }
             Msg::LoadOlder => self.load_older(transcript::MANUAL_TOOL_SKIPS),
             Msg::Scrolled(viewport) => {
                 // Anchored to the bottom, the scrollable's own offset counts from the bottom edge.
@@ -1880,6 +1887,7 @@ impl App {
                 self.phase = Phase::Online;
                 self.read_profiles();
                 self.read_list();
+                let chats = self.read_chats(0);
                 if let Some(notices) = self.opts.notices.as_ref().filter(|_| self.account.is_some()) {
                     notices.signed_in();
                 }
@@ -1890,7 +1898,7 @@ impl App {
                     let chosen = self.selected.as_deref() == Some(&id);
                     shown = self.open_conversation(id);
                     if !chosen {
-                        return shown;
+                        return Task::batch([chats, shown]);
                     }
                 }
                 if let Some(id) = self.selected.clone() {
@@ -1904,7 +1912,7 @@ impl App {
                     self.read_latest(&id, if loaded { Fetch::Refresh } else { Fetch::Open });
                     self.attach(&id);
                 }
-                return shown;
+                return Task::batch([chats, shown]);
             }
             // Some conversation was made, changed or removed, here or elsewhere.
             Event::Notify(event) if event.kind == "sessions.changed" => self.list_changed(),
@@ -1970,10 +1978,16 @@ impl App {
                 if first && !self.startup_reported {
                     self.list_pending_draw = true;
                 }
+                let chats = if self.list.chats.requested != self.list.requested {
+                    self.read_chats(0)
+                } else {
+                    Task::none()
+                };
                 if self.opts.bench.is_some() && self.bench.is_none() {
                     self.bench = Some(BenchRun { done: 0, next: 0, seq: 0, pending: false });
-                    return Task::perform(tokio::time::sleep(Duration::from_millis(500)), |_| Msg::BenchNext);
+                    return Task::batch([chats, Task::perform(tokio::time::sleep(Duration::from_millis(500)), |_| Msg::BenchNext)]);
                 }
+                return chats;
             }
             (Call::LiveSessions | Call::Sessions(_), Reply::Failed(reason)) => {
                 // Not asked again by itself: it would fail as fast as it was answered.

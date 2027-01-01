@@ -161,7 +161,8 @@ impl App {
             notices.signed_in();
         }
         self.read_list();
-        self.restore(Some(Scroller::List))
+        let chats = self.read_chats(0);
+        Task::batch([chats, self.restore(Some(Scroller::List))])
     }
 
     /// A subscription of a profile left has come: it ends there.

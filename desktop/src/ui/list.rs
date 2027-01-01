@@ -22,6 +22,8 @@ const TITLE_BYTES: usize = 120;
 const REPLY_BYTES: usize = 90;
 /// Runs read for one cron job at a time.
 const CRON_RUN_LIMIT: usize = 30;
+/// Non-cron conversations read per page from `GET /api/sessions` (server max is 100).
+const CHAT_PAGE_LIMIT: usize = 100;
 /// Room beside what scrolls for the scroll bar, which iced draws over it.
 const BAR: f32 = 14.0;
 
@@ -202,6 +204,24 @@ struct Found {
     failed: Option<(String, String)>,
 }
 
+/// Non-cron conversations read from `GET /api/sessions?order=recent&exclude_sources=cron`.
+/// `session.list` mixes cron runs into its 80-row window, so frequent cron runs crowd out older
+/// conversations; this feed keeps them independent, as the official desktop app does.
+#[derive(Debug, Default)]
+pub(super) struct StoredChats {
+    rows: Vec<SessionRow>,
+    /// Next offset to read if the server holds more non-cron conversations.
+    next_offset: Option<usize>,
+    /// At least one page was read for the current server and profile.
+    loaded: bool,
+    /// A request is on its way.
+    pending: bool,
+    /// The list changed while a request was on its way: page 0 is read again when it lands.
+    stale: bool,
+    /// Which `List::requested` generation last asked for page 0.
+    pub requested: u64,
+}
+
 #[derive(Default)]
 pub(super) struct List {
     query: String,
@@ -240,7 +260,10 @@ pub(super) struct List {
     pub deep: bool,
     /// Counts the searches typed, for the one that stands still.
     searches: u64,
+    /// What the Gateway found for a search.
     found: Found,
+    /// Non-cron conversations read from the dashboard REST API (`/api/sessions?exclude_sources=cron`).
+    pub chats: StoredChats,
     /// The conversation right-clicked, and where the menu of it is, once that is told.
     menu: Option<(String, Option<Point>)>,
 }
@@ -266,6 +289,8 @@ impl List {
         self.activities_read = false;
         self.activities.clear();
         self.stale = false;
+        self.chats.pending = false;
+        self.chats.stale = false;
         if let Some(acting) = self.acting.as_mut().filter(|a| a.busy) {
             acting.busy = false;
             acting.notice = Some("接続が切れました。変更されたかどうかは、一覧で確認してください。".into());
@@ -500,9 +525,110 @@ impl App {
         row.is_cron() || self.list.run_jobs.contains_key(&row.id)
     }
 
+    /// Non-cron conversations from the dashboard REST API (`/api/sessions?exclude_sources=cron`).
+    /// Keeps the Chats tab populated even when frequent cron runs fill `session.list`'s 80-row window.
+    pub(super) fn read_chats(&mut self, offset: usize) -> Task<Msg> {
+        if self.list.chats.pending {
+            if offset == 0 {
+                self.list.chats.stale = true;
+            }
+            return Task::none();
+        }
+        let Some((endpoint, auth)) = self.media_source() else {
+            return Task::none();
+        };
+        self.list.chats.pending = true;
+        if offset == 0 {
+            self.list.chats.stale = false;
+            self.list.chats.requested = self.list.requested;
+        }
+        let mut target = format!("/api/sessions?order=recent&exclude_sources=cron&limit={CHAT_PAGE_LIMIT}&offset={offset}");
+        if let Some(profile) = self.profiles.chosen.as_ref().filter(|p| !p.is_empty()) {
+            target.push_str(&format!("&profile={}", net::encode_query(profile)));
+        }
+        let epoch = self.image_epoch;
+        Task::perform(async move { net::api_json(&endpoint, &auth, &target).await }, move |result| {
+            Msg::StoredChats { offset, result, epoch }
+        })
+    }
+
+    pub(super) fn on_stored_chats(&mut self, offset: usize, result: Result<Value, String>) -> Task<Msg> {
+        self.list.chats.pending = false;
+        let parsed = result.ok().and_then(|value| transcript::stored_sessions(&value));
+        if let Some((mut rows, total)) = parsed {
+            let raw_count = rows.len();
+            rows.retain(|r| !self.is_cron_run(r));
+            let apart: Vec<SessionRow> = rows.iter().filter(|r| !self.sessions.iter().any(|s| s.id == r.id)).cloned().collect();
+            self.marks.listed_below(&apart);
+            let next = match total {
+                Some(total) if offset + raw_count < total && raw_count > 0 => Some(offset + raw_count),
+                _ => None,
+            };
+            if offset == 0 {
+                if self.list.chats.loaded && self.list.chats.rows.len() > CHAT_PAGE_LIMIT && next.is_some() {
+                    let floor = oldest(&rows).unwrap_or(f64::INFINITY);
+                    let fresh_ids: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+                    let below: Vec<SessionRow> = self
+                        .list
+                        .chats
+                        .rows
+                        .iter()
+                        .filter(|r| !fresh_ids.contains(r.id.as_str()) && r.last_active < floor)
+                        .cloned()
+                        .collect();
+                    rows.extend(below);
+                    let kept = rows.len();
+                    self.list.chats.rows = rows;
+                    self.list.chats.next_offset = total.and_then(|t| (kept < t).then_some(kept));
+                } else {
+                    self.list.chats.rows = rows;
+                    self.list.chats.next_offset = next;
+                }
+            } else {
+                add_new(&mut self.list.chats.rows, rows);
+                self.list.chats.next_offset = next;
+            }
+            self.list.chats.loaded = true;
+            self.settle_reveal();
+            self.check_unread();
+            self.drop_actions_of_the_gone();
+        }
+        if self.list.chats.stale {
+            return self.read_chats(0);
+        }
+        Task::none()
+    }
+
+    /// Non-cron conversations to show in the Chats tab: `self.sessions` (live/recent WS rows,
+    /// carrying `last_reply` and unsaved drafts) merged with `self.list.chats.rows` (from
+    /// `GET /api/sessions?exclude_sources=cron`), each once (`self.sessions` wins).
+    fn chat_rows(&self) -> Vec<&SessionRow> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut unsaved: Vec<&SessionRow> = Vec::new();
+        let mut saved: Vec<&SessionRow> = Vec::new();
+        for row in self.sessions.iter().filter(|r| !self.is_cron_run(r)) {
+            if seen.insert(&row.id) {
+                if self.unsaved(row) {
+                    unsaved.push(row);
+                } else {
+                    saved.push(row);
+                }
+            }
+        }
+        for row in self.list.chats.rows.iter().filter(|r| !self.is_cron_run(r)) {
+            if seen.insert(&row.id) {
+                saved.push(row);
+            }
+        }
+        saved.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+        unsaved.extend(saved);
+        unsaved
+    }
+
     /// The listed conversation with this id, among the conversations or a cron job's runs.
     pub(super) fn listed_row(&self, id: &str) -> Option<&SessionRow> {
         self.sessions.iter().find(|s| s.id == id)
+            .or_else(|| self.list.chats.rows.iter().find(|s| s.id == id))
             .or_else(|| self.list.runs.values().flatten().find(|s| s.id == id))
             .or_else(|| self.list.found.rows.iter().find(|s| s.id == id))
     }
@@ -555,12 +681,26 @@ impl App {
         }
     }
 
-    /// The rows the read marks and the failure checks go by: the listed conversations, and the
-    /// cron runs that only a job's run history names, each once (a listed row wins).
+    /// The rows the read marks and the failure checks go by: the listed conversations, non-cron
+    /// conversations only `/api/sessions` names, and the cron runs only a job's run history names,
+    /// each once (a listed row wins).
     pub(super) fn tracked_rows(&self) -> Vec<SessionRow> {
         let mut rows = self.sessions.clone();
+        rows.extend(self.chats_only_rows());
         rows.extend(self.history_only_rows());
         rows
+    }
+
+    /// Non-cron conversations that only `/api/sessions` names (pushed out of `session.list` by cron runs).
+    fn chats_only_rows(&self) -> Vec<SessionRow> {
+        let listed: HashSet<&str> = self.sessions.iter().map(|s| s.id.as_str()).collect();
+        self.list
+            .chats
+            .rows
+            .iter()
+            .filter(|r| !listed.contains(r.id.as_str()) && !self.is_cron_run(r))
+            .cloned()
+            .collect()
     }
 
     /// The cron runs that only a job's run history names, as last read, each once.
@@ -612,8 +752,9 @@ impl App {
         let query = self.list.query.trim().to_lowercase();
         // What the Gateway found is not looked through again: it also looks where a row does not say.
         let found = if query.is_empty() || self.list.found.query != query { &[][..] } else { &self.list.found.rows[..] };
-        let kept = self.sessions.iter().filter(|row| query.is_empty() || row.matches(&query) || found.iter().any(|f| f.id == row.id));
-        let found = found.iter().filter(|row| !self.sessions.iter().any(|s| s.id == row.id));
+        let chats = self.chat_rows();
+        let kept = chats.iter().copied().filter(|row| query.is_empty() || row.matches(&query) || found.iter().any(|f| f.id == row.id));
+        let found = found.iter().filter(|row| !chats.iter().any(|s| s.id == row.id));
         let mut rows: Vec<&SessionRow> = kept
             .chain(found)
             .filter(|row| !self.is_cron_run(row))
@@ -670,6 +811,11 @@ impl App {
             }
             ListMsg::FindAgain => self.find(),
             ListMsg::Older if self.found_now() => self.find_older(),
+            ListMsg::Older if self.list.chats.loaded => {
+                if let Some(offset) = self.list.chats.next_offset {
+                    return self.read_chats(offset);
+                }
+            }
             ListMsg::Older => self.read_older_list(),
             ListMsg::Menu(session) => {
                 if self.gateway.is_some() && self.listed_row(&session).is_some() {
@@ -1145,7 +1291,7 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.title.clone_from(&title);
                 }
-                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.rows).filter(|r| r.id == session) {
+                for run in self.list.chats.rows.iter_mut().chain(self.list.runs.values_mut().flatten()).chain(&mut self.list.found.rows).filter(|r| r.id == session) {
                     run.title.clone_from(&title);
                 }
                 if let Some(thread) = self.thread.as_mut().filter(|t| t.session_id == session) {
@@ -1156,7 +1302,7 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.pinned = pinned;
                 }
-                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.rows).filter(|r| r.id == session) {
+                for run in self.list.chats.rows.iter_mut().chain(self.list.runs.values_mut().flatten()).chain(&mut self.list.found.rows).filter(|r| r.id == session) {
                     run.pinned = pinned;
                 }
             }
@@ -1181,6 +1327,7 @@ impl App {
     /// Takes a conversation that is no more out of the list, and closes it if it is open.
     fn remove_conversation(&mut self, session: &str) {
         self.sessions.retain(|s| s.id != session);
+        self.list.chats.rows.retain(|s| s.id != session);
         self.list.found.rows.retain(|s| s.id != session);
         self.list.run_jobs.remove(session);
         for runs in self.list.runs.values_mut() {
@@ -1266,7 +1413,7 @@ impl App {
         }
         let status: Element<'_, Msg> = match &self.phase {
             Phase::Online => {
-                let chats = self.sessions.iter().filter(|s| !self.is_cron_run(s)).count();
+                let chats = self.chat_rows().len();
                 let cron = self.cron_run_rows().len();
                 text(format!("接続中 · 会話 {chats} 件 · cron {cron} 件")).size(13).style(text::secondary).into()
             }
@@ -1294,7 +1441,7 @@ impl App {
             let msg = Msg::List(ListMsg::Search(String::new()));
             self.tappable(text("×").size(16), msg, false, Length::Shrink, self.target([4, 8], [8, 12]))
         };
-        let active = self.sessions.iter().filter(|s| !self.is_cron_run(s) && self.activity(s) != Activity::Idle).count();
+        let active = self.chat_rows().into_iter().filter(|s| self.activity(s) != Activity::Idle).count();
         let active = if active == 0 { "実行中・要対応".to_string() } else { format!("実行中・要対応 {active}") };
         let chip = |label: String, filter: Filter| {
             let msg = Msg::List(ListMsg::Filter(filter));
@@ -1339,7 +1486,7 @@ impl App {
         let padding = self.target([6, 10], [12, 12]);
         let now = now();
         let rows = self.listed();
-        let chats = self.sessions.iter().filter(|s| !self.is_cron_run(s)).count();
+        let chats = self.chat_rows().len();
         let search_failed = self.search_failed();
         if let Some(reason) = search_failed {
             list = list.push(text(format!("検索できませんでした（{reason}）。読み込み済みの一覧だけを探しています。")).size(13).style(text::danger));
@@ -1359,12 +1506,14 @@ impl App {
             }
             list = list.push(self.session_entry(session, padding, now));
         }
-        let (older, reading) = if self.found_now() {
-            (&self.list.found.older, self.finding())
+        let (has_older, reading) = if self.found_now() {
+            (self.list.found.older.is_some(), self.finding())
+        } else if self.list.chats.loaded {
+            (self.list.chats.next_offset.is_some(), self.list.chats.pending)
         } else {
-            (&self.list.older, self.reading_older_list())
+            (self.list.older.is_some(), self.reading_older_list())
         };
-        if older.is_some() && self.list.filter != Filter::Active {
+        if has_older && self.list.filter != Filter::Active {
             let more = if reading {
                 container(text("読み込み中…").size(13).style(text::secondary)).padding(self.target([6, 10], [14, 12])).into()
             } else {
@@ -2486,5 +2635,56 @@ mod tests {
         }
         assert_eq!(ago(0.0, now), "");
         assert_eq!(ago(now + 30.0, now), "たった今", "a clock a little behind");
+    }
+
+    #[test]
+    fn stored_chats_fill_the_list_when_cron_runs_crowd_session_list() {
+        let mut t = Bench::new();
+        t.changed();
+        // session.list is crowded with cron runs and only 1 recent regular conversation.
+        let recent = SessionRow { last_reply: "最新の返事".into(), ..listed("recent", "日次運用世話役", 500.0) };
+        let cron = SessionRow { source: "cron".into(), ..listed("local-cron-1", "cron run", 490.0) };
+        t.read(vec![recent, cron]);
+        assert_eq!(t.ids(), ["recent"]);
+        // /api/sessions?exclude_sources=cron supplies older non-cron conversations.
+        let page0 = json!({
+            "sessions": [
+                {"id": "recent", "title": "日次運用世話役", "source": "gui", "message_count": 5, "last_active": 500.0},
+                {"id": "older1", "title": "昔の相談", "source": "cli", "message_count": 8, "last_active": 200.0},
+                {"id": "local-cron-2", "title": "should skip", "source": "cron", "message_count": 2, "last_active": 400.0}
+            ],
+            "total": 4,
+            "limit": 100,
+            "offset": 0
+        });
+        let epoch = t.app.image_epoch;
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(page0), epoch });
+        assert_eq!(t.ids(), ["recent", "older1"]);
+        // The WS row wins for shared ids so last_reply is preserved.
+        assert_eq!(t.app.listed_row("recent").unwrap().last_reply, "最新の返事");
+        // Older chats loaded from /api/sessions are not marked unread.
+        let older1 = t.app.listed_row("older1").unwrap().clone();
+        assert!(t.app.marks.badge(&older1).is_none());
+        assert_eq!(t.app.list.chats.next_offset, Some(3));
+        // Next page appends and clears next_offset at the end.
+        let page1 = json!({
+            "sessions": [
+                {"id": "older2", "title": "もっと昔", "source": "gui", "message_count": 3, "last_active": 100.0, "pinned": true}
+            ],
+            "total": 4,
+            "limit": 100,
+            "offset": 3
+        });
+        let _ = t.app.update(Msg::StoredChats { offset: 3, result: Ok(page1), epoch });
+        assert_eq!(t.ids(), ["older2", "recent", "older1"], "pinned first, then newest");
+        assert_eq!(t.app.list.chats.next_offset, None);
+        // Removing a conversation removes it from StoredChats too.
+        t.app.remove_conversation("older1");
+        assert_eq!(t.ids(), ["older2", "recent"]);
+        // Stale epoch replies are ignored.
+        t.app.forget_conversations();
+        let stale = json!({"sessions": [{"id": "ghost", "title": "stale", "last_active": 999.0}], "total": 1});
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(stale), epoch });
+        assert!(t.ids().is_empty());
     }
 }

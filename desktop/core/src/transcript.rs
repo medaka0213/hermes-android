@@ -879,8 +879,15 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
                 title: text(row, "title"),
                 preview: text(row, "preview"),
                 messages: row.get("message_count").and_then(Value::as_u64).unwrap_or(0),
-                running: row.get("running").and_then(Value::as_bool).unwrap_or(false),
-                last_active: ["last_active_at", "started_at"].iter().find_map(|k| row.get(k).and_then(Value::as_f64)).unwrap_or(0.0),
+                running: row
+                    .get("running")
+                    .and_then(Value::as_bool)
+                    .or_else(|| row.get("is_active").and_then(Value::as_bool))
+                    .unwrap_or(false),
+                last_active: ["last_active_at", "last_active", "started_at"]
+                    .iter()
+                    .find_map(|k| row.get(k).and_then(Value::as_f64))
+                    .unwrap_or(0.0),
                 pinned: row.get("pinned").and_then(Value::as_bool).unwrap_or(false),
                 cwd: text(row, "cwd"),
                 model: text(row, "model"),
@@ -891,6 +898,13 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
         })
         .collect();
     Some(rows)
+}
+
+/// Decodes `GET /api/sessions` (`sessions` plus optional `total` count). `None` when not a session list.
+pub fn stored_sessions(result: &Value) -> Option<(Vec<SessionRow>, Option<usize>)> {
+    let rows = sessions(result)?;
+    let total = result.get("total").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    Some((rows, total))
 }
 
 #[cfg(test)]
@@ -1235,6 +1249,25 @@ mod tests {
         assert!(todos[0].done && !todos[1].done && todos[1].in_progress && todos[2].done);
         assert_eq!(todo_title(&todos, false), "TODO // 2/3 完了 ▾");
         assert_eq!(todo_line(&todos[1]), "▸ Write tests");
+    }
+
+    #[test]
+    fn stored_sessions_decodes_rest_api_rows_and_total() {
+        let reply = json!({
+            "sessions": [
+                {"id": "local-1", "title": "最近の会話", "source": "cli", "message_count": 4, "is_active": true, "last_active": 300.0, "pinned": true},
+                {"id": "local-2", "title": "昔の会話", "source": "gui", "message_count": 2, "started_at": 100.0}
+            ],
+            "total": 42,
+            "limit": 100,
+            "offset": 0
+        });
+        let (rows, total) = stored_sessions(&reply).unwrap();
+        assert_eq!(total, Some(42));
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].id.as_str(), rows[0].running, rows[0].last_active, rows[0].pinned), ("local-1", true, 300.0, true));
+        assert_eq!((rows[1].id.as_str(), rows[1].running, rows[1].last_active, rows[1].pinned), ("local-2", false, 100.0, false));
+        assert_eq!(stored_sessions(&json!({})), None);
     }
 
 }
