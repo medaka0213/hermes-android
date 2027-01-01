@@ -1257,7 +1257,8 @@ impl App {
         let who = self.account.as_ref().map(|(endpoint, user)| format!("{user} @ {}", endpoint.host)).unwrap_or_default();
         let who = text(who).size(13).style(text::secondary).width(Fill);
         let show = Msg::Settings(settings::SettingsMsg::Show);
-        let show = self.tappable(text("設定").size(13), show, true, Length::Shrink, self.target([4, 10], [10, 12]));
+        let settings_label = if self.updater.has_update_badge() { "設定 ●" } else { "設定" };
+        let show = self.tappable(text(settings_label).size(13), show, true, Length::Shrink, self.target([4, 10], [10, 12]));
         let mut account = row![who, show].spacing(8).align_y(iced::Alignment::Center);
         if self.account.is_some() {
             let out = self.tappable(text("ログアウト").size(13), Msg::SignOut, true, Length::Shrink, self.target([4, 10], [10, 12]));
@@ -1276,6 +1277,7 @@ impl App {
             Some(error) => text(error.as_str()).size(12).style(text::danger).into(),
             None => Column::new().into(),
         };
+        let update_bar: Element<'_, Msg> = self.update_banner().unwrap_or_else(|| Column::new().into());
         let new: Element<'_, Msg> = if self.gateway.is_some() {
             self.action(text("＋ 新しい会話").size(13), Msg::NewChat, [5, 10])
         } else {
@@ -1324,7 +1326,7 @@ impl App {
         let tabs = row![tab("会話".into(), Tab::Chats), tab(cron_label, Tab::Cron)].spacing(4);
         let filters: Element<'_, Msg> = if self.list.tab == Tab::Chats { filters.into() } else { Column::new().into() };
         let search = row![search, clear].spacing(4).align_y(iced::Alignment::Center);
-        column![account, status, failed, self.profile_chips(), self.shared_banner(), new, tabs, search, filters]
+        column![account, status, failed, update_bar, self.profile_chips(), self.shared_banner(), new, tabs, search, filters]
             .spacing(6)
             .into()
     }

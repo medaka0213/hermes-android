@@ -77,6 +77,7 @@ fn main() -> iced::Result {
     opts.announce = Some(platform::announce);
     opts.announced = Some(platform::announced);
     opts.on_screen = Some(platform::on_screen);
+    opts.updater = platform::updater();
     #[cfg(target_os = "linux")]
     {
         opts.night = Some(platform::dark_desktop);

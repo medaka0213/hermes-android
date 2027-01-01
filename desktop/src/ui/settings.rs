@@ -111,6 +111,8 @@ pub(super) struct Settings {
     pub sidebar: f32,
     /// The desktop is told of a finished turn or a question in a conversation not on screen.
     pub announce: bool,
+    /// Check for newer releases automatically at startup.
+    pub check_updates: bool,
     /// Where the window was left.
     pub place: Option<Place>,
     path: Option<PathBuf>,
@@ -127,6 +129,7 @@ impl Default for Settings {
             scale: 1.0,
             sidebar: SIDEBAR_WIDTH,
             announce: true,
+            check_updates: true,
             place: None,
             path: None,
         }
@@ -178,6 +181,7 @@ impl Settings {
             scale: scale(&kept),
             sidebar: number(&kept, "sidebar").map_or(SIDEBAR_WIDTH, |w| w.clamp(SIDEBAR_MIN, SIDEBAR_MAX)),
             announce: kept.get("announce").and_then(Value::as_bool).unwrap_or(true),
+            check_updates: kept.get("check_updates").and_then(Value::as_bool).unwrap_or(true),
             place: place(&kept),
             path,
             ..Self::default()
@@ -196,6 +200,7 @@ impl Settings {
         kept["scale"] = json!(self.scale);
         kept["sidebar"] = json!(self.sidebar);
         kept["announce"] = json!(self.announce);
+        kept["check_updates"] = json!(self.check_updates);
         if let Some(Place { size, at, maximized }) = self.place {
             let mut window = json!({"w": size.width, "h": size.height, "maximized": maximized});
             if let Some((at, density)) = at {
@@ -307,6 +312,9 @@ impl App {
         panel = panel.push(text("文字サイズ").size(15)).push(scales.wrap());
         if let Some(notices) = self.notices_section() {
             panel = panel.push(notices);
+        }
+        if let Some(update) = self.update_section() {
+            panel = panel.push(update);
         }
         if self.opts.announce.is_some() {
             let mut chips = row![].spacing(4);
