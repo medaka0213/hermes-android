@@ -56,10 +56,12 @@ mod reply;
 mod settings;
 mod share;
 mod tasks;
+mod update;
 mod voice;
 
 pub use notices::{Notices, Reception};
 pub use settings::ThemeChoice;
+pub use update::{Available, UpdateFuture, Updater};
 pub use voice::{Voice, VoiceEvent};
 
 type MarkdownCache = hermes_core::cache::MarkdownCache<Markdown>;
@@ -169,6 +171,8 @@ pub struct Options {
     pub drop_images: Option<fn(u64, Vec<PathBuf>)>,
     /// Pictures the picker produced, once.
     pub picked: Option<fn() -> BoxStream<'static, Picked>>,
+    /// Checks for and installs newer releases (desktop only).
+    pub updater: Option<Arc<dyn Updater>>,
 }
 
 /// A picture the platform's picker returned. The bytes are not logged.
@@ -511,6 +515,8 @@ pub struct App {
     /// Newest pages asked for, and the newest of those whose rows are shown.
     reads: u64,
     applied_read: u64,
+    /// In-app update status and banner state.
+    updater: update::Panel,
 }
 
 /// Where the list's scroller is, and the sizes that bound it.
@@ -617,6 +623,8 @@ pub enum Msg {
     CronRuns { job: String, result: Result<serde_json::Value, String>, epoch: u64, sent: u64 },
     /// The settings.
     Settings(settings::SettingsMsg),
+    /// Update checking and installation.
+    Update(update::UpdateMsg),
     /// The system went dark or light.
     SystemTheme(iced::theme::Mode),
     /// Time to ask the desktop whether it is dark, and the answer.
@@ -814,6 +822,7 @@ impl App {
             read: Vec::new(),
             reads: 0,
             applied_read: 0,
+            updater: update::Panel::default(),
             opts,
         };
         app.watch_insets();
@@ -837,8 +846,9 @@ impl App {
         if app.opts.night.is_none() {
             task = Task::batch([task, iced::system::theme().map(Msg::SystemTheme)]);
         }
+        let check_update = app.check_update_at_start();
         let focus = app.focus_sign_in();
-        (app, Task::batch([task, focus]))
+        (app, Task::batch([task, check_update, focus]))
     }
 
     /// At start: connects with the saved session, unless the command line names another server or
@@ -1730,6 +1740,7 @@ impl App {
             Msg::CronRuns { job, result, sent, .. } => self.on_cron_runs_sent(job, result, sent),
             Msg::Notify(msg) => self.notice_update(msg),
             Msg::Settings(msg) => return self.settings_update(msg),
+            Msg::Update(msg) => return self.update_msg(msg),
             Msg::SystemTheme(mode) => self.system_theme(mode),
             // Read off the interface's thread: asking the desktop may take a moment.
             Msg::Night => return self.ask_night(),

@@ -17,9 +17,11 @@ use iced::futures::stream::BoxStream;
 use crate::ui::Picked;
 
 mod shell;
+mod update;
 mod voice;
 
 pub use shell::{announce, announced, drop_images, on_screen, paste_images};
+pub use update::updater;
 pub use voice::voice;
 
 #[derive(Debug)]

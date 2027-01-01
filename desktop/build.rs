@@ -7,6 +7,9 @@ use std::path::Path;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=android/apk/build.gradle");
+    let version = read_gradle_version().unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_default());
+    println!("cargo:rustc-env=HERMES_VERSION={version}");
     let target = |name: &str| std::env::var(name).unwrap_or_default();
     if target("CARGO_CFG_TARGET_OS") != "windows" || target("CARGO_CFG_TARGET_ENV") != "msvc" {
         return;
@@ -15,6 +18,20 @@ fn main() {
     let out = Path::new(&target("OUT_DIR")).join("icon.res");
     std::fs::write(&out, resources(&icon)).expect("icon.res");
     println!("cargo:rustc-link-arg-bins={}", out.display());
+}
+
+fn read_gradle_version() -> Option<String> {
+    let text = std::fs::read_to_string("android/apk/build.gradle").ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("versionName '")
+            && let Some(ver) = rest.strip_suffix('\'')
+            && !ver.is_empty()
+        {
+            return Some(ver.to_string());
+        }
+    }
+    None
 }
 
 /// The pictures of an `.ico` file as icon resources, and the group (1) that names them.

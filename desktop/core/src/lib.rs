@@ -17,5 +17,6 @@ pub mod reason;
 pub mod session;
 pub mod tasks;
 pub mod transcript;
+pub mod update;
 pub mod voice;
 pub mod watch;
