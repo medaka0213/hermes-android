@@ -566,9 +566,10 @@ impl App {
             target.push_str(&format!("&profile={}", net::encode_query(profile)));
         }
         let epoch = self.image_epoch;
+        let generation = self.generation;
         let sent = self.marks.stamp();
         Task::perform(async move { net::api_json(&endpoint, &auth, &target).await }, move |result| {
-            Msg::StoredChats { offset, result, epoch, sent }
+            Msg::StoredChats { offset, result, epoch, generation, sent }
         })
     }
 
@@ -1336,7 +1337,8 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.title.clone_from(&title);
                 }
-                for run in self.list.chats.rows.iter_mut().chain(self.list.runs.values_mut().flatten()).chain(&mut self.list.found.rows).filter(|r| r.id == session) {
+                let staged = self.list.chats.recheck.iter_mut().flat_map(|(rows, _)| rows.iter_mut());
+                for run in self.list.chats.rows.iter_mut().chain(staged).chain(self.list.runs.values_mut().flatten()).chain(&mut self.list.found.rows).filter(|r| r.id == session) {
                     run.title.clone_from(&title);
                 }
                 if let Some(thread) = self.thread.as_mut().filter(|t| t.session_id == session) {
@@ -1347,7 +1349,8 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.pinned = pinned;
                 }
-                for run in self.list.chats.rows.iter_mut().chain(self.list.runs.values_mut().flatten()).chain(&mut self.list.found.rows).filter(|r| r.id == session) {
+                let staged = self.list.chats.recheck.iter_mut().flat_map(|(rows, _)| rows.iter_mut());
+                for run in self.list.chats.rows.iter_mut().chain(staged).chain(self.list.runs.values_mut().flatten()).chain(&mut self.list.found.rows).filter(|r| r.id == session) {
                     run.pinned = pinned;
                 }
             }
@@ -1373,6 +1376,9 @@ impl App {
     fn remove_conversation(&mut self, session: &str) {
         self.sessions.retain(|s| s.id != session);
         self.list.chats.rows.retain(|s| s.id != session);
+        if let Some((staged, _)) = &mut self.list.chats.recheck {
+            staged.retain(|s| s.id != session);
+        }
         self.list.found.rows.retain(|s| s.id != session);
         self.list.run_jobs.remove(session);
         for runs in self.list.runs.values_mut() {
@@ -2782,8 +2788,9 @@ mod tests {
             "offset": 0
         });
         let epoch = t.app.image_epoch;
+        let generation = t.app.generation;
         let sent = t.app.marks.stamp();
-        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(page0), epoch, sent });
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(page0), epoch, generation, sent });
         assert_eq!(t.ids(), ["recent", "older1"]);
         // The WS row wins for shared ids so last_reply is preserved.
         assert_eq!(t.app.listed_row("recent").unwrap().last_reply, "最新の返事");
@@ -2801,7 +2808,7 @@ mod tests {
             "offset": 3
         });
         let sent = t.app.marks.stamp();
-        let _ = t.app.update(Msg::StoredChats { offset: 3, result: Ok(page1), epoch, sent });
+        let _ = t.app.update(Msg::StoredChats { offset: 3, result: Ok(page1), epoch, generation, sent });
         assert_eq!(t.ids(), ["older2", "recent", "older1"], "pinned first, then newest");
         assert_eq!(t.app.list.chats.next_offset, None);
         // Viewing and leaving a REST-only conversation settles its mark on the subsequent refresh.
@@ -2823,16 +2830,21 @@ mod tests {
             "limit": 100,
             "offset": 0
         });
-        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(refreshed), epoch, sent: sent_after_leave });
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(refreshed), epoch, generation, sent: sent_after_leave });
         let older1_after = t.app.listed_row("older1").unwrap().clone();
         assert!(t.app.marks.badge(&older1_after).is_none(), "just-left REST-only chat settles read");
         // Removing a conversation removes it from StoredChats too.
         t.app.remove_conversation("older1");
         assert_eq!(t.ids(), ["older2", "recent"]);
+        // Stale connection generation replies are ignored without overwriting current rows.
+        t.app.generation += 1;
+        let stale_gen = json!({"sessions": [{"id": "pre-disconnect", "title": "old", "last_active": 999.0}], "total": 1});
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(stale_gen), epoch, generation, sent: t.app.marks.stamp() });
+        assert_eq!(t.ids(), ["older2", "recent"]);
         // Stale epoch replies are ignored.
         t.app.forget_conversations();
         let stale = json!({"sessions": [{"id": "ghost", "title": "stale", "last_active": 999.0}], "total": 1});
-        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(stale), epoch, sent: t.app.marks.stamp() });
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(stale), epoch, generation: t.app.generation, sent: t.app.marks.stamp() });
         assert!(t.ids().is_empty());
     }
 
@@ -2864,8 +2876,9 @@ mod tests {
         let _ = app.on_gateway(Event::Connected { handle, cookies: None });
         // REST /api/sessions arrives BEFORE the first WebSocket session.list finishes.
         let epoch = app.image_epoch;
+        let generation = app.generation;
         let rest = json!({"sessions": [{"id": "chat-1", "title": "会話", "source": "gui", "message_count": 3, "last_active": 200.0}], "total": 1});
-        let _ = app.update(Msg::StoredChats { offset: 0, result: Ok(rest), epoch, sent: app.marks.stamp() });
+        let _ = app.update(Msg::StoredChats { offset: 0, result: Ok(rest), epoch, generation, sent: app.marks.stamp() });
         assert!(!app.marks.has_scope(), "REST must not create marks scope before first WS list");
         // Now the first WS list arrives with a cron run absent from REST.
         let mut next_call = || {
@@ -2893,7 +2906,7 @@ mod tests {
             ],
             "total": 2
         });
-        let _ = app.update(Msg::StoredChats { offset: 0, result: Ok(rest2), epoch, sent: app.marks.stamp() });
+        let _ = app.update(Msg::StoredChats { offset: 0, result: Ok(rest2), epoch, generation, sent: app.marks.stamp() });
         let new_row = app.listed_row("new-offline").unwrap().clone();
         let old_row = app.listed_row("old-pushed").unwrap().clone();
         assert_eq!(app.marks.badge(&new_row), Some(marks::Badge::Unread));
@@ -2904,19 +2917,23 @@ mod tests {
     fn revalidating_multi_page_stored_chats_stages_until_complete() {
         let mut t = Bench::new();
         let epoch = t.app.image_epoch;
+        let generation = t.app.generation;
         // Pre-populate > CHAT_PAGE_LIMIT rows to simulate a reader scrolled into page 2.
         let initial: Vec<SessionRow> = (0..120).map(|i| listed(&format!("s{i}"), &format!("t{i}"), (1000 - i) as f64)).collect();
         t.app.list.chats.rows = initial;
         t.app.list.chats.loaded = true;
         // Page 0 of a refresh arrives (only 100 rows, more on server): visible rows must not shrink yet.
         let page0_json: Vec<Value> = (0..100).map(|i| json!({"id": format!("s{i}"), "title": format!("t{i}"), "last_active": (1000 - i) as f64})).collect();
-        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(json!({"sessions": page0_json, "total": 119})), epoch, sent: t.app.marks.stamp() });
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(json!({"sessions": page0_json, "total": 119})), epoch, generation, sent: t.app.marks.stamp() });
         assert_eq!(t.app.list.chats.rows.len(), 120, "displayed rows stay intact while staging");
         assert!(t.app.list.chats.recheck.is_some());
-        // Page 1 arrives with 19 rows (1 deleted on server): now swaps atomically to 119 rows.
+        // Deleting a staged row mid-revalidation removes it from staged rows too so it won't resurrect.
+        t.app.remove_conversation("s0");
+        // Page 1 arrives with 19 rows (1 deleted on server): now swaps atomically without s0.
         let page1_json: Vec<Value> = (100..119).map(|i| json!({"id": format!("s{i}"), "title": format!("t{i}"), "last_active": (1000 - i) as f64})).collect();
-        let _ = t.app.update(Msg::StoredChats { offset: 100, result: Ok(json!({"sessions": page1_json, "total": 119})), epoch, sent: t.app.marks.stamp() });
-        assert_eq!(t.app.list.chats.rows.len(), 119);
+        let _ = t.app.update(Msg::StoredChats { offset: 100, result: Ok(json!({"sessions": page1_json, "total": 119})), epoch, generation, sent: t.app.marks.stamp() });
+        assert_eq!(t.app.list.chats.rows.len(), 118);
+        assert!(!t.app.list.chats.rows.iter().any(|r| r.id == "s0"), "deleted row stays removed");
         assert_eq!(t.app.list.chats.next_offset, None);
         assert!(t.app.list.chats.recheck.is_none());
     }

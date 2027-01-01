@@ -622,7 +622,7 @@ pub enum Msg {
     /// One cron job's runs, as read over HTTP for that job and account.
     CronRuns { job: String, result: Result<serde_json::Value, String>, epoch: u64, sent: u64 },
     /// Non-cron conversations read over HTTP from `/api/sessions?exclude_sources=cron`.
-    StoredChats { offset: usize, result: Result<serde_json::Value, String>, epoch: u64, sent: u64 },
+    StoredChats { offset: usize, result: Result<serde_json::Value, String>, epoch: u64, generation: u64, sent: u64 },
     /// The settings.
     Settings(settings::SettingsMsg),
     /// Update checking and installation.
@@ -1747,7 +1747,7 @@ impl App {
             Msg::List(msg) => return self.list_update(msg),
             Msg::CronRuns { epoch, .. } if epoch != self.image_epoch => {}
             Msg::CronRuns { job, result, sent, .. } => self.on_cron_runs_sent(job, result, sent),
-            Msg::StoredChats { epoch, .. } if epoch != self.image_epoch => {}
+            Msg::StoredChats { epoch, generation, .. } if epoch != self.image_epoch || generation != self.generation => {}
             Msg::StoredChats { offset, result, sent, .. } => return self.on_stored_chats(offset, result, sent),
             Msg::Notify(msg) => self.notice_update(msg),
             Msg::Settings(msg) => return self.settings_update(msg),
