@@ -264,6 +264,8 @@ pub(super) struct List {
     found: Found,
     /// Non-cron conversations read from the dashboard REST API (`/api/sessions?exclude_sources=cron`).
     pub chats: StoredChats,
+    /// Current scroll offset of the list viewport, for skipping off-screen rows.
+    pub scroll_y: f32,
     /// The conversation right-clicked, and where the menu of it is, once that is told.
     menu: Option<(String, Option<Point>)>,
 }
@@ -523,6 +525,17 @@ impl App {
     /// mark it as cron.
     pub(super) fn is_cron_run(&self, row: &SessionRow) -> bool {
         row.is_cron() || self.list.run_jobs.contains_key(&row.id)
+    }
+
+    pub(super) fn has_loaded_chats(&self) -> bool {
+        self.list.chats.loaded
+    }
+
+    pub(super) fn read_older_chats(&mut self) -> Task<Msg> {
+        match self.list.chats.next_offset {
+            Some(offset) => self.read_chats(offset),
+            None => Task::none(),
+        }
     }
 
     /// Non-cron conversations from the dashboard REST API (`/api/sessions?exclude_sources=cron`).
@@ -1497,14 +1510,37 @@ impl App {
         if rows.is_empty() && chats > 0 && search_failed.is_none() {
             list = list.push(text("条件に一致する会話がありません").size(13).style(text::secondary));
         }
+        let mut items: Vec<ListItem<'_>> = Vec::with_capacity(rows.len() + 6);
+        let mut heights: Vec<f32> = Vec::with_capacity(rows.len() + 6);
         let mut under = None;
         for session in rows {
             let heading = section(session, now);
             if under.replace(heading) != Some(heading) {
-                let above = Padding { top: 8.0, right: 10.0, bottom: 2.0, left: 10.0 };
-                list = list.push(container(text(heading).size(12).style(text::secondary)).padding(above));
+                items.push(ListItem::Heading(heading));
+                heights.push(28.0);
             }
-            list = list.push(self.session_entry(session, padding, now));
+            let h = row_height(session, self.opts.touch);
+            items.push(ListItem::Row(session));
+            heights.push(h);
+        }
+        let screen = self.list_sizes.map(|(b, _)| b.height).unwrap_or(self.height).max(400.0);
+        let (first, end, above, below) = list_visible_range(&heights, self.list.scroll_y, screen);
+        if above > 0.0 {
+            list = list.push(space::vertical().height(above));
+        }
+        for item in &items[first..end] {
+            match item {
+                ListItem::Heading(heading) => {
+                    let pad = Padding { top: 8.0, right: 10.0, bottom: 2.0, left: 10.0 };
+                    list = list.push(container(text(*heading).size(12).style(text::secondary)).padding(pad));
+                }
+                ListItem::Row(session) => {
+                    list = list.push(self.session_entry(session, padding, now));
+                }
+            }
+        }
+        if below > 0.0 {
+            list = list.push(space::vertical().height(below));
         }
         let (has_older, reading) = if self.found_now() {
             (self.list.found.older.is_some(), self.finding())
@@ -1808,6 +1844,47 @@ impl App {
         }
         panel.into()
     }
+}
+
+enum ListItem<'a> {
+    Heading(&'static str),
+    Row(&'a SessionRow),
+}
+
+/// Estimated height (including 2 px column spacing) of one conversation row, for skipping
+/// off-screen entries.
+fn row_height(row: &SessionRow, touch: bool) -> f32 {
+    let has_reply = !row.last_reply.trim().is_empty();
+    match (touch, has_reply) {
+        (false, false) => 56.0,
+        (false, true) => 74.0,
+        (true, false) => 70.0,
+        (true, true) => 88.0,
+    }
+}
+
+/// Which slice of `heights` is near the viewport `[offset, offset + screen]`, plus the pixel
+/// heights of the skipped items above and below it.
+fn list_visible_range(heights: &[f32], offset: f32, screen: f32) -> (usize, usize, f32, f32) {
+    let n = heights.len();
+    let screen = screen.max(400.0);
+    let low = (offset - screen).max(0.0);
+    let high = offset + screen * 2.0;
+    let mut i = 0;
+    let mut above = 0.0;
+    while i < n && above + heights[i] <= low {
+        above += heights[i];
+        i += 1;
+    }
+    let first = i;
+    let mut covered = above;
+    while i < n && covered < high {
+        covered += heights[i];
+        i += 1;
+    }
+    let end = i;
+    let below: f32 = heights[end..].iter().sum();
+    (first, end, above, below)
 }
 
 /// A cron job and its runs among the listed conversations.
@@ -2686,5 +2763,20 @@ mod tests {
         let stale = json!({"sessions": [{"id": "ghost", "title": "stale", "last_active": 999.0}], "total": 1});
         let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(stale), epoch });
         assert!(t.ids().is_empty());
+    }
+
+    #[test]
+    fn list_visible_range_skips_offscreen_rows_with_spacers() {
+        let heights = vec![60.0; 200]; // 12,000 px total
+        let (first, end, above, below) = list_visible_range(&heights, 0.0, 500.0);
+        assert_eq!(first, 0);
+        assert_eq!(above, 0.0);
+        assert!(end < 30, "only top rows plus overscan built, got {end}");
+        assert!(below > 0.0);
+        let (first, end, above, below) = list_visible_range(&heights, 6_000.0, 500.0);
+        assert!(first > 70 && end < 130, "middle slice only: {first}..{end}");
+        assert!(above > 0.0 && below > 0.0);
+        let total = above + heights[first..end].iter().sum::<f32>() + below;
+        assert!((total - 12_000.0).abs() < 0.01);
     }
 }

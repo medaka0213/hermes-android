@@ -1177,10 +1177,15 @@ impl App {
     }
 
     /// The list was scrolled near its end.
-    fn list_near_end(&mut self) {
-        if self.list.shows_all() {
-            self.read_older_list();
+    fn list_near_end(&mut self) -> Task<Msg> {
+        if !self.list.shows_all() {
+            return Task::none();
         }
+        if self.has_loaded_chats() {
+            return self.read_older_chats();
+        }
+        self.read_older_list();
+        Task::none()
     }
 
     /// Follows one finger: how far it moved (for taps and long presses) and how fast it left (for
@@ -1612,11 +1617,12 @@ impl App {
                 if self.list_sizes.is_none_or(|known| known == sizes) {
                     self.list_offset = view.offset;
                 }
+                self.list.scroll_y = view.offset;
                 self.list_sizes = Some(sizes);
                 // Near the end, what comes after is read before it is reached.
                 let left = view.content.height - view.bounds.height - view.offset;
                 if view.offset > 0.0 && left < 200.0 {
-                    self.list_near_end();
+                    return self.list_near_end();
                 }
             }
             Msg::Insets(now) => {
