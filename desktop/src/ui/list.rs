@@ -212,6 +212,8 @@ pub(super) struct StoredChats {
     rows: Vec<SessionRow>,
     /// Next offset to read if the server holds more non-cron conversations.
     next_offset: Option<usize>,
+    /// Furthest server offset (`offset + step`) loaded so far, independent of client-side filtering.
+    fetched_offset: usize,
     /// At least one page was read for the current server and profile.
     loaded: bool,
     /// A request is on its way.
@@ -581,7 +583,8 @@ impl App {
         self.list.chats.pending = false;
         let parsed = result.ok().and_then(|value| transcript::stored_sessions(&value));
         let mut continue_at: Option<usize> = None;
-        if let Some((mut rows, raw_count, total)) = parsed {
+        if let Some((mut rows, step, total)) = parsed {
+            let step = step.min(CHAT_PAGE_LIMIT);
             rows.retain(|r| !self.is_cron_run(r));
             let apart: Vec<SessionRow> = rows.iter().filter(|r| !self.sessions.iter().any(|s| s.id == r.id)).cloned().collect();
             // Do not create the marks scope before the first WebSocket list baselines all rows
@@ -598,39 +601,44 @@ impl App {
                 self.marks.listed_below(&older_only);
                 self.marks.listed_apart(&apart, sent);
             }
+            let reached = offset + step;
             let next = match total {
-                Some(total) if offset + raw_count < total && raw_count > 0 => Some(offset + raw_count),
+                Some(total) if reached < total && step > 0 => Some(reached),
                 _ => None,
             };
             if offset == 0 {
-                let prev_len = if self.list.chats.loaded { self.list.chats.rows.len() } else { 0 };
-                if prev_len > CHAT_PAGE_LIMIT {
+                let prev_depth = if self.list.chats.loaded { self.list.chats.fetched_offset } else { 0 };
+                if prev_depth > CHAT_PAGE_LIMIT {
                     if let Some(next_off) = next {
-                        self.list.chats.recheck = Some((rows, prev_len));
+                        self.list.chats.recheck = Some((rows, prev_depth));
                         continue_at = Some(next_off);
                     } else {
                         self.list.chats.rows = rows;
                         self.list.chats.next_offset = None;
+                        self.list.chats.fetched_offset = reached;
                     }
                 } else {
                     self.list.chats.rows = rows;
                     self.list.chats.next_offset = next;
+                    self.list.chats.fetched_offset = reached;
                 }
-            } else if let Some((mut staged, until)) = self.list.chats.recheck.take() {
+            } else if let Some((mut staged, until_offset)) = self.list.chats.recheck.take() {
                 add_new(&mut staged, rows);
                 match next {
-                    Some(next_off) if staged.len() < until => {
-                        self.list.chats.recheck = Some((staged, until));
+                    Some(next_off) if next_off < until_offset => {
+                        self.list.chats.recheck = Some((staged, until_offset));
                         continue_at = Some(next_off);
                     }
                     next => {
                         self.list.chats.rows = staged;
                         self.list.chats.next_offset = next;
+                        self.list.chats.fetched_offset = reached;
                     }
                 }
             } else {
                 add_new(&mut self.list.chats.rows, rows);
                 self.list.chats.next_offset = next;
+                self.list.chats.fetched_offset = self.list.chats.fetched_offset.max(reached);
             }
             self.list.chats.loaded = true;
             self.settle_reveal();
@@ -2947,6 +2955,7 @@ mod tests {
         // Pre-populate > CHAT_PAGE_LIMIT rows to simulate a reader scrolled into page 2.
         let initial: Vec<SessionRow> = (0..120).map(|i| listed(&format!("s{i}"), &format!("t{i}"), (1000 - i) as f64)).collect();
         t.app.list.chats.rows = initial;
+        t.app.list.chats.fetched_offset = 120;
         t.app.list.chats.loaded = true;
         // Page 0 of a refresh arrives (only 100 rows, more on server): visible rows must not shrink yet.
         let page0_json: Vec<Value> = (0..100).map(|i| json!({"id": format!("s{i}"), "title": format!("t{i}"), "last_active": (1000 - i) as f64})).collect();
