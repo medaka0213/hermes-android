@@ -581,8 +581,7 @@ impl App {
         self.list.chats.pending = false;
         let parsed = result.ok().and_then(|value| transcript::stored_sessions(&value));
         let mut continue_at: Option<usize> = None;
-        if let Some((mut rows, total)) = parsed {
-            let raw_count = rows.len();
+        if let Some((mut rows, raw_count, total)) = parsed {
             rows.retain(|r| !self.is_cron_run(r));
             let apart: Vec<SessionRow> = rows.iter().filter(|r| !self.sessions.iter().any(|s| s.id == r.id)).cloned().collect();
             // Do not create the marks scope before the first WebSocket list baselines all rows
@@ -851,7 +850,6 @@ impl App {
             }
             ListMsg::Search(query) => {
                 self.list.query = query;
-                self.list.scroll_y = 0.0;
                 self.list.searches += 1;
                 let search = self.list.searches;
                 if !self.list.query.trim().is_empty() && self.gateway.is_some() {
@@ -891,10 +889,7 @@ impl App {
                 let _ = self.list_update(ListMsg::Open(session));
                 return self.list_update(*msg);
             }
-            ListMsg::Filter(filter) => {
-                self.list.filter = filter;
-                self.list.scroll_y = 0.0;
-            }
+            ListMsg::Filter(filter) => self.list.filter = filter,
             ListMsg::Open(session) => {
                 if self.gateway.is_some() && self.listed_row(&session).is_some() {
                     self.fling = None;

@@ -900,11 +900,19 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
     Some(rows)
 }
 
-/// Decodes `GET /api/sessions` (`sessions` plus optional `total` count). `None` when not a session list.
-pub fn stored_sessions(result: &Value) -> Option<(Vec<SessionRow>, Option<usize>)> {
-    let rows = sessions(result)?;
+/// Decodes `GET /api/sessions` (`sessions` excluding archived rows, raw server page length for
+/// `offset` advancement, and optional `total` count). `None` when not a session list.
+pub fn stored_sessions(result: &Value) -> Option<(Vec<SessionRow>, usize, Option<usize>)> {
+    let raw = result.get("sessions")?.as_array()?;
+    let raw_count = raw.len();
+    let kept: Vec<Value> = raw
+        .iter()
+        .filter(|row| row.get("archived").and_then(Value::as_bool) != Some(true))
+        .cloned()
+        .collect();
+    let rows = sessions(&serde_json::json!({"sessions": kept}))?;
     let total = result.get("total").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
-    Some((rows, total))
+    Some((rows, raw_count, total))
 }
 
 #[cfg(test)]
@@ -1256,14 +1264,15 @@ mod tests {
         let reply = json!({
             "sessions": [
                 {"id": "local-1", "title": "最近の会話", "source": "cli", "message_count": 4, "is_active": true, "last_active": 300.0, "pinned": true},
-                {"id": "local-2", "title": "昔の会話", "source": "gui", "message_count": 2, "started_at": 100.0}
+                {"id": "local-2", "title": "昔の会話", "source": "gui", "message_count": 2, "started_at": 100.0},
+                {"id": "local-3", "title": "アーカイブ済み固定", "source": "gui", "message_count": 2, "pinned": true, "archived": true, "last_active": 400.0}
             ],
             "total": 42,
             "limit": 100,
             "offset": 0
         });
-        let (rows, total) = stored_sessions(&reply).unwrap();
-        assert_eq!(total, Some(42));
+        let (rows, raw_count, total) = stored_sessions(&reply).unwrap();
+        assert_eq!((raw_count, total), (3, Some(42)));
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].id.as_str(), rows[0].running, rows[0].last_active, rows[0].pinned), ("local-1", true, 300.0, true));
         assert_eq!((rows[1].id.as_str(), rows[1].running, rows[1].last_active, rows[1].pinned), ("local-2", false, 100.0, false));
