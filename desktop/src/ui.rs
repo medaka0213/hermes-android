@@ -966,6 +966,7 @@ impl App {
             self.context = Some(context);
         }
         self.generation += 1;
+        self.list.cancel_chats();
         self.gateway = None;
         self.calls.clear();
         self.phase = Phase::Connecting;

@@ -290,14 +290,18 @@ impl List {
         self.tab == Tab::Chats && self.filter == Filter::All && self.query.trim().is_empty()
     }
 
+    pub fn cancel_chats(&mut self) {
+        self.chats.pending = false;
+        self.chats.stale = false;
+        self.chats.recheck = None;
+    }
+
     pub fn disconnected(&mut self) {
         self.menu = None;
         self.activities_read = false;
         self.activities.clear();
         self.stale = false;
-        self.chats.pending = false;
-        self.chats.stale = false;
-        self.chats.recheck = None;
+        self.cancel_chats();
         if let Some(acting) = self.acting.as_mut().filter(|a| a.busy) {
             acting.busy = false;
             acting.notice = Some("接続が切れました。変更されたかどうかは、一覧で確認してください。".into());
@@ -635,6 +639,10 @@ impl App {
             self.drop_actions_of_the_gone();
         } else {
             self.list.chats.recheck = None;
+        }
+        if self.phase != Phase::Online {
+            self.list.cancel_chats();
+            return Task::none();
         }
         if self.list.chats.stale {
             return self.read_chats(0);
