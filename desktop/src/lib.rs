@@ -51,6 +51,11 @@ pub fn run(opts: ui::Options, started: Instant, size: (f32, f32)) -> iced::Resul
         window.min_size = Some(iced::Size::new(360.0, 320.0));
         window.icon = iced::window::icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64).ok();
     }
+    #[cfg(target_os = "linux")]
+    {
+        // Matches the installed .desktop file so Wayland and X11 group the window and show its icon.
+        window.platform_specific.application_id = "io.github.medaka0213.hermes.lite".into();
+    }
     // A desktop window is remembered as it closes; Android's is not closed this way.
     let touch = opts.touch;
     iced::application(move || ui::App::new(opts.clone(), started), ui::App::update, ui::App::view)

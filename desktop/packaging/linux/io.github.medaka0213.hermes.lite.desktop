@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Hermes Lite
+GenericName=Hermes Agent Client
+Comment=Unofficial lightweight client for Hermes Agent
+Exec=hermes-desktop
+TryExec=hermes-desktop
+Icon=hermes-lite
+Terminal=false
+Categories=Network;Chat;
+Keywords=hermes;agent;chat;gateway;
+StartupWMClass=io.github.medaka0213.hermes.lite
