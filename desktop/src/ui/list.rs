@@ -1573,7 +1573,20 @@ impl App {
             heights.push(row_height(session, self.opts.touch));
         }
         let screen = self.list_sizes.map(|(b, _)| b.height).unwrap_or(self.height).max(400.0);
-        let (first, end, above, below) = list_visible_range(&heights, LIST_ROW_SPACING, self.list.scroll_y, screen);
+        // In touch mode `head` and `rows` share the scroller, so subtract the header's height
+        // before slicing `rows`.
+        let rows_height = if heights.is_empty() {
+            0.0
+        } else {
+            heights.iter().sum::<f32>() + LIST_ROW_SPACING * (heights.len() - 1) as f32
+        };
+        let head_offset = if self.opts.touch {
+            self.list_sizes.map(|(_, c)| (c.height - rows_height).max(0.0)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let (first, end, above, below) =
+            list_visible_range(&heights, LIST_ROW_SPACING, (self.list.scroll_y - head_offset).max(0.0), screen);
         if above > 0.0 {
             list = list.push(space::vertical().height(above));
         }
