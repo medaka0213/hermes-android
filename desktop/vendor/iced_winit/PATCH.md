@@ -2,13 +2,15 @@
 
 This is `iced_winit` 0.14.1 as published on crates.io (MIT, Copyright 2019 Héctor Ramón, Iced
 contributors; see `LICENSE`), used through `[patch.crates-io]` in `desktop/Cargo.toml` so that the
-client also runs on Android (issues #29 and #31). Every change is marked `PATCH
-(hermes-android)`. Apart from the lint line in `Cargo.toml` and the three places that reach a
-window's surface through `window::surface_mut` (which on Windows and Linux always gives it), the
-changes are under `cfg(target_os = "android")`: Windows and Linux behave as the released code.
+client also runs on Android (issues #29 and #31) and handles IME preedit ranges safely on all
+platforms. Every change is marked `PATCH (hermes-android)`. Apart from the lint line in
+`Cargo.toml`, the three places that reach a window's surface through `window::surface_mut` (which
+on Windows and Linux always gives it), and the IME preedit selection normalization, the changes are
+under `cfg(target_os = "android")`.
 
 | Where | Change | Why |
 | --- | --- | --- |
+| `src/preedit.rs` (new), `src/conversion.rs` (`Ime::Preedit`), `src/window.rs` (`Preedit::update`) | Normalizes IME preedit selection ranges (`start <= end`, clamped to `content.len()` and UTF-8 char boundaries) before slicing | Wayland IMEs (`zwp_text_input_v3`) can send inverted preedit cursor ranges (`cursor_begin > cursor_end`), which panicked with `byte range starts at N but ends at M` |
 | `src/android.rs` (new), `lib.rs` `run` | `android::set_app` keeps the `AndroidApp` from `android_main`; `run` builds the event loop with it | winit cannot make an event loop on Android without the activity, and `run` gives no way to pass one |
 | `lib.rs` `Runner` (`resumed`, `deferred`, `next_control`) | A window asked for before the first `resumed` is made when it comes | Before that there is no native window, and the tiny-skia compositor panics making a surface without one |
 | `window.rs` `Window::surface`, `surface_mut`; `lib.rs` `Runner::suspended`, `run_instance` (`Suspended`, `Resumed`, redraws) | On Android a window's surface is an `Option`: dropped on `Suspended` (before winit's `suspended` returns), made again on the next `Resumed`; nothing is drawn in between | Android destroys the native window when the app goes to the background, and winit asks for every surface on it to be gone by then; drawing to the old one, or remaking it while there is none, panics |
