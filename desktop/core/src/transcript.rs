@@ -880,7 +880,10 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
                 preview: text(row, "preview"),
                 messages: row.get("message_count").and_then(Value::as_u64).unwrap_or(0),
                 running: row.get("running").and_then(Value::as_bool).unwrap_or(false),
-                last_active: ["last_active_at", "started_at"].iter().find_map(|k| row.get(k).and_then(Value::as_f64)).unwrap_or(0.0),
+                last_active: ["last_active_at", "last_active", "started_at"]
+                    .iter()
+                    .find_map(|k| row.get(k).and_then(Value::as_f64))
+                    .unwrap_or(0.0),
                 pinned: row.get("pinned").and_then(Value::as_bool).unwrap_or(false),
                 cwd: text(row, "cwd"),
                 model: text(row, "model"),
@@ -891,6 +894,26 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
         })
         .collect();
     Some(rows)
+}
+
+/// Decodes `GET /api/sessions` (`sessions` excluding archived rows, page step bounded by `limit`
+/// so extra pinned rows appended by `include_pinned=True` do not over-advance `offset`, and
+/// optional `total` count). `None` when not a session list.
+pub fn stored_sessions(result: &Value) -> Option<(Vec<SessionRow>, usize, Option<usize>)> {
+    let raw = result.get("sessions")?.as_array()?;
+    let limit = result.get("limit").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    let step = match limit {
+        Some(limit) => raw.len().min(limit),
+        None => raw.len(),
+    };
+    let kept: Vec<Value> = raw
+        .iter()
+        .filter(|row| row.get("archived").and_then(Value::as_bool) != Some(true))
+        .cloned()
+        .collect();
+    let rows = sessions(&serde_json::json!({"sessions": kept}))?;
+    let total = result.get("total").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    Some((rows, step, total))
 }
 
 #[cfg(test)]
@@ -1235,6 +1258,26 @@ mod tests {
         assert!(todos[0].done && !todos[1].done && todos[1].in_progress && todos[2].done);
         assert_eq!(todo_title(&todos, false), "TODO // 2/3 完了 ▾");
         assert_eq!(todo_line(&todos[1]), "▸ Write tests");
+    }
+
+    #[test]
+    fn stored_sessions_decodes_rest_api_rows_and_total() {
+        let reply = json!({
+            "sessions": [
+                {"id": "local-1", "title": "最近の会話", "source": "cli", "message_count": 4, "is_active": true, "last_active": 300.0, "pinned": true},
+                {"id": "local-2", "title": "昔の会話", "source": "gui", "message_count": 2, "started_at": 100.0},
+                {"id": "local-3", "title": "アーカイブ済み固定", "source": "gui", "message_count": 2, "pinned": true, "archived": true, "last_active": 400.0}
+            ],
+            "total": 42,
+            "limit": 2,
+            "offset": 0
+        });
+        let (rows, step, total) = stored_sessions(&reply).unwrap();
+        assert_eq!((step, total), (2, Some(42)), "pinned extras do not exceed limit");
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].id.as_str(), rows[0].running, rows[0].last_active, rows[0].pinned), ("local-1", false, 300.0, true));
+        assert_eq!((rows[1].id.as_str(), rows[1].running, rows[1].last_active, rows[1].pinned), ("local-2", false, 100.0, false));
+        assert_eq!(stored_sessions(&json!({})), None);
     }
 
 }

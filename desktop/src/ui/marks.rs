@@ -172,6 +172,11 @@ impl Marks {
         self.ticks
     }
 
+    /// Whether the current server/profile scope already has a baseline from the first list read.
+    pub fn has_scope(&self) -> bool {
+        self.all.contains_key(&self.scope)
+    }
+
     /// Notes one row: `first` when it comes with the first list; `just_left` when what it holds
     /// was on screen.
     fn note(&mut self, row: &SessionRow, first: bool, just_left: bool) {

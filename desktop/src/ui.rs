@@ -621,6 +621,8 @@ pub enum Msg {
     List(list::ListMsg),
     /// One cron job's runs, as read over HTTP for that job and account.
     CronRuns { job: String, result: Result<serde_json::Value, String>, epoch: u64, sent: u64 },
+    /// Non-cron conversations read over HTTP from `/api/sessions?exclude_sources=cron`.
+    StoredChats { offset: usize, result: Result<serde_json::Value, String>, epoch: u64, generation: u64, sent: u64 },
     /// The settings.
     Settings(settings::SettingsMsg),
     /// Update checking and installation.
@@ -964,6 +966,7 @@ impl App {
             self.context = Some(context);
         }
         self.generation += 1;
+        self.list.cancel_chats();
         self.gateway = None;
         self.calls.clear();
         self.phase = Phase::Connecting;
@@ -1175,10 +1178,15 @@ impl App {
     }
 
     /// The list was scrolled near its end.
-    fn list_near_end(&mut self) {
-        if self.list.shows_all() {
-            self.read_older_list();
+    fn list_near_end(&mut self) -> Task<Msg> {
+        if !self.list.shows_all() {
+            return Task::none();
         }
+        if self.has_loaded_chats() {
+            return self.read_older_chats();
+        }
+        self.read_older_list();
+        Task::none()
     }
 
     /// Follows one finger: how far it moved (for taps and long presses) and how fast it left (for
@@ -1464,7 +1472,8 @@ impl App {
 
     /// Records what the list says is new, and asks whether the unread ones ended in failure.
     fn check_unread(&mut self) {
-        let apart = self.history_only_rows();
+        let mut apart = self.history_only_rows();
+        apart.extend(self.chats_only_rows());
         self.marks.listed_with(&self.sessions, &apart, self.list.requested, self.list.older.is_some());
         self.check_more();
     }
@@ -1610,11 +1619,12 @@ impl App {
                 if self.list_sizes.is_none_or(|known| known == sizes) {
                     self.list_offset = view.offset;
                 }
+                self.list.scroll_y = view.offset;
                 self.list_sizes = Some(sizes);
                 // Near the end, what comes after is read before it is reached.
                 let left = view.content.height - view.bounds.height - view.offset;
                 if view.offset > 0.0 && left < 200.0 {
-                    self.list_near_end();
+                    return self.list_near_end();
                 }
             }
             Msg::Insets(now) => {
@@ -1738,6 +1748,8 @@ impl App {
             Msg::List(msg) => return self.list_update(msg),
             Msg::CronRuns { epoch, .. } if epoch != self.image_epoch => {}
             Msg::CronRuns { job, result, sent, .. } => self.on_cron_runs_sent(job, result, sent),
+            Msg::StoredChats { epoch, generation, .. } if epoch != self.image_epoch || generation != self.generation => {}
+            Msg::StoredChats { offset, result, sent, .. } => return self.on_stored_chats(offset, result, sent),
             Msg::Notify(msg) => self.notice_update(msg),
             Msg::Settings(msg) => return self.settings_update(msg),
             Msg::Update(msg) => return self.update_msg(msg),
@@ -1970,10 +1982,16 @@ impl App {
                 if first && !self.startup_reported {
                     self.list_pending_draw = true;
                 }
+                let chats = if self.list.chats.requested != self.list.requested {
+                    self.read_chats(0)
+                } else {
+                    Task::none()
+                };
                 if self.opts.bench.is_some() && self.bench.is_none() {
                     self.bench = Some(BenchRun { done: 0, next: 0, seq: 0, pending: false });
-                    return Task::perform(tokio::time::sleep(Duration::from_millis(500)), |_| Msg::BenchNext);
+                    return Task::batch([chats, Task::perform(tokio::time::sleep(Duration::from_millis(500)), |_| Msg::BenchNext)]);
                 }
+                return chats;
             }
             (Call::LiveSessions | Call::Sessions(_), Reply::Failed(reason)) => {
                 // Not asked again by itself: it would fail as fast as it was answered.

@@ -22,6 +22,8 @@ const TITLE_BYTES: usize = 120;
 const REPLY_BYTES: usize = 90;
 /// Runs read for one cron job at a time.
 const CRON_RUN_LIMIT: usize = 30;
+/// Non-cron conversations read per page from `GET /api/sessions` (server max is 100).
+const CHAT_PAGE_LIMIT: usize = 100;
 /// Room beside what scrolls for the scroll bar, which iced draws over it.
 const BAR: f32 = 14.0;
 
@@ -202,6 +204,30 @@ struct Found {
     failed: Option<(String, String)>,
 }
 
+/// Non-cron conversations read from `GET /api/sessions?order=recent&exclude_sources=cron`.
+/// `session.list` mixes cron runs into its 80-row window, so frequent cron runs crowd out older
+/// conversations; this feed keeps them independent, as the official desktop app does.
+#[derive(Debug, Default)]
+pub(super) struct StoredChats {
+    rows: Vec<SessionRow>,
+    /// Next offset to read if the server holds more non-cron conversations.
+    next_offset: Option<usize>,
+    /// Furthest server offset (`offset + step`) loaded so far, independent of client-side filtering.
+    fetched_offset: usize,
+    /// At least one page was read for the current server and profile.
+    loaded: bool,
+    /// A request is on its way.
+    pending: bool,
+    /// The list changed while a request was on its way: page 0 is read again when it lands.
+    stale: bool,
+    /// When refreshing from page 0 after the reader had loaded further pages, accumulate the
+    /// refreshed pages here until revalidation reaches the previously loaded length (or the end),
+    /// then swap atomically so the scrollable content never shrinks mid-refresh.
+    recheck: Option<(Vec<SessionRow>, usize)>,
+    /// Which `List::requested` generation last asked for page 0.
+    pub requested: u64,
+}
+
 #[derive(Default)]
 pub(super) struct List {
     query: String,
@@ -240,7 +266,12 @@ pub(super) struct List {
     pub deep: bool,
     /// Counts the searches typed, for the one that stands still.
     searches: u64,
+    /// What the Gateway found for a search.
     found: Found,
+    /// Non-cron conversations read from the dashboard REST API (`/api/sessions?exclude_sources=cron`).
+    pub chats: StoredChats,
+    /// Current scroll offset of the list viewport, for skipping off-screen rows.
+    pub scroll_y: f32,
     /// The conversation right-clicked, and where the menu of it is, once that is told.
     menu: Option<(String, Option<Point>)>,
 }
@@ -261,11 +292,18 @@ impl List {
         self.tab == Tab::Chats && self.filter == Filter::All && self.query.trim().is_empty()
     }
 
+    pub fn cancel_chats(&mut self) {
+        self.chats.pending = false;
+        self.chats.stale = false;
+        self.chats.recheck = None;
+    }
+
     pub fn disconnected(&mut self) {
         self.menu = None;
         self.activities_read = false;
         self.activities.clear();
         self.stale = false;
+        self.cancel_chats();
         if let Some(acting) = self.acting.as_mut().filter(|a| a.busy) {
             acting.busy = false;
             acting.notice = Some("接続が切れました。変更されたかどうかは、一覧で確認してください。".into());
@@ -500,9 +538,158 @@ impl App {
         row.is_cron() || self.list.run_jobs.contains_key(&row.id)
     }
 
+    pub(super) fn has_loaded_chats(&self) -> bool {
+        self.list.chats.loaded
+    }
+
+    pub(super) fn read_older_chats(&mut self) -> Task<Msg> {
+        match self.list.chats.next_offset {
+            Some(offset) => self.read_chats(offset),
+            None => Task::none(),
+        }
+    }
+
+    /// Non-cron conversations from the dashboard REST API (`/api/sessions?exclude_sources=cron`).
+    /// Keeps the Chats tab populated even when frequent cron runs fill `session.list`'s 80-row window.
+    pub(super) fn read_chats(&mut self, offset: usize) -> Task<Msg> {
+        if self.list.chats.pending {
+            if offset == 0 {
+                self.list.chats.stale = true;
+            }
+            return Task::none();
+        }
+        let Some((endpoint, auth)) = self.media_source() else {
+            return Task::none();
+        };
+        self.list.chats.pending = true;
+        if offset == 0 {
+            self.list.chats.stale = false;
+            self.list.chats.recheck = None;
+            self.list.chats.requested = self.list.requested;
+        }
+        let mut target = format!("/api/sessions?order=recent&exclude_sources=cron&limit={CHAT_PAGE_LIMIT}&offset={offset}");
+        if let Some(profile) = self.profiles.chosen.as_ref().filter(|p| !p.is_empty()) {
+            target.push_str(&format!("&profile={}", net::encode_query(profile)));
+        }
+        let epoch = self.image_epoch;
+        let generation = self.generation;
+        let sent = self.marks.stamp();
+        Task::perform(async move { net::api_json(&endpoint, &auth, &target).await }, move |result| {
+            Msg::StoredChats { offset, result, epoch, generation, sent }
+        })
+    }
+
+    pub(super) fn on_stored_chats(&mut self, offset: usize, result: Result<Value, String>, sent: u64) -> Task<Msg> {
+        self.list.chats.pending = false;
+        let parsed = result.ok().and_then(|value| transcript::stored_sessions(&value));
+        let mut continue_at: Option<usize> = None;
+        if let Some((mut rows, step, total)) = parsed {
+            let step = step.min(CHAT_PAGE_LIMIT);
+            rows.retain(|r| !self.is_cron_run(r));
+            let apart: Vec<SessionRow> = rows.iter().filter(|r| !self.sessions.iter().any(|s| s.id == r.id)).cloned().collect();
+            // Do not create the marks scope before the first WebSocket list baselines all rows
+            // (including cron runs). Once the scope exists, only rows strictly older than the
+            // WebSocket window (or on offset > 0) are baselined as already-old; newer rows remain
+            // eligible to be marked unread by `listed_apart`.
+            if self.marks.has_scope() {
+                let floor = oldest(&self.sessions);
+                let older_only: Vec<SessionRow> = apart
+                    .iter()
+                    .filter(|r| offset > 0 || floor.is_some_and(|f| r.last_active <= f))
+                    .cloned()
+                    .collect();
+                self.marks.listed_below(&older_only);
+                self.marks.listed_apart(&apart, sent);
+            }
+            let reached = offset + step;
+            let next = match total {
+                Some(total) if reached < total && step > 0 => Some(reached),
+                _ => None,
+            };
+            if offset == 0 {
+                let prev_depth = if self.list.chats.loaded { self.list.chats.fetched_offset } else { 0 };
+                if prev_depth > CHAT_PAGE_LIMIT {
+                    if let Some(next_off) = next {
+                        self.list.chats.recheck = Some((rows, prev_depth));
+                        continue_at = Some(next_off);
+                    } else {
+                        self.list.chats.rows = rows;
+                        self.list.chats.next_offset = None;
+                        self.list.chats.fetched_offset = reached;
+                    }
+                } else {
+                    self.list.chats.rows = rows;
+                    self.list.chats.next_offset = next;
+                    self.list.chats.fetched_offset = reached;
+                }
+            } else if let Some((mut staged, until_offset)) = self.list.chats.recheck.take() {
+                add_new(&mut staged, rows);
+                match next {
+                    Some(next_off) if next_off < until_offset => {
+                        self.list.chats.recheck = Some((staged, until_offset));
+                        continue_at = Some(next_off);
+                    }
+                    next => {
+                        self.list.chats.rows = staged;
+                        self.list.chats.next_offset = next;
+                        self.list.chats.fetched_offset = reached;
+                    }
+                }
+            } else {
+                add_new(&mut self.list.chats.rows, rows);
+                self.list.chats.next_offset = next;
+                self.list.chats.fetched_offset = self.list.chats.fetched_offset.max(reached);
+            }
+            self.list.chats.loaded = true;
+            self.settle_reveal();
+            self.check_more();
+            self.drop_actions_of_the_gone();
+        } else {
+            self.list.chats.recheck = None;
+        }
+        if self.phase != Phase::Online {
+            self.list.cancel_chats();
+            return Task::none();
+        }
+        if self.list.chats.stale {
+            return self.read_chats(0);
+        }
+        if let Some(next_off) = continue_at {
+            return self.read_chats(next_off);
+        }
+        Task::none()
+    }
+
+    /// Non-cron conversations to show in the Chats tab: `self.sessions` (live/recent WS rows,
+    /// carrying `last_reply` and unsaved drafts) merged with `self.list.chats.rows` (from
+    /// `GET /api/sessions?exclude_sources=cron`), each once (`self.sessions` wins).
+    fn chat_rows(&self) -> Vec<&SessionRow> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut unsaved: Vec<&SessionRow> = Vec::new();
+        let mut saved: Vec<&SessionRow> = Vec::new();
+        for row in self.sessions.iter().filter(|r| !self.is_cron_run(r)) {
+            if seen.insert(&row.id) {
+                if self.unsaved(row) {
+                    unsaved.push(row);
+                } else {
+                    saved.push(row);
+                }
+            }
+        }
+        for row in self.list.chats.rows.iter().filter(|r| !self.is_cron_run(r)) {
+            if seen.insert(&row.id) {
+                saved.push(row);
+            }
+        }
+        saved.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+        unsaved.extend(saved);
+        unsaved
+    }
+
     /// The listed conversation with this id, among the conversations or a cron job's runs.
     pub(super) fn listed_row(&self, id: &str) -> Option<&SessionRow> {
         self.sessions.iter().find(|s| s.id == id)
+            .or_else(|| self.list.chats.rows.iter().find(|s| s.id == id))
             .or_else(|| self.list.runs.values().flatten().find(|s| s.id == id))
             .or_else(|| self.list.found.rows.iter().find(|s| s.id == id))
     }
@@ -555,12 +742,26 @@ impl App {
         }
     }
 
-    /// The rows the read marks and the failure checks go by: the listed conversations, and the
-    /// cron runs that only a job's run history names, each once (a listed row wins).
+    /// The rows the read marks and the failure checks go by: the listed conversations, non-cron
+    /// conversations only `/api/sessions` names, and the cron runs only a job's run history names,
+    /// each once (a listed row wins).
     pub(super) fn tracked_rows(&self) -> Vec<SessionRow> {
         let mut rows = self.sessions.clone();
+        rows.extend(self.chats_only_rows());
         rows.extend(self.history_only_rows());
         rows
+    }
+
+    /// Non-cron conversations that only `/api/sessions` names (pushed out of `session.list` by cron runs).
+    pub(super) fn chats_only_rows(&self) -> Vec<SessionRow> {
+        let listed: HashSet<&str> = self.sessions.iter().map(|s| s.id.as_str()).collect();
+        self.list
+            .chats
+            .rows
+            .iter()
+            .filter(|r| !listed.contains(r.id.as_str()) && !self.is_cron_run(r))
+            .cloned()
+            .collect()
     }
 
     /// The cron runs that only a job's run history names, as last read, each once.
@@ -612,8 +813,9 @@ impl App {
         let query = self.list.query.trim().to_lowercase();
         // What the Gateway found is not looked through again: it also looks where a row does not say.
         let found = if query.is_empty() || self.list.found.query != query { &[][..] } else { &self.list.found.rows[..] };
-        let kept = self.sessions.iter().filter(|row| query.is_empty() || row.matches(&query) || found.iter().any(|f| f.id == row.id));
-        let found = found.iter().filter(|row| !self.sessions.iter().any(|s| s.id == row.id));
+        let chats = self.chat_rows();
+        let kept = chats.iter().copied().filter(|row| query.is_empty() || row.matches(&query) || found.iter().any(|f| f.id == row.id));
+        let found = found.iter().filter(|row| !chats.iter().any(|s| s.id == row.id));
         let mut rows: Vec<&SessionRow> = kept
             .chain(found)
             .filter(|row| !self.is_cron_run(row))
@@ -670,6 +872,11 @@ impl App {
             }
             ListMsg::FindAgain => self.find(),
             ListMsg::Older if self.found_now() => self.find_older(),
+            ListMsg::Older if self.list.chats.loaded => {
+                if let Some(offset) = self.list.chats.next_offset {
+                    return self.read_chats(offset);
+                }
+            }
             ListMsg::Older => self.read_older_list(),
             ListMsg::Menu(session) => {
                 if self.gateway.is_some() && self.listed_row(&session).is_some() {
@@ -1145,7 +1352,8 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.title.clone_from(&title);
                 }
-                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.rows).filter(|r| r.id == session) {
+                let staged = self.list.chats.recheck.iter_mut().flat_map(|(rows, _)| rows.iter_mut());
+                for run in self.list.chats.rows.iter_mut().chain(staged).chain(self.list.runs.values_mut().flatten()).chain(&mut self.list.found.rows).filter(|r| r.id == session) {
                     run.title.clone_from(&title);
                 }
                 if let Some(thread) = self.thread.as_mut().filter(|t| t.session_id == session) {
@@ -1156,7 +1364,8 @@ impl App {
                 if let Some(row) = self.sessions.iter_mut().find(|s| s.id == session) {
                     row.pinned = pinned;
                 }
-                for run in self.list.runs.values_mut().flatten().chain(&mut self.list.found.rows).filter(|r| r.id == session) {
+                let staged = self.list.chats.recheck.iter_mut().flat_map(|(rows, _)| rows.iter_mut());
+                for run in self.list.chats.rows.iter_mut().chain(staged).chain(self.list.runs.values_mut().flatten()).chain(&mut self.list.found.rows).filter(|r| r.id == session) {
                     run.pinned = pinned;
                 }
             }
@@ -1181,6 +1390,10 @@ impl App {
     /// Takes a conversation that is no more out of the list, and closes it if it is open.
     fn remove_conversation(&mut self, session: &str) {
         self.sessions.retain(|s| s.id != session);
+        self.list.chats.rows.retain(|s| s.id != session);
+        if let Some((staged, _)) = &mut self.list.chats.recheck {
+            staged.retain(|s| s.id != session);
+        }
         self.list.found.rows.retain(|s| s.id != session);
         self.list.run_jobs.remove(session);
         for runs in self.list.runs.values_mut() {
@@ -1266,7 +1479,7 @@ impl App {
         }
         let status: Element<'_, Msg> = match &self.phase {
             Phase::Online => {
-                let chats = self.sessions.iter().filter(|s| !self.is_cron_run(s)).count();
+                let chats = self.chat_rows().len();
                 let cron = self.cron_run_rows().len();
                 text(format!("接続中 · 会話 {chats} 件 · cron {cron} 件")).size(13).style(text::secondary).into()
             }
@@ -1294,7 +1507,7 @@ impl App {
             let msg = Msg::List(ListMsg::Search(String::new()));
             self.tappable(text("×").size(16), msg, false, Length::Shrink, self.target([4, 8], [8, 12]))
         };
-        let active = self.sessions.iter().filter(|s| !self.is_cron_run(s) && self.activity(s) != Activity::Idle).count();
+        let active = self.chat_rows().into_iter().filter(|s| self.activity(s) != Activity::Idle).count();
         let active = if active == 0 { "実行中・要対応".to_string() } else { format!("実行中・要対応 {active}") };
         let chip = |label: String, filter: Filter| {
             let msg = Msg::List(ListMsg::Filter(filter));
@@ -1339,7 +1552,7 @@ impl App {
         let padding = self.target([6, 10], [12, 12]);
         let now = now();
         let rows = self.listed();
-        let chats = self.sessions.iter().filter(|s| !self.is_cron_run(s)).count();
+        let chats = self.chat_rows().len();
         let search_failed = self.search_failed();
         if let Some(reason) = search_failed {
             list = list.push(text(format!("検索できませんでした（{reason}）。読み込み済みの一覧だけを探しています。")).size(13).style(text::danger));
@@ -1350,21 +1563,59 @@ impl App {
         if rows.is_empty() && chats > 0 && search_failed.is_none() {
             list = list.push(text("条件に一致する会話がありません").size(13).style(text::secondary));
         }
+        let mut items: Vec<ListItem<'_>> = Vec::with_capacity(rows.len() + 6);
+        let mut heights: Vec<f32> = Vec::with_capacity(rows.len() + 6);
         let mut under = None;
         for session in rows {
             let heading = section(session, now);
             if under.replace(heading) != Some(heading) {
-                let above = Padding { top: 8.0, right: 10.0, bottom: 2.0, left: 10.0 };
-                list = list.push(container(text(heading).size(12).style(text::secondary)).padding(above));
+                items.push(ListItem::Heading(heading));
+                heights.push(HEADING_HEIGHT);
             }
-            list = list.push(self.session_entry(session, padding, now));
+            items.push(ListItem::Row(session));
+            heights.push(row_height(session, self.opts.touch));
         }
-        let (older, reading) = if self.found_now() {
-            (&self.list.found.older, self.finding())
+        let screen = self.list_sizes.map(|(b, _)| b.height).unwrap_or(self.height).max(400.0);
+        // In touch mode `head` and `rows` share the scroller, so subtract the header's height
+        // before slicing `rows`.
+        let rows_height = if heights.is_empty() {
+            0.0
         } else {
-            (&self.list.older, self.reading_older_list())
+            heights.iter().sum::<f32>() + LIST_ROW_SPACING * (heights.len() - 1) as f32
         };
-        if older.is_some() && self.list.filter != Filter::Active {
+        let head_offset = if self.opts.touch {
+            self.list_sizes.map(|(_, c)| (c.height - rows_height).max(0.0)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let (first, end, above, below) =
+            list_visible_range(&heights, LIST_ROW_SPACING, (self.list.scroll_y - head_offset).max(0.0), screen);
+        if above > 0.0 {
+            list = list.push(space::vertical().height(above));
+        }
+        for item in &items[first..end] {
+            match item {
+                ListItem::Heading(heading) => {
+                    let pad = Padding { top: 8.0, right: 10.0, bottom: 2.0, left: 10.0 };
+                    list = list.push(container(text(*heading).size(12).style(text::secondary)).padding(pad).height(HEADING_HEIGHT).clip(true));
+                }
+                ListItem::Row(session) => {
+                    let h = row_height(session, self.opts.touch);
+                    list = list.push(container(self.session_entry(session, padding, now)).height(h).clip(true));
+                }
+            }
+        }
+        if below > 0.0 {
+            list = list.push(space::vertical().height(below));
+        }
+        let (has_older, reading) = if self.found_now() {
+            (self.list.found.older.is_some(), self.finding())
+        } else if self.list.chats.loaded {
+            (self.list.chats.next_offset.is_some(), self.list.chats.pending)
+        } else {
+            (self.list.older.is_some(), self.reading_older_list())
+        };
+        if has_older && self.list.filter != Filter::Active {
             let more = if reading {
                 container(text("読み込み中…").size(13).style(text::secondary)).padding(self.target([6, 10], [14, 12])).into()
             } else {
@@ -1403,11 +1654,11 @@ impl App {
             let count = format!("{} 件", session.messages);
             let about = if when.is_empty() { count } else { format!("{when} · {count}") };
             detail = detail.push(text(about).size(12).style(text::secondary));
-            let mut label = column![text(format!("{pin}{}", name_of(session))).size(14), detail].spacing(2);
+            let mut label = column![text(format!("{pin}{}", name_of(session))).size(14).wrapping(text::Wrapping::None), detail].spacing(2);
             // Without the Markdown marks: it is read here, not rendered.
             let reply = one_line(&plain(&session.last_reply), REPLY_BYTES);
             if !reply.is_empty() {
-                label = label.push(text(reply).size(12).style(text::secondary));
+                label = label.push(text(reply).size(12).style(text::secondary).wrapping(text::Wrapping::None));
             }
             let open = self.tappable(label, Msg::Select(session.id.clone()), selected, Fill, padding);
             let open = crate::access::choice(open, selected);
@@ -1659,6 +1910,64 @@ impl App {
         }
         panel.into()
     }
+}
+
+const LIST_ROW_SPACING: f32 = 2.0;
+const HEADING_HEIGHT: f32 = 28.0;
+
+enum ListItem<'a> {
+    Heading(&'static str),
+    Row(&'a SessionRow),
+}
+
+/// Fixed height of one conversation row, matching the `container(...).height(h).clip(true)` box
+/// so virtual spacers above/below keep exact scroll geometry.
+fn row_height(row: &SessionRow, touch: bool) -> f32 {
+    let has_reply = !one_line(&plain(&row.last_reply), REPLY_BYTES).is_empty();
+    match (touch, has_reply) {
+        (false, false) => 54.0,
+        (false, true) => 72.0,
+        (true, false) => 68.0,
+        (true, true) => 86.0,
+    }
+}
+
+/// Which slice of `heights` is near the viewport `[offset, offset + screen]`, plus the exact
+/// spacer heights above and below it (accounting for `spacing` between column children).
+fn list_visible_range(heights: &[f32], spacing: f32, offset: f32, screen: f32) -> (usize, usize, f32, f32) {
+    let n = heights.len();
+    if n == 0 {
+        return (0, 0, 0.0, 0.0);
+    }
+    let screen = screen.max(400.0);
+    let total_height: f32 = heights.iter().sum::<f32>() + spacing * (n - 1) as f32;
+    let offset = offset.clamp(0.0, (total_height - screen).max(0.0));
+    let low = (offset - screen).max(0.0);
+    let high = offset + screen * 2.0;
+    let mut i = 0;
+    let mut top = 0.0;
+    while i < n && top + heights[i] + spacing <= low {
+        top += heights[i] + spacing;
+        i += 1;
+    }
+    let first = i;
+    let mut covered = top;
+    while i < n && covered < high {
+        covered += heights[i] + spacing;
+        i += 1;
+    }
+    let end = i;
+    // The column inserts `spacing` after the `above` spacer (if present) and before the `below`
+    // spacer (if present), so each spacer's own height is the sum of skipped item strides minus
+    // that one spacing gap.
+    let above = if first > 0 { (top - spacing).max(0.0) } else { 0.0 };
+    let below = if end < n {
+        let skipped: f32 = heights[end..].iter().map(|h| h + spacing).sum();
+        (skipped - spacing).max(0.0)
+    } else {
+        0.0
+    };
+    (first, end, above, below)
 }
 
 /// A cron job and its runs among the listed conversations.
@@ -2486,5 +2795,181 @@ mod tests {
         }
         assert_eq!(ago(0.0, now), "");
         assert_eq!(ago(now + 30.0, now), "たった今", "a clock a little behind");
+    }
+
+    #[test]
+    fn stored_chats_fill_the_list_when_cron_runs_crowd_session_list() {
+        let mut t = Bench::new();
+        t.changed();
+        // session.list is crowded with cron runs and only 1 recent regular conversation.
+        let recent = SessionRow { last_reply: "最新の返事".into(), ..listed("recent", "日次運用世話役", 500.0) };
+        let cron = SessionRow { source: "cron".into(), ..listed("local-cron-1", "cron run", 490.0) };
+        t.read(vec![recent, cron]);
+        assert_eq!(t.ids(), ["recent"]);
+        // /api/sessions?exclude_sources=cron supplies older non-cron conversations.
+        let page0 = json!({
+            "sessions": [
+                {"id": "recent", "title": "日次運用世話役", "source": "gui", "message_count": 5, "last_active": 500.0},
+                {"id": "older1", "title": "昔の相談", "source": "cli", "message_count": 8, "last_active": 200.0},
+                {"id": "local-cron-2", "title": "should skip", "source": "cron", "message_count": 2, "last_active": 400.0}
+            ],
+            "total": 4,
+            "limit": 100,
+            "offset": 0
+        });
+        let epoch = t.app.image_epoch;
+        let generation = t.app.generation;
+        let sent = t.app.marks.stamp();
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(page0), epoch, generation, sent });
+        assert_eq!(t.ids(), ["recent", "older1"]);
+        // The WS row wins for shared ids so last_reply is preserved.
+        assert_eq!(t.app.listed_row("recent").unwrap().last_reply, "最新の返事");
+        // Older chats loaded from /api/sessions are not marked unread.
+        let older1 = t.app.listed_row("older1").unwrap().clone();
+        assert!(t.app.marks.badge(&older1).is_none());
+        assert_eq!(t.app.list.chats.next_offset, Some(3));
+        // Next page appends and clears next_offset at the end.
+        let page1 = json!({
+            "sessions": [
+                {"id": "older2", "title": "もっと昔", "source": "gui", "message_count": 3, "last_active": 100.0, "pinned": true}
+            ],
+            "total": 4,
+            "limit": 100,
+            "offset": 3
+        });
+        let sent = t.app.marks.stamp();
+        let _ = t.app.update(Msg::StoredChats { offset: 3, result: Ok(page1), epoch, generation, sent });
+        assert_eq!(t.ids(), ["older2", "recent", "older1"], "pinned first, then newest");
+        assert_eq!(t.app.list.chats.next_offset, None);
+        // Viewing and leaving a REST-only conversation settles its mark on the subsequent refresh.
+        let _ = t.app.update(Msg::Select("older1".into()));
+        let (id, _) = t.call("session.transcript");
+        let page = Page { session_id: "older1".into(), rows: 0, entries: Vec::new(), trailing: Work::default(), next_cursor: None, reset: false, frame_bytes: 0, markdown: Vec::new() };
+        t.answer(id, Reply::Transcript(Box::new(page)));
+        // Mark the loaded conversation as viewed on screen before leaving it.
+        let _ = t.app.update(Msg::List(ListMsg::Search(String::new())));
+        let _ = t.app.update(Msg::Select("recent".into()));
+        let sent_after_leave = t.app.marks.stamp();
+        let refreshed = json!({
+            "sessions": [
+                {"id": "recent", "title": "日次運用世話役", "source": "gui", "message_count": 5, "last_active": 500.0},
+                {"id": "older1", "title": "昔の相談", "source": "cli", "message_count": 10, "last_active": 250.0},
+                {"id": "older2", "title": "もっと昔", "source": "gui", "message_count": 3, "last_active": 100.0, "pinned": true}
+            ],
+            "total": 3,
+            "limit": 100,
+            "offset": 0
+        });
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(refreshed), epoch, generation, sent: sent_after_leave });
+        let older1_after = t.app.listed_row("older1").unwrap().clone();
+        assert!(t.app.marks.badge(&older1_after).is_none(), "just-left REST-only chat settles read");
+        // Removing a conversation removes it from StoredChats too.
+        t.app.remove_conversation("older1");
+        assert_eq!(t.ids(), ["older2", "recent"]);
+        // Stale connection generation replies are ignored without overwriting current rows.
+        t.app.generation += 1;
+        let stale_gen = json!({"sessions": [{"id": "pre-disconnect", "title": "old", "last_active": 999.0}], "total": 1});
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(stale_gen), epoch, generation, sent: t.app.marks.stamp() });
+        assert_eq!(t.ids(), ["older2", "recent"]);
+        // Stale epoch replies are ignored.
+        t.app.forget_conversations();
+        let stale = json!({"sessions": [{"id": "ghost", "title": "stale", "last_active": 999.0}], "total": 1});
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(stale), epoch, generation: t.app.generation, sent: t.app.marks.stamp() });
+        assert!(t.ids().is_empty());
+    }
+
+    #[test]
+    fn list_visible_range_skips_offscreen_rows_with_spacers() {
+        let spacing = 2.0;
+        let heights = vec![54.0; 200];
+        let full_height: f32 = heights.iter().sum::<f32>() + spacing * (heights.len() - 1) as f32;
+        let (first, end, above, below) = list_visible_range(&heights, spacing, 0.0, 500.0);
+        assert_eq!(first, 0);
+        assert_eq!(above, 0.0);
+        assert!(end < 30, "only top rows plus overscan built, got {end}");
+        assert!(below > 0.0);
+        // Rendered column height with spacers matches unvirtualized height exactly.
+        let rendered_top = heights[first..end].iter().sum::<f32>() + below + spacing * (end - first) as f32;
+        assert!((rendered_top - full_height).abs() < 0.01);
+        let (first, end, above, below) = list_visible_range(&heights, spacing, 6_000.0, 500.0);
+        assert!(first > 70 && end < 130, "middle slice only: {first}..{end}");
+        assert!(above > 0.0 && below > 0.0);
+        let children = (end - first) + 2; // above spacer + visible rows + below spacer
+        let rendered_mid = above + heights[first..end].iter().sum::<f32>() + below + spacing * (children - 1) as f32;
+        assert!((rendered_mid - full_height).abs() < 0.01);
+        // Shrinking the list while offset is large still renders all matching rows.
+        let short = vec![54.0; 3];
+        let (first, end, above, below) = list_visible_range(&short, spacing, 6_000.0, 500.0);
+        assert_eq!((first, end, above, below), (0, 3, 0.0, 0.0));
+    }
+
+    #[test]
+    fn rest_finishing_before_first_ws_list_preserves_first_list_baseline() {
+        let (mut app, _) = App::new(Options::default(), Instant::now());
+        let (handle, mut rx) = Handle::detached();
+        let _ = app.on_gateway(Event::Connected { handle, cookies: None });
+        // REST /api/sessions arrives BEFORE the first WebSocket session.list finishes.
+        let epoch = app.image_epoch;
+        let generation = app.generation;
+        let rest = json!({"sessions": [{"id": "chat-1", "title": "会話", "source": "gui", "message_count": 3, "last_active": 200.0}], "total": 1});
+        let _ = app.update(Msg::StoredChats { offset: 0, result: Ok(rest), epoch, generation, sent: app.marks.stamp() });
+        assert!(!app.marks.has_scope(), "REST must not create marks scope before first WS list");
+        // Now the first WS list arrives with a cron run absent from REST.
+        let mut next_call = || {
+            while let Ok(c) = rx.try_recv() {
+                let (id, method, _) = c.call();
+                if method == "session.list" {
+                    return id;
+                }
+            }
+            panic!("missing session.list");
+        };
+        let live = next_call();
+        let at = Instant::now();
+        let _ = app.on_gateway(Event::Reply { id: live, reply: Reply::Sessions(Vec::new()), received: at, decoded: at });
+        let stored = next_call();
+        let cron = SessionRow { source: "cron".into(), messages: 2, ..listed("cron-1", "cron", 300.0) };
+        let _ = app.on_gateway(Event::Reply { id: stored, reply: Reply::SessionPage(vec![cron.clone()], None), received: at, decoded: at });
+        assert!(app.marks.badge(&cron).is_none(), "cron run must be baselined, not unread");
+        // A brand-new conversation newer than the WS window arriving via REST is marked unread,
+        // while an older conversation below the WS window is baselined as read.
+        let rest2 = json!({
+            "sessions": [
+                {"id": "new-offline", "title": "新規", "source": "gui", "message_count": 2, "last_active": 500.0},
+                {"id": "old-pushed", "title": "古い", "source": "gui", "message_count": 2, "last_active": 100.0}
+            ],
+            "total": 2
+        });
+        let _ = app.update(Msg::StoredChats { offset: 0, result: Ok(rest2), epoch, generation, sent: app.marks.stamp() });
+        let new_row = app.listed_row("new-offline").unwrap().clone();
+        let old_row = app.listed_row("old-pushed").unwrap().clone();
+        assert_eq!(app.marks.badge(&new_row), Some(marks::Badge::Unread));
+        assert!(app.marks.badge(&old_row).is_none());
+    }
+
+    #[test]
+    fn revalidating_multi_page_stored_chats_stages_until_complete() {
+        let mut t = Bench::new();
+        let epoch = t.app.image_epoch;
+        let generation = t.app.generation;
+        // Pre-populate > CHAT_PAGE_LIMIT rows to simulate a reader scrolled into page 2.
+        let initial: Vec<SessionRow> = (0..120).map(|i| listed(&format!("s{i}"), &format!("t{i}"), (1000 - i) as f64)).collect();
+        t.app.list.chats.rows = initial;
+        t.app.list.chats.fetched_offset = 120;
+        t.app.list.chats.loaded = true;
+        // Page 0 of a refresh arrives (only 100 rows, more on server): visible rows must not shrink yet.
+        let page0_json: Vec<Value> = (0..100).map(|i| json!({"id": format!("s{i}"), "title": format!("t{i}"), "last_active": (1000 - i) as f64})).collect();
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(json!({"sessions": page0_json, "total": 119})), epoch, generation, sent: t.app.marks.stamp() });
+        assert_eq!(t.app.list.chats.rows.len(), 120, "displayed rows stay intact while staging");
+        assert!(t.app.list.chats.recheck.is_some());
+        // Deleting a staged row mid-revalidation removes it from staged rows too so it won't resurrect.
+        t.app.remove_conversation("s0");
+        // Page 1 arrives with 19 rows (1 deleted on server): now swaps atomically without s0.
+        let page1_json: Vec<Value> = (100..119).map(|i| json!({"id": format!("s{i}"), "title": format!("t{i}"), "last_active": (1000 - i) as f64})).collect();
+        let _ = t.app.update(Msg::StoredChats { offset: 100, result: Ok(json!({"sessions": page1_json, "total": 119})), epoch, generation, sent: t.app.marks.stamp() });
+        assert_eq!(t.app.list.chats.rows.len(), 118);
+        assert!(!t.app.list.chats.rows.iter().any(|r| r.id == "s0"), "deleted row stays removed");
+        assert_eq!(t.app.list.chats.next_offset, None);
+        assert!(t.app.list.chats.recheck.is_none());
     }
 }
