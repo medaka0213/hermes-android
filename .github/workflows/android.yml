@@ -17,6 +17,7 @@ permissions:
 # Serialize tag releases so concurrent runs cannot overwrite gh-pages or Pages with older packages.
 concurrency:
   group: ${{ github.ref_type == 'tag' && 'trial-release-pages' || github.run_id }}
+  queue: max
   cancel-in-progress: false
 
 env:
