@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# Serialize tag releases so concurrent runs cannot overwrite gh-pages or Pages with older packages.
+concurrency:
+  group: ${{ github.ref_type == 'tag' && 'trial-release-pages' || github.run_id }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
@@ -349,20 +354,41 @@ jobs:
           bin_dir="$site/apt/dists/stable/main/binary-$arch"
           mkdir -p "$pool_dir" "$bin_dir"
           # Keep recent previous .deb files so clients with a cached index do not hit 404.
+          # Exit 2 from ls-remote means gh-pages does not exist yet (first publish); any other error aborts.
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
-          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            clone --depth 1 --branch gh-pages "https://github.com/${GITHUB_REPOSITORY}.git" "$prev/repo" 2>/dev/null; then
+          rc=0
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            ls-remote --exit-code --heads "https://github.com/${GITHUB_REPOSITORY}.git" gh-pages >/dev/null || rc=$?
+          if [[ "$rc" -eq 0 ]]; then
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              clone --depth 1 --branch gh-pages "https://github.com/${GITHUB_REPOSITORY}.git" "$prev/repo"
             for old_deb in "$prev/repo/apt/pool/main/"*.deb; do
               cp "$old_deb" "$pool_dir/"
             done
+          elif [[ "$rc" -ne 2 ]]; then
+            echo "Failed to check remote gh-pages branch (exit $rc)" >&2
+            exit "$rc"
           fi
           cp "$deb" "$pool_dir/hermes-desktop_${deb_version}_${arch}.deb"
-          mapfile -t pool_debs < <(printf '%s\n' "$pool_dir/"*.deb | sort -V)
-          if (( ${#pool_debs[@]} > 5 )); then
-            for drop_deb in "${pool_debs[@]:0:${#pool_debs[@]}-5}"; do
-              rm -f "$drop_deb"
-            done
-          fi
+          python3 - "$pool_dir" <<'PY'
+          import functools
+          import glob
+          import os
+          import subprocess
+          import sys
+
+          pool = sys.argv[1]
+          debs = glob.glob(os.path.join(pool, "*.deb"))
+          def cmp_deb(a, b):
+              va = subprocess.check_output(["dpkg-deb", "--field", a, "Version"], text=True).strip()
+              vb = subprocess.check_output(["dpkg-deb", "--field", b, "Version"], text=True).strip()
+              if va == vb:
+                  return 0
+              return -1 if subprocess.call(["dpkg", "--compare-versions", va, "lt", vb]) == 0 else 1
+          debs.sort(key=functools.cmp_to_key(cmp_deb))
+          for old in debs[:-5]:
+              os.remove(old)
+          PY
           gpg --homedir "$gpg_home" --export "$fpr" > "$site/apt/hermes-desktop-archive-keyring.gpg"
           (cd "$site/apt" && dpkg-scanpackages --multiversion "pool/main" > "dists/stable/main/binary-$arch/Packages")
           gzip -9 -c "$bin_dir/Packages" > "$bin_dir/Packages.gz"
