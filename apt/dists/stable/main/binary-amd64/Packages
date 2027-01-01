@@ -1,0 +1,80 @@
+Package: hermes-desktop
+Version: 0.10.1~trial
+Architecture: amd64
+Maintainer: medaka0213 <36759068+medaka0213@users.noreply.github.com>
+Installed-Size: 11992
+Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
+Recommends: xdg-utils, libnotify-bin, zenity | kdialog, wl-clipboard | xclip, libglib2.0-bin
+Suggests: pulseaudio-utils | alsa-utils | ffmpeg, mpv | ffmpeg
+Filename: pool/main/hermes-desktop_0.10.1~trial_amd64.deb
+Size: 3848824
+MD5sum: 21254346df45c8c7c8ea54244bf3f565
+SHA1: df4e07ffa5e2036032dcaba84ac48b66c7c423a1
+SHA256: 011117dffbd42b20d51f2d48852174ab6131da4525e8ea89290017b30f569536
+Section: net
+Priority: optional
+Homepage: https://github.com/medaka0213/hermes-android
+Description: Unofficial lightweight client for Hermes Agent
+ Hermes Lite is a native Rust client (iced) that connects directly to a
+ Hermes Gateway over WebSocket without Chrome, WebView, or a local relay.
+
+Package: hermes-desktop
+Version: 0.10.2~trial
+Architecture: amd64
+Maintainer: medaka0213 <36759068+medaka0213@users.noreply.github.com>
+Installed-Size: 11972
+Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
+Recommends: xdg-utils, libnotify-bin, zenity | kdialog, wl-clipboard | xclip, libglib2.0-bin
+Suggests: pulseaudio-utils | alsa-utils | ffmpeg, mpv | ffmpeg
+Filename: pool/main/hermes-desktop_0.10.2~trial_amd64.deb
+Size: 3849824
+MD5sum: ec716f34f5944c3b5d7783f612b59aca
+SHA1: 894027f66d9be469f7fe974eeb66e015d9083279
+SHA256: f7b8a3014fa3fed866da2001f393a6339e3f8f982c4103418a7fa7b0d16cc91f
+Section: net
+Priority: optional
+Homepage: https://github.com/medaka0213/hermes-android
+Description: Unofficial lightweight client for Hermes Agent
+ Hermes Lite is a native Rust client (iced) that connects directly to a
+ Hermes Gateway over WebSocket without Chrome, WebView, or a local relay.
+
+Package: hermes-desktop
+Version: 0.10.3~trial
+Architecture: amd64
+Maintainer: medaka0213 <36759068+medaka0213@users.noreply.github.com>
+Installed-Size: 12004
+Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
+Recommends: xdg-utils, libnotify-bin, zenity | kdialog, wl-clipboard | xclip, libglib2.0-bin
+Suggests: pulseaudio-utils | alsa-utils | ffmpeg, mpv | ffmpeg
+Filename: pool/main/hermes-desktop_0.10.3~trial_amd64.deb
+Size: 3862052
+MD5sum: caac5d0175799246de61541fa54023f5
+SHA1: 6605745f4d3a5f6edb7a4821fbcdbd59154ca993
+SHA256: a70747099dad31efe8f3a6f288b7e56a6cb6919971c05e12f431d28901e41a73
+Section: net
+Priority: optional
+Homepage: https://github.com/medaka0213/hermes-android
+Description: Unofficial lightweight client for Hermes Agent
+ Hermes Lite is a native Rust client (iced) that connects directly to a
+ Hermes Gateway over WebSocket without Chrome, WebView, or a local relay.
+
+Package: hermes-desktop
+Version: 0.10.4~trial
+Architecture: amd64
+Maintainer: medaka0213 <36759068+medaka0213@users.noreply.github.com>
+Installed-Size: 12036
+Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
+Recommends: xdg-utils, libnotify-bin, zenity | kdialog, wl-clipboard | xclip, libglib2.0-bin
+Suggests: pulseaudio-utils | alsa-utils | ffmpeg, mpv | ffmpeg
+Filename: pool/main/hermes-desktop_0.10.4~trial_amd64.deb
+Size: 3869008
+MD5sum: b9b69e410a4d4e6d6ad25e7c4a46e8a2
+SHA1: e663d4e80e2192a4f323c1a50b02c024fce5db91
+SHA256: 7dd501292d845be8188805e7378025976bf36e702792e710b16b23320ac6018b
+Section: net
+Priority: optional
+Homepage: https://github.com/medaka0213/hermes-android
+Description: Unofficial lightweight client for Hermes Agent
+ Hermes Lite is a native Rust client (iced) that connects directly to a
+ Hermes Gateway over WebSocket without Chrome, WebView, or a local relay.
+

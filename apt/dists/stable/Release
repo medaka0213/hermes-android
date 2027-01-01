@@ -1,0 +1,24 @@
+Origin: Hermes Lite
+Label: Hermes Lite
+Suite: stable
+Codename: stable
+Architectures: amd64
+Components: main
+Description: Hermes Lite APT repository
+Date: Fri, 01 Jan 2027 19:56:04 +0000
+MD5Sum:
+ f024557392f5f2fe08cd355b522dc281              186 Release
+ 97bfecf45ec1217c82e401f7d3d70293             3904 main/binary-amd64/Packages
+ 48f94747b762a151ecf4db0012c39158             1007 main/binary-amd64/Packages.gz
+SHA1:
+ 15a7ac0c3a51b9dffe67372cd80f75d919f6fdab              186 Release
+ bb8642e3250421bd91bc35780b5e0e65cb580310             3904 main/binary-amd64/Packages
+ f65a510f76e893e8730ef87f3cccae7bc579cb7e             1007 main/binary-amd64/Packages.gz
+SHA256:
+ 0dba7f0efa668d508ba6a76dc3f1acf0ea96c5a3ea5e374c026a4eacfbdb26ec              186 Release
+ cf660ff3fdcc3bd21da50ac822521f88439187ff9d01615541ae739d1d87c5bd             3904 main/binary-amd64/Packages
+ 7ab2e9c76414617c2dc266618afd93c2940c929f1fbc92f31ad12608b29b55e3             1007 main/binary-amd64/Packages.gz
+SHA512:
+ 310b67dcbf5f81a8ad61b0aaa9b1e6df176be7a9d5f69427a0960dd47ad0d8e218106f5b4e598ed6ca0ee3e0a9450d3022194fe3a8c5c1b32b8ad2aa62d4559c              186 Release
+ 23c22291ddb038a3442caf4a8c934df26217c5296d275b58bb29260ba63f72c1bf5af7a5ae26e17c54d7277bf7a53af91f44bfcbb03f8c4b07d21e2132496c89             3904 main/binary-amd64/Packages
+ e3332da40fec3bd2a39914bcde269724c70e2818a75b87c10e3c567f77fb043f43e46ac87ad01e8ff1046bdb88f588f9731081942528950d1ee40420a133999e             1007 main/binary-amd64/Packages.gz
