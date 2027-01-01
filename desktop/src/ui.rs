@@ -1823,10 +1823,7 @@ impl App {
                 self.close_menu();
                 return self.select(id);
             }
-            Msg::ReloadList => {
-                self.read_list();
-                return self.read_chats(0);
-            }
+            Msg::ReloadList => self.read_list(),
             Msg::LoadOlder => self.load_older(transcript::MANUAL_TOOL_SKIPS),
             Msg::Scrolled(viewport) => {
                 // Anchored to the bottom, the scrollable's own offset counts from the bottom edge.
@@ -1894,7 +1891,6 @@ impl App {
                 self.phase = Phase::Online;
                 self.read_profiles();
                 self.read_list();
-                let chats = self.read_chats(0);
                 if let Some(notices) = self.opts.notices.as_ref().filter(|_| self.account.is_some()) {
                     notices.signed_in();
                 }
@@ -1905,7 +1901,7 @@ impl App {
                     let chosen = self.selected.as_deref() == Some(&id);
                     shown = self.open_conversation(id);
                     if !chosen {
-                        return Task::batch([chats, shown]);
+                        return shown;
                     }
                 }
                 if let Some(id) = self.selected.clone() {
@@ -1919,7 +1915,7 @@ impl App {
                     self.read_latest(&id, if loaded { Fetch::Refresh } else { Fetch::Open });
                     self.attach(&id);
                 }
-                return Task::batch([chats, shown]);
+                return shown;
             }
             // Some conversation was made, changed or removed, here or elsewhere.
             Event::Notify(event) if event.kind == "sessions.changed" => self.list_changed(),

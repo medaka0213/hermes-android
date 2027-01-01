@@ -581,10 +581,17 @@ impl App {
             rows.retain(|r| !self.is_cron_run(r));
             let apart: Vec<SessionRow> = rows.iter().filter(|r| !self.sessions.iter().any(|s| s.id == r.id)).cloned().collect();
             // Do not create the marks scope before the first WebSocket list baselines all rows
-            // (including cron runs). Once the scope exists, newly seen older rows are baselined
-            // without marking unread, and already-known REST-only rows settle with `sent`.
+            // (including cron runs). Once the scope exists, only rows strictly older than the
+            // WebSocket window (or on offset > 0) are baselined as already-old; newer rows remain
+            // eligible to be marked unread by `listed_apart`.
             if self.marks.has_scope() {
-                self.marks.listed_below(&apart);
+                let floor = oldest(&self.sessions);
+                let older_only: Vec<SessionRow> = apart
+                    .iter()
+                    .filter(|r| offset > 0 || floor.is_some_and(|f| r.last_active <= f))
+                    .cloned()
+                    .collect();
+                self.marks.listed_below(&older_only);
                 self.marks.listed_apart(&apart, sent);
             }
             let next = match total {
@@ -2877,6 +2884,20 @@ mod tests {
         let cron = SessionRow { source: "cron".into(), messages: 2, ..listed("cron-1", "cron", 300.0) };
         let _ = app.on_gateway(Event::Reply { id: stored, reply: Reply::SessionPage(vec![cron.clone()], None), received: at, decoded: at });
         assert!(app.marks.badge(&cron).is_none(), "cron run must be baselined, not unread");
+        // A brand-new conversation newer than the WS window arriving via REST is marked unread,
+        // while an older conversation below the WS window is baselined as read.
+        let rest2 = json!({
+            "sessions": [
+                {"id": "new-offline", "title": "新規", "source": "gui", "message_count": 2, "last_active": 500.0},
+                {"id": "old-pushed", "title": "古い", "source": "gui", "message_count": 2, "last_active": 100.0}
+            ],
+            "total": 2
+        });
+        let _ = app.update(Msg::StoredChats { offset: 0, result: Ok(rest2), epoch, sent: app.marks.stamp() });
+        let new_row = app.listed_row("new-offline").unwrap().clone();
+        let old_row = app.listed_row("old-pushed").unwrap().clone();
+        assert_eq!(app.marks.badge(&new_row), Some(marks::Badge::Unread));
+        assert!(app.marks.badge(&old_row).is_none());
     }
 
     #[test]
