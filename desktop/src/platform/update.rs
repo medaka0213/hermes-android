@@ -11,6 +11,8 @@ use crate::ui::{Available, UpdateFuture, Updater};
 const CURRENT_VERSION: &str = env!("HERMES_VERSION");
 
 #[cfg(target_os = "linux")]
+const APT_BIN: &str = "/usr/bin/hermes-desktop";
+#[cfg(target_os = "linux")]
 const APT_SOURCE_FILE: &str = "/etc/apt/sources.list.d/hermes-desktop.sources";
 #[cfg(target_os = "linux")]
 const APT_UPDATE_CMD: &str = "DEBIAN_FRONTEND=noninteractive apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/hermes-desktop.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 && DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade hermes-desktop";
@@ -29,7 +31,22 @@ fn to_available(release: Release) -> Available {
 }
 
 #[cfg(target_os = "linux")]
+fn is_packaged_exe(exe: &std::path::Path) -> bool {
+    let raw = exe.to_string_lossy();
+    if raw == APT_BIN || raw == format!("{APT_BIN} (deleted)") {
+        return true;
+    }
+    let canon_exe = exe.canonicalize().ok();
+    let canon_apt = std::path::Path::new(APT_BIN).canonicalize().ok();
+    matches!((canon_exe, canon_apt), (Some(a), Some(b)) if a == b)
+}
+
+#[cfg(target_os = "linux")]
 fn detect_apt_managed() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    if !is_packaged_exe(&exe) {
+        return false;
+    }
     if !std::path::Path::new(APT_SOURCE_FILE).is_file() {
         return false;
     }
@@ -60,6 +77,13 @@ fn installed_deb_version() -> Option<String> {
     status.starts_with("ii").then(|| ver.trim().to_string())
 }
 
+fn is_newer_than_running(installed: &str, current: &str) -> bool {
+    match (update::Version::parse(installed), update::Version::parse(current)) {
+        (Some(after), Some(running)) => after > running,
+        _ => false,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn run_apt_upgrade() -> Result<(), String> {
     let before = installed_deb_version();
@@ -70,7 +94,9 @@ fn run_apt_upgrade() -> Result<(), String> {
     match status.code() {
         Some(0) => {
             let after = installed_deb_version();
-            if before.is_some() && after == before {
+            let updated = after.as_deref().is_some_and(|v| is_newer_than_running(v, CURRENT_VERSION))
+                || (before.is_some() && after != before);
+            if !updated {
                 return Err("APT リポジトリに新しい版がまだ反映されていません。少し待ってから試してください".into());
             }
             Ok(())
@@ -124,8 +150,31 @@ impl Updater for DesktopUpdater {
             std::env::current_exe().map_err(|_| "再起動する実行ファイルが見つかりません".to_string())?
         };
         std::process::Command::new(target)
+            .args(std::env::args_os().skip(1))
             .spawn()
             .map_err(|e| format!("再起動できませんでした（{e}）"))?;
         std::process::exit(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_when_installed_package_is_already_newer_than_running() {
+        assert!(is_newer_than_running("0.10.4~trial", "0.10.3-trial"));
+        assert!(!is_newer_than_running("0.10.3~trial", "0.10.3-trial"));
+        assert!(!is_newer_than_running("0.10.2~trial", "0.10.3-trial"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn packaged_exe_check_rejects_standalone_binaries() {
+        use std::path::Path;
+        assert!(is_packaged_exe(Path::new("/usr/bin/hermes-desktop")));
+        assert!(is_packaged_exe(Path::new("/usr/bin/hermes-desktop (deleted)")));
+        assert!(!is_packaged_exe(Path::new("/home/user/hermes-desktop/hermes-desktop")));
+        assert!(!is_packaged_exe(Path::new("/workspace/hermes-android/desktop/target/release/hermes-desktop")));
     }
 }

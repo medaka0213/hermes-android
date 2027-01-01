@@ -74,7 +74,7 @@ impl App {
 
     fn check_updates(&mut self) -> Task<Msg> {
         let Some(updater) = self.opts.updater.clone() else { return Task::none() };
-        if matches!(self.updater.status, Status::Checking | Status::Installing(_)) {
+        if matches!(self.updater.status, Status::Checking | Status::Installing(_) | Status::Installed(_)) {
             return Task::none();
         }
         self.updater.status = Status::Checking;
@@ -195,7 +195,7 @@ impl App {
         };
 
         let mut actions = row![].spacing(6).align_y(iced::Alignment::Center);
-        let busy = matches!(self.updater.status, Status::Checking | Status::Installing(_));
+        let busy = matches!(self.updater.status, Status::Checking | Status::Installing(_) | Status::Installed(_));
         if !busy {
             actions = actions.push(self.tappable(text("更新を確認").size(13), Msg::Update(UpdateMsg::Check), true, Length::Shrink, self.target([4, 10], [10, 12])));
         }
@@ -279,6 +279,8 @@ mod tests {
         let _ = a.update(Msg::Update(UpdateMsg::Installed(Ok(()))));
         assert_eq!(a.updater.status, Status::Installed("v0.10.3-trial".into()));
         assert!(a.update_banner().is_some(), "installed banner prompts restart");
+        let _ = a.update(Msg::Update(UpdateMsg::Check));
+        assert_eq!(a.updater.status, Status::Installed("v0.10.3-trial".into()), "re-check keeps pending-restart state");
     }
 
     #[test]
