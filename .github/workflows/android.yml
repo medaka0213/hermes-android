@@ -170,15 +170,61 @@ jobs:
             "$RUNNER_TEMP/wix/wix" build packaging/windows/hermes-lite.wxs -arch x64 -pdbtype none \
               -d Version=0.0.1 -d "Exe=$(cygpath -w "$PWD/target/release/hermes-desktop.exe")" \
               -o "$RUNNER_TEMP/older.msi"
+            files=("$file")
           else
+            if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+              deb_version="$version"
+            else
+              deb_version=$(sed -nE "s/^ *versionName '([^']+)'.*/\1/p" android/apk/build.gradle)
+            fi
+            deb="$base.deb"
+            packaging/linux/build-deb.sh --version "${deb_version:?}" \
+              --bin target/release/hermes-desktop --out "../dist/$deb"
+            # An older package, only for the upgrade check below.
+            packaging/linux/build-deb.sh --version 0.0.1 \
+              --bin target/release/hermes-desktop --out "$RUNNER_TEMP/older.deb"
             cp target/release/hermes-desktop "../dist/$base/"
-            file="$base.tar.gz"
-            tar -C ../dist -czf "../dist/$file" "$base"
+            tar_file="$base.tar.gz"
+            tar -C ../dist -czf "../dist/$tar_file" "$base"
+            files=("$deb" "$tar_file")
           fi
           cd ../dist
           rm -r "$base"
-          sha256sum "$file" > "$file.sha256"
-          cat "$file.sha256"
+          for file in "${files[@]}"; do
+            sha256sum "$file" > "$file.sha256"
+            cat "$file.sha256"
+          done
+      - name: Install, upgrade and purge the .deb
+        if: runner.os == 'Linux'
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(*.deb)
+          [[ ${#debs[@]} -eq 1 ]]
+          deb="${debs[0]}"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          ! dpkg-deb --contents "$deb" | awk '$1 ~ /^d/ && $1 != "drwxr-xr-x" { print; bad=1 } END { exit !bad }'
+          expected=$(dpkg-deb --field "$deb" Version)
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/older.deb"
+          sudo apt-get install -y --no-install-recommends "./$deb"
+          installed=$(dpkg-query -W -f='${Version}' hermes-desktop)
+          test "$installed" = "$expected"
+          test -x /usr/bin/hermes-desktop
+          test -f /usr/share/applications/io.github.medaka0213.hermes.lite.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/hermes-lite.png
+          test -f /etc/apt/sources.list.d/hermes-desktop.sources
+          if command -v desktop-file-validate >/dev/null; then
+            desktop-file-validate /usr/share/applications/io.github.medaka0213.hermes.lite.desktop
+          fi
+          sudo dpkg --purge hermes-desktop
+          ! dpkg-query -W -f='${db:Status-Abbrev}' hermes-desktop 2>/dev/null | grep -q '^ii'
+          test ! -e /usr/bin/hermes-desktop
+          test ! -e /usr/share/applications/io.github.medaka0213.hermes.lite.desktop
+          test ! -e /usr/share/icons/hicolor/256x256/apps/hermes-lite.png
+          test ! -e /etc/apt/sources.list.d/hermes-desktop.sources
       - name: Install, upgrade and uninstall the MSI
         if: runner.os == 'Windows'
         shell: pwsh
@@ -257,7 +303,7 @@ jobs:
             --v4-signing-enabled false --out "release/$apk" tested/hermes-lite-debug.apk
           "$signer" verify --verbose --print-certs "release/$apk" | tee "$RUNNER_TEMP/signer.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: 1007eb2a288317257e06cc7e2ce5e7407a188a0676e979c44676b0fc33c1d791' "$RUNNER_TEMP/signer.txt"
-          cp desktop/*.msi desktop/*.tar.gz release/
+          cp desktop/*.msi desktop/*.deb desktop/*.tar.gz release/
           cd release
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
@@ -266,9 +312,81 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          notes="Hermes Lite（Rust 版）の非公式検証版です。Android 9 以上（arm64-v8a）の APK、Windows（x86_64、MSI インストーラー）版、Linux（x86_64）版を含みます。デバッグ可能な検証用ビルドです。MSI はコード署名していないため、Windows の警告が出ることがあります。チェックサムは SHA256SUMS を参照してください。
+          notes="Hermes Lite（Rust 版）の非公式検証版です。Android 9 以上（arm64-v8a）の APK、Windows（x86_64、MSI インストーラー）版、Linux（x86_64、.deb / tar.gz）版を含みます。デバッグ可能な検証用ビルドです。MSI はコード署名していないため、Windows の警告が出ることがあります。チェックサムは SHA256SUMS を参照してください。
 
           [使い方](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/README.md) · [ソース](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA})"
           gh release create "$GITHUB_REF_NAME" release/* \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "Hermes Lite ${GITHUB_REF_NAME} · trial" --notes "$notes"
+      - name: Publish signed APT repository
+        env:
+          APT_GPG_PRIVATE_KEY_B64: ${{ secrets.APT_GPG_PRIVATE_KEY_B64 }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          expected_fpr="3BC42C8CABBE9816131A81F7FB0B5EA5DECA95AD"
+          gpg_home="$(mktemp -d)"
+          site="$(mktemp -d)"
+          trap 'rm -rf "$gpg_home" "$site"' EXIT
+          chmod 700 "$gpg_home"
+          printf '%s' "${APT_GPG_PASSPHRASE:?}" > "$gpg_home/passphrase"
+          printf '%s' "${APT_GPG_PRIVATE_KEY_B64:?}" | base64 -d | \
+            gpg --homedir "$gpg_home" --batch --pinentry-mode loopback --passphrase-file "$gpg_home/passphrase" --import
+          fpr="$(gpg --homedir "$gpg_home" --with-colons --list-secret-keys | awk -F: '/^fpr:/{print $10; exit}')"
+          test "$fpr" = "$expected_fpr"
+          umask 022
+          if ! command -v dpkg-scanpackages >/dev/null || ! command -v apt-ftparchive >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils
+          fi
+          shopt -s nullglob
+          debs=(release/*.deb)
+          [[ ${#debs[@]} -eq 1 ]]
+          deb="${debs[0]}"
+          deb_version="$(dpkg-deb --field "$deb" Version)"
+          arch="$(dpkg-deb --field "$deb" Architecture)"
+          [[ "$deb_version" =~ ^[0-9][A-Za-z0-9.+:~-]*$ ]]
+          [[ "$arch" =~ ^[a-z0-9-]+$ ]]
+          pool_dir="$site/apt/pool/main"
+          bin_dir="$site/apt/dists/stable/main/binary-$arch"
+          mkdir -p "$pool_dir" "$bin_dir"
+          cp "$deb" "$pool_dir/hermes-desktop_${deb_version}_${arch}.deb"
+          gpg --homedir "$gpg_home" --export "$fpr" > "$site/apt/hermes-desktop-archive-keyring.gpg"
+          (cd "$site/apt" && dpkg-scanpackages --multiversion "pool/main" > "dists/stable/main/binary-$arch/Packages")
+          gzip -9 -c "$bin_dir/Packages" > "$bin_dir/Packages.gz"
+          {
+            echo "Origin: Hermes Lite"
+            echo "Label: Hermes Lite"
+            echo "Suite: stable"
+            echo "Codename: stable"
+            echo "Architectures: $arch"
+            echo "Components: main"
+            echo "Description: Hermes Lite APT repository"
+            apt-ftparchive release "$site/apt/dists/stable"
+          } > "$site/apt/dists/stable/Release"
+          gpg --homedir "$gpg_home" --batch --yes --pinentry-mode loopback \
+            --passphrase-file "$gpg_home/passphrase" --digest-algo SHA256 \
+            -abs -o "$site/apt/dists/stable/Release.gpg" "$site/apt/dists/stable/Release"
+          gpg --homedir "$gpg_home" --batch --yes --pinentry-mode loopback \
+            --passphrase-file "$gpg_home/passphrase" --digest-algo SHA256 \
+            --clearsign -o "$site/apt/dists/stable/InRelease" "$site/apt/dists/stable/Release"
+          cat > "$site/index.html" <<HTML
+          <!doctype html>
+          <html lang="ja"><meta charset="utf-8"><title>Hermes Lite APT Repository</title>
+          <body><h1>Hermes Lite APT Repository</h1>
+          <p>Latest: <code>${deb_version}</code> (${arch})</p>
+          <p>Download the <code>.deb</code> from <a href="https://github.com/${GITHUB_REPOSITORY}/releases">GitHub Releases</a> and run <code>sudo apt install ./hermes-desktop-*.deb</code>.</p>
+          <p>Updates are then delivered automatically through <code>apt upgrade</code>.</p>
+          </body></html>
+          HTML
+          touch "$site/.nojekyll"
+          cd "$site"
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(apt): publish hermes-desktop ${deb_version}"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            push --force "https://github.com/${GITHUB_REPOSITORY}.git" gh-pages
