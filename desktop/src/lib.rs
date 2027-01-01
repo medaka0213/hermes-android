@@ -24,6 +24,12 @@ pub mod ui;
 #[path = "../vendor/winit/src/platform_impl/android/ime.rs"]
 mod winit_android_ime;
 
+// The patched iced_winit's IME preedit range guard (vendor/iced_winit/PATCH.md) uses std only and
+// lives under the excluded vendor/ tree: its tests run here too.
+#[cfg(test)]
+#[path = "../vendor/iced_winit/src/preedit.rs"]
+mod iced_winit_preedit;
+
 use std::time::Instant;
 
 /// Runs the client until its window closes. `size` is the window to open on desktop the first time,

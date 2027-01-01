@@ -320,10 +320,13 @@ pub fn window_event(
         }
         WindowEvent::Ime(event) => Some(Event::InputMethod(match event {
             Ime::Enabled => input_method::Event::Opened,
-            Ime::Preedit(content, size) => input_method::Event::Preedit(
-                content,
-                size.map(|(start, end)| start..end),
-            ),
+            // PATCH (hermes-android): normalize inverted or invalid IME preedit byte ranges.
+            Ime::Preedit(content, size) => {
+                let selection = size.map(|(start, end)| {
+                    crate::preedit::normalize_selection(&content, start, end)
+                });
+                input_method::Event::Preedit(content, selection)
+            }
             Ime::Commit(content) => input_method::Event::Commit(content),
             Ime::Disabled => input_method::Event::Closed,
         })),

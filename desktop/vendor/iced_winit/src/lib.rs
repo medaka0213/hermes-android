@@ -32,6 +32,8 @@ pub mod clipboard;
 pub mod conversion;
 
 mod error;
+// PATCH (hermes-android): safe IME preedit byte-range normalization.
+mod preedit;
 mod proxy;
 mod window;
 
