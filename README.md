@@ -38,9 +38,9 @@ Java 版（`io.github.medaka0213.hermes.trial`）と Hermes Lite は別のアプ
 
 1. [Releases](https://github.com/medaka0213/hermes-android/releases) から入手します。
    - Windows: `hermes-desktop-X.Y.Z-trial-windows-x86_64.msi` を実行します。管理者権限は不要で、実行したユーザーの `%LOCALAPPDATA%\Programs\Hermes Lite` に入り、スタートメニューに「Hermes Lite」ができます。新しい MSI を実行すると上書き更新され、削除は「設定」→「アプリ」から行います。コード署名していないため、Windows の警告が出ることがあります。
-   - Linux（glibc 2.35 以降）: Debian / Ubuntu 系は `hermes-desktop-X.Y.Z-trial-linux-x86_64.deb` を `sudo apt install ./hermes-desktop-X.Y.Z-trial-linux-x86_64.deb` でインストールします（ダブルクリックでも入れられます）。アプリ一覧に「Hermes Lite」が追加され、署名付き APT リポジトリ（`/etc/apt/sources.list.d/hermes-desktop.sources`）も登録されるため、以後は `sudo apt upgrade` や OS のソフトウェア更新で自動更新されます。削除は `sudo apt remove hermes-desktop`（リポジトリ設定まで消す場合は `purge`）で、保存した設定とサインイン情報は残ります。それ以外のディストリビューションは `hermes-desktop-X.Y.Z-trial-linux-x86_64.tar.gz` を展開します。
+   - Linux（glibc 2.35 以降）: Debian / Ubuntu 系は `hermes-desktop-X.Y.Z-trial-linux-x86_64.deb` を `sudo apt install ./hermes-desktop-X.Y.Z-trial-linux-x86_64.deb` でインストールします（ダブルクリックでも入れられます）。アプリ一覧に「Hermes Lite」が追加され、署名付き APT リポジトリ（`/etc/apt/sources.list.d/hermes-desktop.sources`）も登録されるため、以後は `sudo apt update && sudo apt upgrade` や OS のソフトウェア更新で自動更新されます。削除は `sudo apt remove hermes-desktop`（リポジトリ設定まで消す場合は `purge`）で、保存した設定とサインイン情報は残ります。それ以外のディストリビューションは `hermes-desktop-X.Y.Z-trial-linux-x86_64.tar.gz` を展開します。
      APT リポジトリの公開鍵フィンガープリント: `3BC42C8CABBE9816131A81F7FB0B5EA5DECA95AD`
-2. 起動し（Windows はスタートメニュー、Linux はアプリ一覧の「Hermes Lite」または `hermes-desktop`）、サインイン画面で URL・ユーザー名・パスワードを入力します。`--url` と `--user` で入力欄を埋めておけます。サインインの状態は、Windows ではユーザーのデータ保護（DPAPI）で暗号化して `%APPDATA%\Hermes Lite\login` に、Linux では本人だけが読めるファイル（`~/.config/hermes-lite/login`、0600）に保存します。パスワードは保存しません。
+2. 起動し（Windows はスタートメニュー、`.deb` で入れた Linux はアプリ一覧の「Hermes Lite」または `hermes-desktop`、tar.gz で展開した Linux は展開先のフォルダーで `./hermes-desktop`）、サインイン画面で URL・ユーザー名・パスワードを入力します。`--url` と `--user` で入力欄を埋めておけます。サインインの状態は、Windows ではユーザーのデータ保護（DPAPI）で暗号化して `%APPDATA%\Hermes Lite\login` に、Linux では本人だけが読めるファイル（`~/.config/hermes-lite/login`、0600）に保存します。パスワードは保存しません。
 
    ```sh
    hermes-desktop --url https://hermes.example.com --user NAME

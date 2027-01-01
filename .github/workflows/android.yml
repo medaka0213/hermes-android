@@ -205,7 +205,10 @@ jobs:
           deb="${debs[0]}"
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
-          ! dpkg-deb --contents "$deb" | awk '$1 ~ /^d/ && $1 != "drwxr-xr-x" { print; bad=1 } END { exit !bad }'
+          if dpkg-deb --contents "$deb" | awk '$1 ~ /^d/ && $1 != "drwxr-xr-x" { print; bad=1 } END { exit !bad }'; then
+            echo "Unexpected directory mode in $deb" >&2
+            exit 1
+          fi
           expected=$(dpkg-deb --field "$deb" Version)
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/older.deb"
@@ -220,7 +223,10 @@ jobs:
             desktop-file-validate /usr/share/applications/io.github.medaka0213.hermes.lite.desktop
           fi
           sudo dpkg --purge hermes-desktop
-          ! dpkg-query -W -f='${db:Status-Abbrev}' hermes-desktop 2>/dev/null | grep -q '^ii'
+          if dpkg-query -W -f='${db:Status-Abbrev}' hermes-desktop 2>/dev/null | grep -q '^ii'; then
+            echo "hermes-desktop is still installed after purge" >&2
+            exit 1
+          fi
           test ! -e /usr/bin/hermes-desktop
           test ! -e /usr/share/applications/io.github.medaka0213.hermes.lite.desktop
           test ! -e /usr/share/icons/hicolor/256x256/apps/hermes-lite.png
@@ -307,18 +313,7 @@ jobs:
           cd release
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
-      - name: Create public prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          notes="Hermes Lite（Rust 版）の非公式検証版です。Android 9 以上（arm64-v8a）の APK、Windows（x86_64、MSI インストーラー）版、Linux（x86_64、.deb / tar.gz）版を含みます。デバッグ可能な検証用ビルドです。MSI はコード署名していないため、Windows の警告が出ることがあります。チェックサムは SHA256SUMS を参照してください。
-
-          [使い方](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/README.md) · [ソース](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA})"
-          gh release create "$GITHUB_REF_NAME" release/* \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --title "Hermes Lite ${GITHUB_REF_NAME} · trial" --notes "$notes"
-      - name: Publish signed APT repository
+      - name: Build and push signed APT repository
         env:
           APT_GPG_PRIVATE_KEY_B64: ${{ secrets.APT_GPG_PRIVATE_KEY_B64 }}
           APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
@@ -328,8 +323,10 @@ jobs:
           umask 077
           expected_fpr="3BC42C8CABBE9816131A81F7FB0B5EA5DECA95AD"
           gpg_home="$(mktemp -d)"
-          site="$(mktemp -d)"
-          trap 'rm -rf "$gpg_home" "$site"' EXIT
+          prev="$(mktemp -d)"
+          site="$RUNNER_TEMP/pages-site"
+          rm -rf "$site"
+          trap 'rm -rf "$gpg_home" "$prev"' EXIT
           chmod 700 "$gpg_home"
           printf '%s' "${APT_GPG_PASSPHRASE:?}" > "$gpg_home/passphrase"
           printf '%s' "${APT_GPG_PRIVATE_KEY_B64:?}" | base64 -d | \
@@ -351,7 +348,21 @@ jobs:
           pool_dir="$site/apt/pool/main"
           bin_dir="$site/apt/dists/stable/main/binary-$arch"
           mkdir -p "$pool_dir" "$bin_dir"
+          # Keep recent previous .deb files so clients with a cached index do not hit 404.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
+          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            clone --depth 1 --branch gh-pages "https://github.com/${GITHUB_REPOSITORY}.git" "$prev/repo" 2>/dev/null; then
+            for old_deb in "$prev/repo/apt/pool/main/"*.deb; do
+              cp "$old_deb" "$pool_dir/"
+            done
+          fi
           cp "$deb" "$pool_dir/hermes-desktop_${deb_version}_${arch}.deb"
+          mapfile -t pool_debs < <(printf '%s\n' "$pool_dir/"*.deb | sort -V)
+          if (( ${#pool_debs[@]} > 5 )); then
+            for drop_deb in "${pool_debs[@]:0:${#pool_debs[@]}-5}"; do
+              rm -f "$drop_deb"
+            done
+          fi
           gpg --homedir "$gpg_home" --export "$fpr" > "$site/apt/hermes-desktop-archive-keyring.gpg"
           (cd "$site/apt" && dpkg-scanpackages --multiversion "pool/main" > "dists/stable/main/binary-$arch/Packages")
           gzip -9 -c "$bin_dir/Packages" > "$bin_dir/Packages.gz"
@@ -377,16 +388,50 @@ jobs:
           <body><h1>Hermes Lite APT Repository</h1>
           <p>Latest: <code>${deb_version}</code> (${arch})</p>
           <p>Download the <code>.deb</code> from <a href="https://github.com/${GITHUB_REPOSITORY}/releases">GitHub Releases</a> and run <code>sudo apt install ./hermes-desktop-*.deb</code>.</p>
-          <p>Updates are then delivered automatically through <code>apt upgrade</code>.</p>
+          <p>Updates are then delivered automatically through <code>sudo apt update &amp;&amp; sudo apt upgrade</code>.</p>
           </body></html>
           HTML
           touch "$site/.nojekyll"
-          cd "$site"
-          git init -b gh-pages
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "chore(apt): publish hermes-desktop ${deb_version}"
-          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            push --force "https://github.com/${GITHUB_REPOSITORY}.git" gh-pages
+          (
+            cd "$site"
+            git init -b gh-pages
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "chore(apt): publish hermes-desktop ${deb_version}"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              push --force "https://github.com/${GITHUB_REPOSITORY}.git" gh-pages
+            rm -rf .git
+          )
+      - name: Upload APT repository for GitHub Pages
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/pages-site
+      - name: Create public prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="Hermes Lite（Rust 版）の非公式検証版です。Android 9 以上（arm64-v8a）の APK、Windows（x86_64、MSI インストーラー）版、Linux（x86_64、.deb / tar.gz）版を含みます。デバッグ可能な検証用ビルドです。MSI はコード署名していないため、Windows の警告が出ることがあります。チェックサムは SHA256SUMS を参照してください。
+
+          [使い方](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/README.md) · [ソース](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA})"
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Hermes Lite ${GITHUB_REF_NAME} · trial" --notes "$notes"
+
+  deploy-pages:
+    name: Deploy APT repository to Pages
+    needs: [publish]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
