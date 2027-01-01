@@ -218,9 +218,10 @@ pub(super) struct StoredChats {
     pending: bool,
     /// The list changed while a request was on its way: page 0 is read again when it lands.
     stale: bool,
-    /// When refreshing from page 0 after the reader had loaded further pages, keep reading up to
-    /// this many rows so retained pages are revalidated instead of kept stale.
-    recheck_until: Option<usize>,
+    /// When refreshing from page 0 after the reader had loaded further pages, accumulate the
+    /// refreshed pages here until revalidation reaches the previously loaded length (or the end),
+    /// then swap atomically so the scrollable content never shrinks mid-refresh.
+    recheck: Option<(Vec<SessionRow>, usize)>,
     /// Which `List::requested` generation last asked for page 0.
     pub requested: u64,
 }
@@ -296,7 +297,7 @@ impl List {
         self.stale = false;
         self.chats.pending = false;
         self.chats.stale = false;
-        self.chats.recheck_until = None;
+        self.chats.recheck = None;
         if let Some(acting) = self.acting.as_mut().filter(|a| a.busy) {
             acting.busy = false;
             acting.notice = Some("接続が切れました。変更されたかどうかは、一覧で確認してください。".into());
@@ -557,7 +558,7 @@ impl App {
         self.list.chats.pending = true;
         if offset == 0 {
             self.list.chats.stale = false;
-            self.list.chats.recheck_until = None;
+            self.list.chats.recheck = None;
             self.list.chats.requested = self.list.requested;
         }
         let mut target = format!("/api/sessions?order=recent&exclude_sources=cron&limit={CHAT_PAGE_LIMIT}&offset={offset}");
@@ -579,40 +580,53 @@ impl App {
             let raw_count = rows.len();
             rows.retain(|r| !self.is_cron_run(r));
             let apart: Vec<SessionRow> = rows.iter().filter(|r| !self.sessions.iter().any(|s| s.id == r.id)).cloned().collect();
-            // First-seen older rows are baseline (not unread); already-known REST-only rows settle
-            // viewing / just-left marks with `sent` ordering, matching the cron-history path.
-            self.marks.listed_below(&apart);
-            self.marks.listed_apart(&apart, sent);
+            // Do not create the marks scope before the first WebSocket list baselines all rows
+            // (including cron runs). Once the scope exists, newly seen older rows are baselined
+            // without marking unread, and already-known REST-only rows settle with `sent`.
+            if self.marks.has_scope() {
+                self.marks.listed_below(&apart);
+                self.marks.listed_apart(&apart, sent);
+            }
             let next = match total {
                 Some(total) if offset + raw_count < total && raw_count > 0 => Some(offset + raw_count),
                 _ => None,
             };
             if offset == 0 {
                 let prev_len = if self.list.chats.loaded { self.list.chats.rows.len() } else { 0 };
-                self.list.chats.rows = rows;
-                self.list.chats.next_offset = next;
                 if prev_len > CHAT_PAGE_LIMIT {
                     if let Some(next_off) = next {
-                        self.list.chats.recheck_until = Some(prev_len);
+                        self.list.chats.recheck = Some((rows, prev_len));
                         continue_at = Some(next_off);
+                    } else {
+                        self.list.chats.rows = rows;
+                        self.list.chats.next_offset = None;
+                    }
+                } else {
+                    self.list.chats.rows = rows;
+                    self.list.chats.next_offset = next;
+                }
+            } else if let Some((mut staged, until)) = self.list.chats.recheck.take() {
+                add_new(&mut staged, rows);
+                match next {
+                    Some(next_off) if staged.len() < until => {
+                        self.list.chats.recheck = Some((staged, until));
+                        continue_at = Some(next_off);
+                    }
+                    next => {
+                        self.list.chats.rows = staged;
+                        self.list.chats.next_offset = next;
                     }
                 }
             } else {
                 add_new(&mut self.list.chats.rows, rows);
                 self.list.chats.next_offset = next;
-                if let Some(until) = self.list.chats.recheck_until {
-                    match next {
-                        Some(next_off) if self.list.chats.rows.len() < until => continue_at = Some(next_off),
-                        _ => self.list.chats.recheck_until = None,
-                    }
-                }
             }
             self.list.chats.loaded = true;
             self.settle_reveal();
             self.check_more();
             self.drop_actions_of_the_gone();
         } else {
-            self.list.chats.recheck_until = None;
+            self.list.chats.recheck = None;
         }
         if self.list.chats.stale {
             return self.read_chats(0);
@@ -2834,5 +2848,55 @@ mod tests {
         let children = (end - first) + 2; // above spacer + visible rows + below spacer
         let rendered_mid = above + heights[first..end].iter().sum::<f32>() + below + spacing * (children - 1) as f32;
         assert!((rendered_mid - full_height).abs() < 0.01);
+    }
+
+    #[test]
+    fn rest_finishing_before_first_ws_list_preserves_first_list_baseline() {
+        let (mut app, _) = App::new(Options::default(), Instant::now());
+        let (handle, mut rx) = Handle::detached();
+        let _ = app.on_gateway(Event::Connected { handle, cookies: None });
+        // REST /api/sessions arrives BEFORE the first WebSocket session.list finishes.
+        let epoch = app.image_epoch;
+        let rest = json!({"sessions": [{"id": "chat-1", "title": "会話", "source": "gui", "message_count": 3, "last_active": 200.0}], "total": 1});
+        let _ = app.update(Msg::StoredChats { offset: 0, result: Ok(rest), epoch, sent: app.marks.stamp() });
+        assert!(!app.marks.has_scope(), "REST must not create marks scope before first WS list");
+        // Now the first WS list arrives with a cron run absent from REST.
+        let mut next_call = || {
+            while let Ok(c) = rx.try_recv() {
+                let (id, method, _) = c.call();
+                if method == "session.list" {
+                    return id;
+                }
+            }
+            panic!("missing session.list");
+        };
+        let live = next_call();
+        let at = Instant::now();
+        let _ = app.on_gateway(Event::Reply { id: live, reply: Reply::Sessions(Vec::new()), received: at, decoded: at });
+        let stored = next_call();
+        let cron = SessionRow { source: "cron".into(), messages: 2, ..listed("cron-1", "cron", 300.0) };
+        let _ = app.on_gateway(Event::Reply { id: stored, reply: Reply::SessionPage(vec![cron.clone()], None), received: at, decoded: at });
+        assert!(app.marks.badge(&cron).is_none(), "cron run must be baselined, not unread");
+    }
+
+    #[test]
+    fn revalidating_multi_page_stored_chats_stages_until_complete() {
+        let mut t = Bench::new();
+        let epoch = t.app.image_epoch;
+        // Pre-populate > CHAT_PAGE_LIMIT rows to simulate a reader scrolled into page 2.
+        let initial: Vec<SessionRow> = (0..120).map(|i| listed(&format!("s{i}"), &format!("t{i}"), (1000 - i) as f64)).collect();
+        t.app.list.chats.rows = initial;
+        t.app.list.chats.loaded = true;
+        // Page 0 of a refresh arrives (only 100 rows, more on server): visible rows must not shrink yet.
+        let page0_json: Vec<Value> = (0..100).map(|i| json!({"id": format!("s{i}"), "title": format!("t{i}"), "last_active": (1000 - i) as f64})).collect();
+        let _ = t.app.update(Msg::StoredChats { offset: 0, result: Ok(json!({"sessions": page0_json, "total": 119})), epoch, sent: t.app.marks.stamp() });
+        assert_eq!(t.app.list.chats.rows.len(), 120, "displayed rows stay intact while staging");
+        assert!(t.app.list.chats.recheck.is_some());
+        // Page 1 arrives with 19 rows (1 deleted on server): now swaps atomically to 119 rows.
+        let page1_json: Vec<Value> = (100..119).map(|i| json!({"id": format!("s{i}"), "title": format!("t{i}"), "last_active": (1000 - i) as f64})).collect();
+        let _ = t.app.update(Msg::StoredChats { offset: 100, result: Ok(json!({"sessions": page1_json, "total": 119})), epoch, sent: t.app.marks.stamp() });
+        assert_eq!(t.app.list.chats.rows.len(), 119);
+        assert_eq!(t.app.list.chats.next_offset, None);
+        assert!(t.app.list.chats.recheck.is_none());
     }
 }
