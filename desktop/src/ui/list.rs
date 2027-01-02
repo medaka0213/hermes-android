@@ -251,9 +251,9 @@ pub(super) struct List {
     jobs_error: Option<String>,
     /// Each cron job's runs, as the Gateway's run history lists them (`local-<hash>` runs too).
     runs: HashMap<String, Vec<SessionRow>>,
-    /// The job a run was once named by a run history. The history lists only the latest runs and
-    /// is replaced at each read, so a run that falls out of it keeps its job here.
-    run_jobs: HashMap<String, String>,
+    /// Remember cron IDs across history and search refreshes. A search can identify a run
+    /// without naming its job, in which case the value stays None until a history names it.
+    run_jobs: HashMap<String, Option<String>>,
     /// Jobs whose run history is on its way.
     runs_pending: HashSet<String>,
     /// Jobs whose run history could not be read.
@@ -492,7 +492,7 @@ impl App {
         };
         self.list.runs_failed.remove(&job);
         for run in &runs {
-            self.list.run_jobs.insert(run.id.clone(), job.clone());
+            self.list.run_jobs.insert(run.id.clone(), Some(job.clone()));
         }
         // The listed rows are the list read's to note (a cached row would use up what the read in
         // flight is owed); the runs only this history names are noted here.
@@ -518,7 +518,7 @@ impl App {
         let Some(row) = self.sessions.iter().find(|s| s.id == id) else { return };
         if self.is_cron_run(row) {
             self.list.tab = Tab::Cron;
-            if let Some(job) = row.cron_job() {
+            if let Some(job) = self.run_job(row) {
                 self.list.job = Some(job.to_owned());
                 self.list.reveal = None;
             } else {
@@ -534,6 +534,19 @@ impl App {
     pub(super) fn show_chats(&mut self) {
         self.list.tab = Tab::Chats;
         self.list.reveal = None;
+    }
+
+    fn remember_cron_matches(&mut self, rows: &[SessionRow]) {
+        for row in rows.iter().filter(|row| row.is_cron()) {
+            let known = self.list.run_jobs.entry(row.id.clone()).or_default();
+            if known.is_none() {
+                *known = row.cron_job().map(str::to_owned);
+            }
+        }
+    }
+
+    fn run_job<'a>(&'a self, row: &'a SessionRow) -> Option<&'a str> {
+        row.cron_job().or_else(|| self.list.run_jobs.get(&row.id).and_then(Option::as_deref))
     }
 
     /// A cron run: its own source says so, or a run history named the job it belongs to (and the
@@ -704,7 +717,7 @@ impl App {
     }
 
     fn listed_cron_runs(&self) -> impl Iterator<Item = &SessionRow> {
-        self.sessions.iter().chain(self.current_matches()).filter(|s| self.is_cron_run(s))
+        self.sessions.iter().chain(&self.list.chats.rows).chain(self.current_matches()).filter(|s| self.is_cron_run(s))
     }
 
     /// Every cron run the list knows of: from the run histories and from session.list, each once.
@@ -732,11 +745,11 @@ impl App {
         let job = self.listed_row(id).and_then(SessionRow::cron_job)
             .or_else(|| transcript::cron_job_of(id))
             .map(str::to_string)
-            .or_else(|| self.list.run_jobs.get(id).cloned());
+            .or_else(|| self.list.run_jobs.get(id).cloned().flatten());
         if let Some(job) = job {
             (self.list.tab, self.list.job) = (Tab::Cron, Some(job));
         } else if let Some(row) = self.listed_row(id) {
-            if row.is_cron() {
+            if self.is_cron_run(row) {
                 // Its job is known only once the run histories name it. Until then the open
                 // detail stays under the "ジョブ不明" group, which is the way back.
                 self.list.tab = Tab::Cron;
@@ -1131,6 +1144,7 @@ impl App {
                     return self.ask_find(next.clone(), Call::Find { query, cursor: next, read, until });
                 }
                 let stale = self.list.found.stale;
+                self.remember_cron_matches(&read);
                 self.list.found = Found { query, rows: read, older: next, stale, failed: None };
             }
             Reply::Failed(reason) => self.list.found.failed = Some((query, say(&reason))),
@@ -1146,6 +1160,7 @@ impl App {
             // Another search was answered since: these go on from what is no longer kept.
             _ if self.list.found.query != query => {}
             Reply::SessionPage(rows, next) => {
+                self.remember_cron_matches(&rows);
                 let found = &mut self.list.found;
                 add_new(&mut found.rows, rows);
                 found.older = next.filter(|next| Some(next) != found.older.as_ref());
@@ -1827,7 +1842,7 @@ impl App {
                 continue;
             }
             // The id names the job, or a run history once did (and it has since dropped the run).
-            if let Some(job) = row.cron_job().or_else(|| self.list.run_jobs.get(&row.id).map(String::as_str)) {
+            if let Some(job) = self.run_job(row) {
                 let at = match views.iter().position(|v| v.id == job) {
                     Some(at) => at,
                     None => {
@@ -2603,6 +2618,35 @@ mod tests {
             {"id": "local-early", "source": "cron", "title": "early run", "message_count": 1, "last_active": 50.0},
         ]})));
         assert_eq!((t.app.list.tab, t.app.list.job.as_deref(), t.app.list.reveal.as_deref()), (Tab::Cron, Some("j4"), None));
+    }
+
+    #[test]
+    fn cron_metadata_from_search_applies_to_every_copy_of_the_session() {
+        let mut t = Bench::new();
+        t.changed();
+        t.read(vec![listed("local-run", "new title", 20.0)]);
+        t.app.list.chats.rows.push(listed("local-other", "other", 15.0));
+        t.send(ListMsg::Search("body".into()));
+        t.send(ListMsg::Find(t.app.list.searches));
+        let (id, _) = t.call("session.list");
+        let named = SessionRow { cron_job_id: "daily".into(), ..listed("local-run", "old title", 10.0) };
+        t.answer(id, Reply::SessionPage(vec![named], Some("next".into())));
+        t.send(ListMsg::Older);
+        let (id, _) = t.call("session.list");
+        let unknown = SessionRow { source: "cron".into(), ..listed("local-other", "other", 10.0) };
+        t.answer(id, Reply::SessionPage(vec![unknown], None));
+        assert!(t.ids().is_empty());
+        assert!(t.app.chat_rows().is_empty());
+        assert_eq!(t.app.cron_run_rows().len(), 2);
+        let jobs = t.app.cron_jobs();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].id, "daily");
+        assert_eq!(jobs[0].runs[0].title, "new title");
+        assert_eq!(jobs[1].id, "");
+        t.app.reveal_in_list("local-run");
+        assert_eq!(t.app.list.job.as_deref(), Some("daily"));
+        t.app.reveal_in_list("local-other");
+        assert_eq!((t.app.list.tab, t.app.list.job.as_deref()), (Tab::Cron, Some("")));
     }
 
     #[test]
