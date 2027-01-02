@@ -192,6 +192,7 @@ pub struct SessionRow {
     pub cwd: String,
     pub model: String,
     pub source: String,
+    pub cron_job_id: String,
     /// How the last reply began.
     pub last_reply: String,
 }
@@ -206,17 +207,15 @@ pub fn cron_job_of(id: &str) -> Option<&str> {
 }
 
 impl SessionRow {
-    /// The cron job this conversation is a run of, when its id names one (the older
-    /// `cron_<job>_<date>_<time>` form). Current runs have opaque `local-<hash>` ids: which job they
-    /// belong to is only known from the cron run history.
+    /// A job can be named explicitly even when the session id is opaque.
     pub fn cron_job(&self) -> Option<&str> {
-        cron_job_of(&self.id)
+        let job = self.cron_job_id.trim();
+        if job.is_empty() { cron_job_of(&self.id) } else { Some(job) }
     }
 
-    /// A cron run, whether or not its id names its job. Rows from another source that cannot be
-    /// placed stay among the conversations.
+    /// Keep runs with an unfamiliar timestamp under the unknown job.
     pub fn is_cron(&self) -> bool {
-        self.source.eq_ignore_ascii_case("cron") || self.cron_job().is_some()
+        self.source.trim().eq_ignore_ascii_case("cron") || self.id.starts_with("cron_") || !self.cron_job_id.trim().is_empty()
     }
 
     /// Whether what is listed about the conversation holds `query`, which is in lower case.
@@ -290,7 +289,7 @@ pub fn cron_runs(result: &Value) -> Option<Vec<SessionRow>> {
         runs.iter()
             .filter_map(|row| {
                 let id = [text(row, "session_id"), text(row, "id")].into_iter().find(|id| !id.is_empty())?;
-                if id.starts_with("cron_output:") {
+                if is_cron_output(row, &id) {
                     return None;
                 }
                 Some(SessionRow {
@@ -310,6 +309,7 @@ pub fn cron_runs(result: &Value) -> Option<Vec<SessionRow>> {
                     cwd: text(row, "cwd"),
                     model: text(row, "model"),
                     source: text(row, "source"),
+                    cron_job_id: text(row, "cron_job_id"),
                     last_reply: text(row, "last_reply"),
                     id,
                 })
@@ -867,6 +867,10 @@ pub fn web_links(text: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 /// Decodes a `session.list` result. `None` when it is not one: an empty list is `{"sessions": []}`.
+fn is_cron_output(row: &Value, id: &str) -> bool {
+    id.starts_with("cron_output:") || row.get("source").and_then(Value::as_str).is_some_and(|s| s.trim().eq_ignore_ascii_case("cron_output"))
+}
+
 /// A row is named by `session_id`, as the Android client reads it; `id` may be another thing (a
 /// stored row's own id), so it is only the fallback for a row with no `session_id`.
 pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
@@ -875,7 +879,7 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
         .iter()
         .filter_map(|row| {
             let id = [text(row, "session_id"), text(row, "id")].into_iter().find(|id| !id.is_empty()).unwrap_or_default();
-            (!id.is_empty()).then(|| SessionRow {
+            (!id.is_empty() && !is_cron_output(row, &id)).then(|| SessionRow {
                 title: text(row, "title"),
                 preview: text(row, "preview"),
                 messages: row.get("message_count").and_then(Value::as_u64).unwrap_or(0),
@@ -888,6 +892,7 @@ pub fn sessions(result: &Value) -> Option<Vec<SessionRow>> {
                 cwd: text(row, "cwd"),
                 model: text(row, "model"),
                 source: text(row, "source"),
+                cron_job_id: text(row, "cron_job_id"),
                 last_reply: text(row, "last_reply"),
                 id,
             })

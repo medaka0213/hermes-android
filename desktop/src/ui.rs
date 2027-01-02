@@ -1350,13 +1350,23 @@ impl App {
     fn show_list(&mut self, running: Vec<SessionRow>, saved: Vec<SessionRow>, next: Option<String>) {
         let last = list::oldest(&saved).unwrap_or(f64::INFINITY);
         let mut rows = running;
-        for row in saved {
+        for mut row in saved {
             match rows.iter_mut().find(|r| r.id == row.id) {
                 None => rows.push(row),
                 // It ended between the two reads: the later news wins; level, the running
                 // list's.
-                Some(known) if row.last_active > known.last_active => *known = row,
-                Some(_) => {}
+                Some(known) => {
+                    if row.last_active > known.last_active {
+                        std::mem::swap(known, &mut row);
+                    }
+                    // Either list may be the only one carrying the cron metadata.
+                    if known.cron_job_id.trim().is_empty() {
+                        known.cron_job_id = row.cron_job_id;
+                    }
+                    if row.source.trim().eq_ignore_ascii_case("cron") {
+                        known.source = row.source;
+                    }
+                }
             }
         }
         // What was read further down stays until its page is read again.

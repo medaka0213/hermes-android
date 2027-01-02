@@ -518,7 +518,12 @@ impl App {
         let Some(row) = self.sessions.iter().find(|s| s.id == id) else { return };
         if self.is_cron_run(row) {
             self.list.tab = Tab::Cron;
-            self.list.job.get_or_insert_with(String::new);
+            if let Some(job) = row.cron_job() {
+                self.list.job = Some(job.to_owned());
+                self.list.reveal = None;
+            } else {
+                self.list.job.get_or_insert_with(String::new);
+            }
         } else {
             self.list.tab = Tab::Chats;
             self.list.reveal = None;
@@ -716,7 +721,8 @@ impl App {
     pub(super) fn reveal_in_list(&mut self, id: &str) {
         // A reveal waiting for an earlier conversation does not apply to this one.
         self.list.reveal = None;
-        let job = transcript::cron_job_of(id)
+        let job = self.listed_row(id).and_then(SessionRow::cron_job)
+            .or_else(|| transcript::cron_job_of(id))
             .map(str::to_string)
             .or_else(|| self.list.run_jobs.get(id).cloned());
         if let Some(job) = job {
@@ -2423,6 +2429,31 @@ mod tests {
     }
 
     #[test]
+    fn cron_metadata_separates_runs_before_the_job_history_is_loaded() {
+        let mut t = Bench::new();
+        t.changed();
+        let (live, _) = t.call("session.list");
+        t.answer(live, Reply::Sessions(vec![listed("local-run", "running", 30.0)]));
+        let (stored, _) = t.call("session.list");
+        let rows = transcript::sessions(&json!({"sessions": [
+            {"session_id": "chat", "title": "cron の設定"},
+            {"session_id": "local-run", "cron_job_id": "daily", "pinned": true, "last_active_at": 20},
+            {"session_id": "cron_?_unreadable", "last_active_at": 10},
+            {"session_id": "cron_output:daily:2026-12-18_03-00-00"},
+            {"session_id": "local-output", "source": "cron_output"}
+        ]})).unwrap();
+        t.answer(stored, Reply::Sessions(rows));
+        assert_eq!(t.ids(), ["chat"]);
+        let jobs = t.app.cron_jobs();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].id, "daily");
+        assert_eq!(jobs[1].id, "");
+        assert_eq!(jobs[1].runs[0].id, "cron_?_unreadable");
+        t.app.reveal_in_list("local-run");
+        assert_eq!((t.app.list.tab, t.app.list.job.as_deref()), (Tab::Cron, Some("daily")));
+    }
+
+    #[test]
     fn cron_runs_are_kept_out_of_the_conversations_and_grouped_by_job() {
         let mut t = Bench::new();
         t.changed();
@@ -2431,9 +2462,8 @@ mod tests {
             listed("cron_j1_20261218_070000", "run 2", 150.0),
             listed("cron_j1_20261217_070000", "run 1", 100.0),
             listed("cron_j2_20261218_030000", "backup", 120.0),
-            listed("cron_?_unreadable", "odd", 90.0),
         ]);
-        assert_eq!(t.ids(), ["a", "cron_?_unreadable"], "what cannot be told stays among the conversations");
+        assert_eq!(t.ids(), ["a"]);
 
         t.send(ListMsg::Tab(Tab::Cron));
         let jobs = t.app.cron_jobs();
@@ -2452,7 +2482,7 @@ mod tests {
         // A current run (opaque id) names its source; the job comes from its run history.
         t.app.sessions.push(SessionRow { id: "local-live".into(), title: "real run".into(), source: "cron".into(), last_active: 180.0, ..Default::default() });
         t.send(ListMsg::Tab(Tab::Chats));
-        assert_eq!(t.ids(), ["a", "cron_?_unreadable"], "a source=cron row does not become a normal conversation");
+        assert_eq!(t.ids(), ["a"], "a source=cron row does not become a normal conversation");
         let _ = t.app.update(Msg::Select("local-live".into()));
         assert_eq!((t.app.list.tab, t.app.list.job.as_deref(), t.app.list.reveal.as_deref()), (Tab::Cron, Some(""), Some("local-live")));
         t.app.on_cron_runs("j3".into(), Ok(json!({"runs": [
