@@ -699,6 +699,14 @@ impl App {
             .or_else(|| self.list.found.rows.iter().find(|s| s.id == id))
     }
 
+    fn current_matches(&self) -> &[SessionRow] {
+        if self.found_now() { &self.list.found.rows } else { &[] }
+    }
+
+    fn listed_cron_runs(&self) -> impl Iterator<Item = &SessionRow> {
+        self.sessions.iter().chain(self.current_matches()).filter(|s| self.is_cron_run(s))
+    }
+
     /// Every cron run the list knows of: from the run histories and from session.list, each once.
     fn cron_run_rows(&self) -> Vec<&SessionRow> {
         let mut seen: HashSet<&str> = HashSet::new();
@@ -708,7 +716,7 @@ impl App {
                 rows.push(self.sessions.iter().find(|s| s.id == run.id).unwrap_or(run));
             }
         }
-        for row in self.sessions.iter().filter(|s| self.is_cron_run(s)) {
+        for row in self.listed_cron_runs() {
             if seen.insert(&row.id) {
                 rows.push(row);
             }
@@ -818,7 +826,7 @@ impl App {
     fn listed(&self) -> Vec<&SessionRow> {
         let query = self.list.query.trim().to_lowercase();
         // What the Gateway found is not looked through again: it also looks where a row does not say.
-        let found = if query.is_empty() || self.list.found.query != query { &[][..] } else { &self.list.found.rows[..] };
+        let found = self.current_matches();
         let chats = self.chat_rows();
         let kept = chats.iter().copied().filter(|row| query.is_empty() || row.matches(&query) || found.iter().any(|f| f.id == row.id));
         let found = found.iter().filter(|row| !chats.iter().any(|s| s.id == row.id));
@@ -1697,6 +1705,7 @@ impl App {
             list = list.push(text("一部のジョブの実行履歴を読み込めませんでした").size(12).style(text::warning));
         }
         let jobs = self.cron_jobs();
+        let found = self.current_matches();
         if let Some(chosen) = &self.list.job {
             let back = text("‹ cron ジョブ一覧").size(14);
             let back = self.tappable(back, Msg::List(ListMsg::Job(None)), false, Length::Shrink, self.target([4, 8], [12, 12]));
@@ -1724,7 +1733,7 @@ impl App {
             }
             list = list.push(text(format!("実行履歴 {} 件", job.runs.len())).size(13).style(text::secondary));
             // A search that names the job itself keeps all its runs.
-            let runs = job_runs_shown(job, &query);
+            let runs = job_runs_shown(job, &query, found);
             if runs.is_empty() {
                 let none = if self.list.runs_pending.contains(&job.id) {
                     "実行履歴を読み込み中…"
@@ -1746,7 +1755,7 @@ impl App {
                 query.is_empty()
                     || j.info.is_some_and(|i| i.matches(&query))
                     || j.name.to_lowercase().contains(&query)
-                    || j.runs.iter().any(|r| r.matches(&query))
+                    || j.runs.iter().any(|r| run_matches(r, &query, found))
             })
             .collect();
         if shown.is_empty() {
@@ -1813,7 +1822,7 @@ impl App {
                 views[at].runs.push(row);
             }
         }
-        for row in self.sessions.iter().filter(|s| self.is_cron_run(s)) {
+        for row in self.listed_cron_runs() {
             if seen.contains(row.id.as_str()) {
                 continue;
             }
@@ -2006,10 +2015,15 @@ impl JobView<'_> {
     }
 }
 
+// A Gateway hit may match only the body, which is absent from the row.
+fn run_matches(row: &SessionRow, query: &str, found: &[SessionRow]) -> bool {
+    row.matches(query) || found.iter().any(|hit| hit.id == row.id)
+}
+
 /// The runs of a job that a search keeps: all of them when the search names the job itself.
-fn job_runs_shown<'a>(job: &JobView<'a>, query: &str) -> Vec<&'a SessionRow> {
+fn job_runs_shown<'a>(job: &JobView<'a>, query: &str, found: &[SessionRow]) -> Vec<&'a SessionRow> {
     let whole = query.is_empty() || job.name.to_lowercase().contains(query) || job.info.is_some_and(|i| i.matches(query));
-    job.runs.iter().copied().filter(|r| whole || r.matches(query)).collect()
+    job.runs.iter().copied().filter(|r| whole || run_matches(r, query, found)).collect()
 }
 
 fn job_name(info: &CronJob) -> String {
@@ -2592,6 +2606,28 @@ mod tests {
     }
 
     #[test]
+    fn a_search_only_cron_run_is_openable_under_its_job() {
+        let mut t = Bench::new();
+        t.send(ListMsg::Search("本文だけ".into()));
+        t.send(ListMsg::Find(t.app.list.searches));
+        let (id, _) = t.call("session.list");
+        let run = listed("cron_?_unreadable", "old run", 10.0);
+        t.answer(id, Reply::SessionPage(vec![run.clone()], None));
+        assert!(t.ids().is_empty());
+        t.send(ListMsg::Tab(Tab::Cron));
+        let jobs = t.app.cron_jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, "");
+        assert_eq!(job_runs_shown(&jobs[0], "本文だけ", t.app.current_matches()), [&run]);
+        assert_eq!(t.app.cron_run_rows(), [&run]);
+        let _ = t.app.update(Msg::Select(run.id.clone()));
+        assert_eq!(t.app.list.job.as_deref(), Some(""));
+        t.send(ListMsg::Search("別の検索".into()));
+        assert!(t.app.cron_jobs().is_empty());
+        assert!(t.app.cron_run_rows().is_empty());
+    }
+
+    #[test]
     fn a_search_that_names_a_job_keeps_all_its_runs_and_a_tab_switch_drops_a_waiting_reveal() {
         let mut t = Bench::new();
         t.changed();
@@ -2604,8 +2640,8 @@ mod tests {
         {
             let jobs = t.app.cron_jobs();
             let job = jobs.iter().find(|j| j.id == "j1").unwrap();
-            assert_eq!(job_runs_shown(job, "morning").len(), 2, "the job's name matches, so no run is filtered out");
-            assert_eq!(job_runs_shown(job, "digest").len(), 1, "a search for a run's own text still filters the runs");
+            assert_eq!(job_runs_shown(job, "morning", &[]).len(), 2, "the job's name matches, so no run is filtered out");
+            assert_eq!(job_runs_shown(job, "digest", &[]).len(), 1, "a search for a run's own text still filters the runs");
         }
 
         let _ = t.app.update(Msg::Select("local-waiting".into()));
